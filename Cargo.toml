@@ -1,12 +1,21 @@
-[package]
-name = "line-to-io"
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
 version = "0.0.1"
 edition = "2024"
-description = "轻量本地流程图编辑器"
 license = "MIT OR Apache-2.0"
-publish = false
+rust-version = "1.85"
+repository = "https://github.com/2513441308/LineToIO"
 
-[dependencies]
+[workspace.dependencies]
+lineto-geom = { path = "crates/geom" }
+lineto-doc = { path = "crates/doc" }
+lineto-render = { path = "crates/render" }
+lineto-io = { path = "crates/io" }
+lineto-engine = { path = "crates/engine" }
+lineto-ui = { path = "crates/ui" }
 
 [profile.dev]
 opt-level = 1

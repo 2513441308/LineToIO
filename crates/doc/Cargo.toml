@@ -1,0 +1,10 @@
+[package]
+name = "lineto-doc"
+description = "图文档：元素模型、实体存储、快照式撤销"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-geom.workspace = true

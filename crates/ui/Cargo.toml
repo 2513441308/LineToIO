@@ -1,0 +1,13 @@
+[package]
+name = "lineto-ui"
+description = "egui 前端：工具栏、画布、属性面板"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-doc.workspace = true
+lineto-engine.workspace = true
+lineto-geom.workspace = true
+lineto-render.workspace = true

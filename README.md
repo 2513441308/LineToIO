@@ -12,36 +12,39 @@
 
 ## 目录结构
 
+Workspace 多 crate，分层参照 [CADCraft](refs/rust/cadcraft)。**只有 `lineto-ui` 认识 egui**，其余 crate 可在无窗口环境下测试。
+
 ```
-├── src/
-│   ├── main.rs        程序入口
-│   ├── app.rs         应用状态与事件循环
-│   ├── canvas/        画布、视口变换、命中测试
-│   ├── element/       形状、文本、箭头的数据模型
-│   ├── routing/       连线路径计算
-│   ├── history/       撤销重做
-│   ├── io/            文件读写、PNG/SVG 导出
-│   └── ui/            工具栏、属性面板、快捷键
-├── assets/            图标、模板、示例文件
-├── refs/              参考项目源码（只读，不入库）
-├── docs/
-│   ├── proposals/     开发草案
-│   ├── changes/       变更记录
-│   ├── issues/        问题登记
-│   └── data/          调研与实测数据
-├── scripts/           开发辅助脚本
+├── crates/
+│   ├── geom/       几何基础：点、矩形、线段、距离
+│   ├── doc/        文档模型：元素、存储、ID 分配（不认识 UI）
+│   ├── render/     显示列表：文档 → 与后端无关的绘制指令
+│   ├── io/         文件读写与导出：JSON、PNG、SVG
+│   ├── engine/     编辑引擎：命令、选择、快照式撤销
+│   └── ui/         egui 前端：画布视图、工具栏
+├── apps/
+│   └── lineto/     桌面程序入口，装配各层
+├── assets/         图标、模板、示例文件
+├── refs/           参考项目源码（只读，不入库）
+├── docs/           proposals / changes / issues / data
+├── scripts/        开发辅助脚本
 ├── project-development/  项目流程规范（见 AGENTS.md）
-└── AGENTS.md          协作规则入口
+└── AGENTS.md       协作规则入口
 ```
+
+依赖方向单向：`geom ← doc ← render ← engine ← ui ← apps`。
+`bash scripts/check-layers.sh` 会检查这条规则，以及"只有 ui 能用 egui"的约定。
 
 ## 开发
 
 需要 Rust stable（MSVC 工具链）和 Python 3.12+（流程脚本）。
 
 ```bash
-cargo check        # 编译检查
-cargo fmt          # 格式化
-cargo clippy       # 静态检查
+cargo check                              # 编译检查
+cargo fmt --all                          # 格式化
+cargo clippy --all-targets               # 静态检查
+bash scripts/check-layers.sh             # crate 分层检查
+bash scripts/check-env.sh                # 环境自检
 python project-development/scripts/check_skill.py   # 流程文档自检
 ```
 
@@ -63,6 +66,7 @@ python project-development/scripts/check_skill.py   # 流程文档自检
 | `refs/rust/egui_graphs` | 图形布局与交互 |
 | `refs/rust/rnote` | 无限画布渲染（GPL，只看思路） |
 | `refs/rust/graphite` | 矢量编辑器架构、撤销栈 |
+| `refs/rust/cadcraft` | **本项目架构蓝本**：workspace 分层、命令系统、快照式撤销、egui 隔离 |
 | `refs/rust/tiny-skia` | 2D 光栅化、PNG 导出 |
 | `refs/rust/resvg` | SVG 生成 |
 | `refs/rust/vello` | GPU 2D 渲染（后期） |

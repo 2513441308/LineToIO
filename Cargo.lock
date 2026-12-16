@@ -3,5 +3,59 @@
 version = 4
 
 [[package]]
-name = "line-to-io"
+name = "lineto"
 version = "0.0.1"
+dependencies = [
+ "lineto-doc",
+ "lineto-engine",
+ "lineto-geom",
+ "lineto-render",
+ "lineto-ui",
+]
+
+[[package]]
+name = "lineto-doc"
+version = "0.0.1"
+dependencies = [
+ "lineto-geom",
+]
+
+[[package]]
+name = "lineto-engine"
+version = "0.0.1"
+dependencies = [
+ "lineto-doc",
+ "lineto-geom",
+ "lineto-render",
+]
+
+[[package]]
+name = "lineto-geom"
+version = "0.0.1"
+
+[[package]]
+name = "lineto-io"
+version = "0.0.1"
+dependencies = [
+ "lineto-doc",
+ "lineto-geom",
+ "lineto-render",
+]
+
+[[package]]
+name = "lineto-render"
+version = "0.0.1"
+dependencies = [
+ "lineto-doc",
+ "lineto-geom",
+]
+
+[[package]]
+name = "lineto-ui"
+version = "0.0.1"
+dependencies = [
+ "lineto-doc",
+ "lineto-engine",
+ "lineto-geom",
+ "lineto-render",
+]

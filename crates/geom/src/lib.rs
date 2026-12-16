@@ -1,0 +1,14 @@
+//! 几何基础。
+//!
+//! 纯 f64 数学：点、向量、线段、矩形、圆、交点。不依赖渲染，不依赖 UI。
+//! 坐标统一使用画布坐标系（y 向下），与 `lineto-doc` 的元素坐标一致。
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![forbid(unsafe_code)]
+
+mod point;
+mod rect;
+mod segment;
+
+pub use point::{Point, Vec2};
+pub use rect::Rect;
+pub use segment::Segment;

@@ -1,0 +1,18 @@
+//! 图文档数据库。
+//!
+//! [`Document`] 保存形状、箭头和元信息。实体集合使用 copy-on-write 存储，
+//! 克隆整个文档很便宜，所以撤销直接保存文档快照，不需要逐操作逆变换。
+//!
+//! 本 crate 不认识 egui，也不认识任何渲染库；渲染由 `lineto-render` 读取本类型完成。
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![forbid(unsafe_code)]
+
+mod document;
+mod element;
+mod id;
+mod store;
+
+pub use document::Document;
+pub use element::{Element, ElementKind, ShapeKind, Style, TextAlign};
+pub use id::{ElementId, IdGen};
+pub use store::ElementStore;

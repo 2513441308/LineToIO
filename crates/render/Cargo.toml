@@ -1,0 +1,11 @@
+[package]
+name = "lineto-render"
+description = "渲染：显示列表、形状与箭头绘制、网格"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-geom.workspace = true
+lineto-doc.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "lineto-geom"
+description = "几何基础：点、线段、矩形、样条、交点计算"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

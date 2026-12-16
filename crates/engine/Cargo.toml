@@ -1,0 +1,12 @@
+[package]
+name = "lineto-engine"
+description = "编辑引擎：会话、命令、选择、捕捉、撤销"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-doc.workspace = true
+lineto-geom.workspace = true
+lineto-render.workspace = true

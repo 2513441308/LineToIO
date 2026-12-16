@@ -1,0 +1,99 @@
+//! 元素模型：形状、文本、箭头。
+//!
+//! 纯数据，不含渲染字段。坐标单位为文档坐标，`Rect` 为轴对齐包围盒。
+
+use lineto_geom::{Point, Rect};
+
+use crate::ElementId;
+
+/// 形状种类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Rect,
+    RoundedRect,
+    Diamond,
+    Ellipse,
+    Terminator,
+}
+
+/// 文本对齐方式（形状内文字）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// 元素样式。颜色使用 RGBA8，线宽单位为文档单位。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub fill: [u8; 4],
+    pub stroke: [u8; 4],
+    pub stroke_width: f32,
+    pub corner_radius: f32,
+    pub font_size: f32,
+    pub text_align: TextAlign,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            fill: [255, 255, 255, 255],
+            stroke: [60, 60, 60, 255],
+            stroke_width: 1.5,
+            corner_radius: 8.0,
+            font_size: 14.0,
+            text_align: TextAlign::Center,
+        }
+    }
+}
+
+/// 元素类别。形状与箭头分开，因为箭头需要引用两端元素。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ElementKind {
+    Shape {
+        kind: ShapeKind,
+        bounds: Rect,
+        text: String,
+    },
+    Arrow {
+        from: ElementId,
+        to: ElementId,
+        /// 两端连接点在形状上的相对位置（0..1），用于跟随形状移动。
+        from_anchor: Point,
+        to_anchor: Point,
+        label: String,
+    },
+}
+
+/// 一个可绘制、可选择的元素。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element {
+    pub id: ElementId,
+    pub kind: ElementKind,
+    pub style: Style,
+    /// 绘制顺序，越大越靠前。
+    pub z: u32,
+}
+
+impl Element {
+    /// 元素包围盒。箭头取两端锚点的包围盒。
+    pub fn bounds(&self) -> Rect {
+        match &self.kind {
+            ElementKind::Shape { bounds, .. } => *bounds,
+            ElementKind::Arrow {
+                from_anchor,
+                to_anchor,
+                ..
+            } => Rect::from_points(*from_anchor, *to_anchor),
+        }
+    }
+
+    pub fn is_shape(&self) -> bool {
+        matches!(self.kind, ElementKind::Shape { .. })
+    }
+
+    pub fn is_arrow(&self) -> bool {
+        matches!(self.kind, ElementKind::Arrow { .. })
+    }
+}

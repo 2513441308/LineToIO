@@ -1,0 +1,12 @@
+[package]
+name = "lineto-io"
+description = "文件读写与导出：本地 JSON、PNG、SVG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-doc.workspace = true
+lineto-geom.workspace = true
+lineto-render.workspace = true

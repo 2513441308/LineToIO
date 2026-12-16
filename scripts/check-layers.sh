@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# 检查 crate 分层：下层不得依赖上层，且 ui 是唯一允许依赖 egui 的 crate。
+set -u
+cd "$(dirname "$0")/.." || exit 1
+fail=0
+
+# 允许的依赖方向：crate -> 它允许依赖的 crate 列表
+declare -A allowed
+allowed[lineto-geom]=""
+allowed[lineto-doc]="lineto-geom"
+allowed[lineto-render]="lineto-geom lineto-doc"
+allowed[lineto-io]="lineto-geom lineto-doc lineto-render"
+allowed[lineto-engine]="lineto-geom lineto-doc lineto-render"
+allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine"
+allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui"
+
+for crate in "${!allowed[@]}"; do
+  deps=$(cargo tree -p "$crate" --depth 1 --prefix none 2>/dev/null \
+         | grep -oE '^lineto-[a-z]+|^lineto v' | sed 's/ v$//' | sort -u)
+  for dep in $deps; do
+    [ "$dep" = "$crate" ] && continue
+    case " ${allowed[$crate]} " in
+      *" $dep "*) ;;
+      *)
+        echo "FAIL  $crate 依赖了不允许的 $dep"
+        fail=$((fail+1))
+        ;;
+    esac
+  done
+done
+
+# 除 ui 外，任何 crate 都不应引入 egui。
+for crate in lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
+  if cargo tree -p "$crate" 2>/dev/null | grep -qE '^\W*egui v'; then
+    echo "FAIL  $crate 引入了 egui，只有 lineto-ui 可以使用"
+    fail=$((fail+1))
+  fi
+done
+
+echo "---"
+echo "$fail 处分层问题"
+exit "$([ "$fail" -eq 0 ] && echo 0 || echo 1)"

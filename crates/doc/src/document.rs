@@ -1,0 +1,58 @@
+//! 文档根类型。
+
+use crate::{Element, ElementId, ElementStore, IdGen};
+
+/// 一张图。克隆开销低，可作为撤销快照。
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    elements: ElementStore,
+    ids: IdGen,
+}
+
+impl Document {
+    pub fn new() -> Self {
+        Document {
+            elements: ElementStore::new(),
+            ids: IdGen::new(),
+        }
+    }
+
+    pub fn elements(&self) -> &ElementStore {
+        &self.elements
+    }
+
+    pub fn elements_mut(&mut self) -> &mut ElementStore {
+        &mut self.elements
+    }
+
+    pub fn alloc_id(&mut self) -> ElementId {
+        self.ids.alloc()
+    }
+
+    /// 删除元素，同时删除引用它的箭头（避免悬空引用）。
+    pub fn delete(&mut self, id: ElementId) {
+        self.elements.remove(id);
+        let orphaned: Vec<ElementId> = self
+            .elements
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::ElementKind::Arrow { from, to, .. } if *from == id || *to == id => {
+                    Some(e.id)
+                }
+                _ => None,
+            })
+            .collect();
+        for arrow in orphaned {
+            self.elements.remove(arrow);
+        }
+    }
+
+    /// 当前是否为空文档。
+    pub fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+
+    pub fn add(&mut self, element: Element) {
+        self.elements.insert(element);
+    }
+}
