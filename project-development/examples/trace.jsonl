@@ -1,0 +1,4 @@
+{"ts":"2026-01-01T00:00:00Z","trace_id":"demo","span_id":"a","service":"desktop","event":"batch","phase":"start"}
+{"ts":"2026-01-01T00:00:00.001Z","trace_id":"demo","span_id":"b","parent_id":"a","service":"plugin","event":"execute","phase":"start"}
+{"ts":"2026-01-01T00:00:00.005Z","trace_id":"demo","span_id":"b","parent_id":"a","service":"plugin","event":"execute","phase":"end","status":"rejected","code":"INVALID_INPUT","duration_ms":4}
+{"ts":"2026-01-01T00:00:00.007Z","trace_id":"demo","span_id":"a","service":"desktop","event":"batch","phase":"end","status":"rejected","duration_ms":7,"committed":0,"dispatched_after_rejection":0}

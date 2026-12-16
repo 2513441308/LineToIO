@@ -1,0 +1,4 @@
+interface:
+  display_name: "通用项目开发"
+  short_description: "先复述并确认真实需求，再按项目情况选择开发、排查、验证和交付流程"
+  default_prompt: "使用 $project-development 理解我的需求，复述后等我确认，再开展项目工作。"

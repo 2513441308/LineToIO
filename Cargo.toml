@@ -1,0 +1,15 @@
+[package]
+name = "line-to-io"
+version = "0.0.1"
+edition = "2024"
+description = "轻量本地流程图编辑器"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
