@@ -13,7 +13,7 @@ repos=(
   "interaction/logicflow|https://github.com/didi/LogicFlow.git"
   "interaction/flowchart-fun|https://github.com/tone-row/flowchart-fun.git"
   "rust/egui|https://github.com/emilk/egui.git"
-  "rust/egui_node_graph|https://github.com/setzer22/egui_node_graph.git"
+  "rust/egui-snarl|https://github.com/zakarumych/egui-snarl.git"
   "rust/egui_graphs|https://github.com/blitzarx1/egui_graphs.git"
   "rust/rnote|https://github.com/flxzt/rnote.git"
   "rust/graphite|https://github.com/GraphiteEditor/Graphite.git"
