@@ -1,5 +1,6 @@
-# 参考项目，只读，不纳入版本管理
-/refs/
+# 参考项目，只读，不纳入版本管理；保留 refs/README.md 索引
+/refs/*
+!/refs/README.md
 
 # Rust 构建产物
 /target/
