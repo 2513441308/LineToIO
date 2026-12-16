@@ -70,18 +70,31 @@
 
 - 本次无实验数据。
 - 参考项目清单与许可证核对结果见 `refs/README.md`。
-- 克隆结果（`refs/` 总计 883M）：
+- 克隆结果（`refs/` 总计 1.2G，全部为 `--depth 1` 浅克隆）：
 
 | 目录 | 大小 | 数量 |
 |---|---|---|
 | `refs/interaction/` | 548M | 7 个 |
 | `refs/rust/` | 254M | 10 个 |
-| `refs/text/` | 91M | 2 个 |
+| `refs/text/` | 399M | 2 个 |
+
+- 体积大头（单项目）：
+
+| 项目 | 大小 | 说明 |
+|---|---|---|
+| `text/mermaid` | 286M | `packages/` 占 214M，含大量测试快照与构建配置 |
+| `interaction/drawio` | 210M | 图形资源与历史遗留目录 |
+| `interaction/tldraw` | 141M | 示例与 SDK 产物 |
+| `text/d2` | 113M | 含 Go 源码与文档站点资源 |
+| `interaction/excalidraw` | 96M | 示例与 dev-docs |
+| `rust/rnote` | 89M | 含资源与翻译 |
 
 - 共 19 个参考项目，全部成功（含 1 个替代项）。
 - 首轮失败 3 个，处理方式：
   - `rust/egui_node_graph`：上游仓库已删除（`git ls-remote` 返回 Repository not found；crates.io 最后更新 2022-12，已 yank）。改用 `zakarumych/egui-snarl`（活跃维护，MIT OR Apache-2.0）替代。
-  - `text/mermaid`、`text/d2`：首轮 RPC 连接中断，重试后成功。
+  - `text/mermaid`、`text/d2`：首轮 RPC 连接中断，重试成功。
+- 二次事故：后台克隆进程因系统内存不足被终止时，`mermaid`、`d2` 的 Git 对象库完整、工作区文件却未检出（索引为空）。处理：清除残留 `index.lock`，用 `git checkout -f HEAD -- .` 从本地对象库恢复，未重新下载。恢复后 `mermaid` 18041 个文件、`d2` 4084 个文件，`git status` 干净。
+- 精简选项：若需减小体积，可删除 `text/`（文本生成路线未定，暂非必需）与 `interaction/drawio`（210M，其形状库组织方式可只看在线文档），预计可省约 600M。
 
 ## 未验证项、原批失败与补跑、影响和后续动作
 
