@@ -10,3 +10,4 @@
   - `2026-12-17-upstream-sync.md` 上游规范同步至 v9
   - `2026-12-17-record-system.md` 按 v9 规范补齐记录体系
   - `2026-12-17-docs-check.md` 新增 docs 检查脚本与提交前门禁
+  - `2026-12-17-pre-commit-hook.md` 新增提交前钩子

@@ -31,6 +31,7 @@
 | `changes/` | `2026-12-17-upstream-sync.md` 上游规范同步至 v9 | 已完成 |
 | `changes/` | `2026-12-17-record-system.md` 按 v9 规范补齐记录体系 | 已完成 |
 | `changes/` | `2026-12-17-docs-check.md` 新增 docs 检查脚本与提交前门禁 | 已完成 |
+| `changes/` | `2026-12-17-pre-commit-hook.md` 新增提交前钩子 | 已完成 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 当前状态交接 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |

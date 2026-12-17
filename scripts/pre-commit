@@ -1,0 +1,38 @@
+#!/bin/sh
+# 提交前快速门禁：格式化、docs 结构、流程文档。
+# 完整六项检查请手动运行 scripts/check-all.sh；紧急时用 git commit --no-verify 跳过。
+#
+# Git 运行钩子时工作目录是 .git/，不能用脚本自身位置推导仓库根目录，
+# 这里用 git 查询工作树根。
+set -u
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+fail=0
+
+run() {
+  name="$1"
+  shift
+  if "$@" >/tmp/pre-commit-check.log 2>&1; then
+    echo "  ok    $name"
+  else
+    echo "  FAIL  $name"
+    cat /tmp/pre-commit-check.log
+    fail=$((fail + 1))
+  fi
+}
+
+echo "pre-commit 检查："
+run "cargo fmt"  cargo fmt --all --check
+run "docs"       python scripts/check-docs.py
+run "流程文档"   python project-development/scripts/check_skill.py
+
+# Windows 下 /tmp 可能不可写，失败不影响结论
+rm -f /tmp/pre-commit-check.log 2>/dev/null
+
+if [ "$fail" -ne 0 ]; then
+  echo
+  echo "提交被阻止：$fail 项检查失败。修复后重试，或 git commit --no-verify 跳过。"
+  exit 1
+fi
+echo "全部通过，继续提交。"
+exit 0
