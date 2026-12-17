@@ -8,3 +8,5 @@
   - `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目
   - `2026-12-16-workspace-split.md` workspace 多 crate 改造
   - `2026-12-17-upstream-sync.md` 上游规范同步至 v9
+  - `2026-12-17-record-system.md` 按 v9 规范补齐记录体系
+  - `2026-12-17-docs-check.md` 新增 docs 检查脚本与提交前门禁

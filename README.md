@@ -40,12 +40,10 @@ Workspace 多 crate，分层参照 [CADCraft](refs/rust/cadcraft)。**只有 `li
 需要 Rust stable（MSVC 工具链）和 Python 3.12+（流程脚本）。
 
 ```bash
+bash scripts/check-all.sh                # 提交前门禁：格式化、clippy、测试、分层、docs、流程文档
 cargo check                              # 编译检查
-cargo fmt --all                          # 格式化
-cargo clippy --all-targets               # 静态检查
-bash scripts/check-layers.sh             # crate 分层检查
 bash scripts/check-env.sh                # 环境自检
-python project-development/scripts/check_skill.py   # 流程文档自检
+python scripts/check-docs.py             # docs 链接、命名、README、索引检查
 ```
 
 ## 参考项目
