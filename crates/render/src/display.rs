@@ -1,4 +1,7 @@
 //! 显示列表：与渲染后端无关的绘制指令。
+//!
+//! 指令只描述"画什么"，不描述"怎么画"。egui 后端把指令翻译成 `Painter` 调用；
+//! 将来的 SVG / PNG 后端读同一份指令，保证导出与屏幕显示一致。
 
 use lineto_doc::{Document, ElementKind, Style};
 use lineto_geom::{Point, Rect};
@@ -10,6 +13,15 @@ pub enum FillRule {
     EvenOdd,
 }
 
+/// 虚线样式。`None` 表示实线。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DashPattern {
+    /// 线段长度，单位为文档坐标。
+    pub dash: f32,
+    /// 间隔长度，单位为文档坐标。
+    pub gap: f32,
+}
+
 /// 一个形状的绘制数据。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeDisplay {
@@ -18,24 +30,36 @@ pub struct ShapeDisplay {
     pub kind: lineto_doc::ShapeKind,
     pub text: String,
     pub selected: bool,
+    /// 圆角半径，单位为文档坐标。仅圆角矩形和起止框使用。
+    pub corner_radius: f32,
+}
+
+/// 一条连线的绘制数据。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrowDisplay {
+    pub start: Point,
+    pub end: Point,
+    pub style: Style,
+    pub selected: bool,
+    /// 是否绘制终点箭头。
+    pub arrowhead: bool,
+    /// 可选的连线标签。
+    pub label: String,
 }
 
 /// 单条绘制指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
     Shape(ShapeDisplay),
-    Arrow {
-        start: Point,
-        end: Point,
-        style: Style,
-        selected: bool,
-    },
+    Arrow(ArrowDisplay),
 }
 
 /// 一帧的显示列表。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Display {
     pub items: Vec<DisplayItem>,
+    /// 所有元素的总包围盒，用于"适应画布"。
+    pub bounds: Option<Rect>,
 }
 
 impl Display {
@@ -57,6 +81,7 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                     kind: *kind,
                     text: text.clone(),
                     selected,
+                    corner_radius: element.style.corner_radius,
                 }));
             }
             ElementKind::Arrow {
@@ -64,19 +89,24 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                 to,
                 from_anchor,
                 to_anchor,
-                ..
+                label,
             } => {
                 let (start, end) =
                     doc.elements()
                         .resolve_arrow(*from, *to, *from_anchor, *to_anchor);
-                items.push(DisplayItem::Arrow {
+                items.push(DisplayItem::Arrow(ArrowDisplay {
                     start,
                     end,
                     style: element.style,
                     selected,
-                });
+                    arrowhead: true,
+                    label: label.clone(),
+                }));
             }
         }
     }
-    Display { items }
+    Display {
+        items,
+        bounds: doc.elements().bounds(),
+    }
 }

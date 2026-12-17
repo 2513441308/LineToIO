@@ -8,4 +8,4 @@
 
 mod display;
 
-pub use display::{Display, DisplayItem, FillRule, ShapeDisplay, build};
+pub use display::{ArrowDisplay, DashPattern, Display, DisplayItem, FillRule, ShapeDisplay, build};

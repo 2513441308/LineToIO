@@ -10,6 +10,7 @@ rust-version = "1.85"
 repository = "https://github.com/2513441308/LineToIO"
 
 [workspace.dependencies]
+lineto-theme = { path = "crates/theme" }
 lineto-geom = { path = "crates/geom" }
 lineto-doc = { path = "crates/doc" }
 lineto-render = { path = "crates/render" }

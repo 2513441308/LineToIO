@@ -5,14 +5,16 @@ cd "$(dirname "$0")/.." || exit 1
 fail=0
 
 # 允许的依赖方向：crate -> 它允许依赖的 crate 列表
+# lineto-theme 是最底层的纯数据 crate，任何 crate 都可以依赖它。
 declare -A allowed
+allowed[lineto-theme]=""
 allowed[lineto-geom]=""
 allowed[lineto-doc]="lineto-geom"
-allowed[lineto-render]="lineto-geom lineto-doc"
-allowed[lineto-io]="lineto-geom lineto-doc lineto-render"
-allowed[lineto-engine]="lineto-geom lineto-doc lineto-render"
-allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine"
-allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui"
+allowed[lineto-render]="lineto-geom lineto-doc lineto-theme"
+allowed[lineto-io]="lineto-geom lineto-doc lineto-render lineto-theme"
+allowed[lineto-engine]="lineto-geom lineto-doc lineto-render lineto-theme"
+allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-theme"
+allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto-theme"
 
 for crate in "${!allowed[@]}"; do
   deps=$(cargo tree -p "$crate" --depth 1 --prefix none 2>/dev/null \

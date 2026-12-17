@@ -6,21 +6,30 @@ use lineto_doc::{ElementId, ElementKind, ShapeKind, Style};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
 use lineto_render::DisplayItem;
+use lineto_theme::Theme;
 
 use crate::toolbar::{Tool, Toolbar};
 
 /// 画布的可视状态与交互入口。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CanvasView {
     /// 视口左上角对应的文档坐标。
     pub offset_x: f64,
     pub offset_y: f64,
     /// 缩放倍数，1.0 为 100%。
     pub zoom: f64,
+    /// 当前主题，供网格与状态绘制取色。
+    theme: Theme,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ElementId>,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
+}
+
+impl Default for CanvasView {
+    fn default() -> Self {
+        CanvasView::new()
+    }
 }
 
 impl CanvasView {
@@ -29,9 +38,15 @@ impl CanvasView {
             offset_x: 0.0,
             offset_y: 0.0,
             zoom: 1.0,
+            theme: Theme::light(),
             connecting_from: None,
             dragging: None,
         }
+    }
+
+    /// 切换主题。
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
     }
 
     /// 文档坐标 → 屏幕坐标（相对画布原点）。
@@ -73,12 +88,16 @@ impl CanvasView {
 
         let input = ui.ctx().input(|i| i.clone());
 
-        // 滚轮缩放，以光标为中心。
+        // 滚轮缩放：按滚动距离做指数缩放，保证连续且与滚动量成正比。
+        // 旧的固定 1.1/0.9 倍率在高精度滚轮下会因事件数多而迅速失控。
         if let Some(hover) = response.hover_pos() {
             let delta = input.smooth_scroll_delta.y;
-            if delta.abs() > 0.1 {
+            if delta.abs() > 0.01 {
                 let local = hover - origin;
-                let factor = if delta > 0.0 { 1.1 } else { 0.9 };
+                // 每 100 像素滚动对应约 12% 缩放，单帧最多 8%，避免快速滚动跳跃。
+                let per_pixel = 0.0012_f64;
+                let step = (delta as f64 * per_pixel).clamp(-0.08, 0.08);
+                let factor = 1.0 + step;
                 self.zoom_at(local.x as f64, local.y as f64, factor);
                 ui.ctx().request_repaint();
             }
@@ -162,7 +181,7 @@ impl CanvasView {
         }
 
         let painter = ui.painter_at(viewport);
-        painter.rect_filled(viewport, 0.0, Color32::from_rgb(0xF7, 0xF7, 0xF5));
+        painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
         self.draw_grid(&painter, viewport, origin);
         self.draw_elements(&painter, origin, session);
         self.draw_status(&painter, viewport, response.hover_pos());
@@ -196,36 +215,70 @@ impl CanvasView {
         None
     }
 
+    /// 网格。参照 Excalidraw 的 `strokeGrid`：
+    ///
+    /// - 细线用虚线，粗线（每 5 格）用实线，两者颜色不同
+    /// - 位置按设备像素对齐，避免线落在像素边界被渲染成两行半透明像素
+    /// - 缩放过小时跳过细线，避免糊成一片
     fn draw_grid(&self, painter: &egui::Painter, viewport: ERect, origin: Pos2) {
-        if self.zoom < 0.5 {
-            return;
-        }
-        let stroke = Stroke::new(1.0, Color32::from_rgb(0xE6, 0xE6, 0xE2));
-        let step = 20.0 * self.zoom;
+        const GRID_SIZE: f64 = 20.0;
+        const GRID_STEP: i64 = 5;
 
-        let mut x = (-self.offset_x * self.zoom).rem_euclid(step);
-        while x < viewport.width() as f64 {
-            let px = origin.x + x as f32;
-            painter.line_segment(
-                [Pos2::new(px, viewport.min.y), Pos2::new(px, viewport.max.y)],
-                stroke,
-            );
-            x += step;
+        let cell = GRID_SIZE * self.zoom;
+        let pixels_per_point = painter.ctx().pixels_per_point() as f64;
+
+        let thin_color = color32(self.theme.palette.grid);
+        let bold_color = color32(self.theme.palette.grid_bold);
+        let thin = Stroke::new(1.0, thin_color);
+        let bold = Stroke::new(1.0, bold_color);
+        // 虚线长度按屏幕像素给，不随缩放变化，避免缩放时网格"呼吸"。
+        let dash = 3.0_f32;
+        let gap = 4.0_f32;
+
+        // 文档坐标下的第一条网格线，换算到视口内的像素位置。
+        let first_x = (self.offset_x / GRID_SIZE).floor() as i64;
+        let first_y = (self.offset_y / GRID_SIZE).floor() as i64;
+        let cols = (viewport.width() as f64 / cell).ceil() as i64 + 2;
+        let rows = (viewport.height() as f64 / cell).ceil() as i64 + 2;
+
+        for i in 0..cols {
+            let index = first_x + i;
+            let doc_x = index as f64 * GRID_SIZE;
+            let (screen_x, _) = self.to_screen(doc_x, 0.0);
+            let x = align_to_pixel(origin.x + screen_x as f32, pixels_per_point);
+            let is_bold = index.rem_euclid(GRID_STEP) == 0;
+            if !is_bold && cell < 10.0 {
+                continue;
+            }
+            let line = [Pos2::new(x, viewport.min.y), Pos2::new(x, viewport.max.y)];
+            if is_bold {
+                painter.line_segment(line, bold);
+            } else {
+                painter.extend(egui::Shape::dashed_line(&line, thin, dash, gap));
+            }
         }
-        let mut y = (-self.offset_y * self.zoom).rem_euclid(step);
-        while y < viewport.height() as f64 {
-            let py = origin.y + y as f32;
-            painter.line_segment(
-                [Pos2::new(viewport.min.x, py), Pos2::new(viewport.max.x, py)],
-                stroke,
-            );
-            y += step;
+
+        for i in 0..rows {
+            let index = first_y + i;
+            let doc_y = index as f64 * GRID_SIZE;
+            let (_, screen_y) = self.to_screen(0.0, doc_y);
+            let y = align_to_pixel(origin.y + screen_y as f32, pixels_per_point);
+            let is_bold = index.rem_euclid(GRID_STEP) == 0;
+            if !is_bold && cell < 10.0 {
+                continue;
+            }
+            let line = [Pos2::new(viewport.min.x, y), Pos2::new(viewport.max.x, y)];
+            if is_bold {
+                painter.line_segment(line, bold);
+            } else {
+                painter.extend(egui::Shape::dashed_line(&line, thin, dash, gap));
+            }
         }
     }
 
     fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
         let display = lineto_render::build(session.doc(), session.selection().ids());
-        let accent = Color32::from_rgb(0x3B, 0x82, 0xF6);
+        let accent = color32(self.theme.palette.selection);
 
         for item in &display.items {
             match item {
@@ -283,25 +336,24 @@ impl CanvasView {
                         );
                     }
                 }
-                DisplayItem::Arrow {
-                    start,
-                    end,
-                    style,
-                    selected,
-                } => {
-                    let (sx, sy) = self.to_screen(start.x, start.y);
-                    let (ex, ey) = self.to_screen(end.x, end.y);
+                DisplayItem::Arrow(arrow) => {
+                    let (sx, sy) = self.to_screen(arrow.start.x, arrow.start.y);
+                    let (ex, ey) = self.to_screen(arrow.end.x, arrow.end.y);
                     let start_pos = origin + egui::vec2(sx as f32, sy as f32);
                     let end_pos = origin + egui::vec2(ex as f32, ey as f32);
-                    let color = if *selected {
+                    let color = if arrow.selected {
                         accent
                     } else {
-                        color32(style.stroke)
+                        color32(arrow.style.stroke)
                     };
-                    let stroke =
-                        Stroke::new((style.stroke_width * self.zoom as f32).max(1.0), color);
+                    let stroke = Stroke::new(
+                        (arrow.style.stroke_width * self.zoom as f32).max(1.0),
+                        color,
+                    );
                     painter.line_segment([start_pos, end_pos], stroke);
-                    self.draw_arrow_head(painter, start_pos, end_pos, color);
+                    if arrow.arrowhead {
+                        self.draw_arrow_head(painter, start_pos, end_pos, color);
+                    }
                 }
             }
         }
@@ -333,7 +385,7 @@ impl CanvasView {
             painter.circle_stroke(
                 pos,
                 7.0,
-                Stroke::new(1.5, Color32::from_rgb(0x3B, 0x82, 0xF6)),
+                Stroke::new(1.5, color32(self.theme.palette.selection)),
             );
         }
         painter.text(
@@ -341,11 +393,21 @@ impl CanvasView {
             egui::Align2::RIGHT_BOTTOM,
             format!("{:.0}%", self.zoom * 100.0),
             egui::FontId::proportional(12.0),
-            Color32::from_rgb(0x8A, 0x8A, 0x86),
+            color32(self.theme.palette.text_muted),
         );
     }
 }
 
 fn color32(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+}
+
+/// 把坐标对齐到设备像素中心。1px 线落在像素边界会被左右各画半个半透明像素，
+/// 看起来就像消失了。对齐到像素中心可让线完整覆盖一行像素。
+fn align_to_pixel(value: f32, pixels_per_point: f64) -> f32 {
+    let ppp = pixels_per_point as f32;
+    if ppp <= 0.0 {
+        return value;
+    }
+    (value * ppp).round() / ppp
 }
