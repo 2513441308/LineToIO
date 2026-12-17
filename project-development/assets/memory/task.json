@@ -1,0 +1,23 @@
+{
+  "scope": "*",
+  "kind": "task",
+  "name": "export-v1",
+  "status": "active",
+  "summary": "空结果导出保留原文件并提示。限改 src/export.py",
+  "source": "需求单 R1、R2",
+  "version": "v2",
+  "confirmation": "用户确认记录 D2",
+  "phase": "investigate",
+  "modules": [
+    "export"
+  ],
+  "requirements": {
+    "R1": "空结果时已有文件内容保持一致",
+    "R2": "用户收到空结果提示"
+  },
+  "pending": [
+    "独立核对文件内容和提示"
+  ],
+  "in_flight": [],
+  "next": "只读检查空输入转换"
+}

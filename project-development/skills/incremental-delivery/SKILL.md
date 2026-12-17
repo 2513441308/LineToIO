@@ -8,6 +8,12 @@ description: 增量开发与重构。实现已确认功能、修复代码或消�
 
 遇到缺陷暂停对应实现，先确认责任层及旧调用方兼容性。按[十步排障](../troubleshooting/SKILL.md)完成缺陷分析。
 
+首个增量沿[全链路](../end-to-end-governance/SKILL.md)走通一个真实入口和对应拒绝路径。按[统一机制](../unified-mechanism-design/SKILL.md)逐个接入相邻路径，每次核对旧调用方、实际效果和回退条件。
+
+每步按[执行治理](../execution-governance/SKILL.md)核对准入条件，完成后检查[目标与差异](../drift-detection/SKILL.md)。同因重复失败先停下复核假设。
+
+[修改后先核实实际加载版本与路由](../runtime-path-verification/SKILL.md)。
+
 ## 输入与产出
 
 以已批准范围、回归样例和已有未提交修改为输入。每个小步骤产出可用行为或可验证的技术决定。
@@ -25,4 +31,4 @@ description: 增量开发与重构。实现已确认功能、修复代码或消�
 
 ## 验收与交接
 
-逐项指出真实入口、当前证据和仍待覆盖路径。尺寸查询复用当前几何计算时，要分别检查不同查询入口和序列化结果，真实重开另行取证。按[验收](../verification-matrix/SKILL.md)标明层级。
+逐项指出真实入口、当前证据和仍待覆盖路径。复用计算逻辑时，用同一输入检查各调用方的返回值和可见结果。涉及持久化时再从独立读取路径核对。按[验收](../verification-matrix/SKILL.md)标明层级。

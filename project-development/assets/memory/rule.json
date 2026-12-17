@@ -1,0 +1,9 @@
+{
+  "scope": "export",
+  "kind": "rule",
+  "name": "retain",
+  "status": "active",
+  "summary": "空结果保留已有内容，禁止截断原文件。",
+  "source": "用户决定 D2",
+  "version": "*"
+}

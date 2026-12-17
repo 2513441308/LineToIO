@@ -1,0 +1,13 @@
+{
+  "task": "export-v1",
+  "request": "空结果导出应保留原文件并提示用户",
+  "confirmation": "",
+  "base": "",
+  "paths": [
+    "src/export.py"
+  ],
+  "requirements": {
+    "R1": "空结果时已有文件内容保持一致",
+    "R2": "用户收到空结果提示"
+  }
+}

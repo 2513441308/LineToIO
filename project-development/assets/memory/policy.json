@@ -1,0 +1,8 @@
+{
+  "budget_bytes": 16000,
+  "reserve_bytes": 4000,
+  "record_bytes": 4000,
+  "recent": 6,
+  "review_after": 50,
+  "core": "先复述并确认。遵守适用项目规则，按原始验收逐项核对。冲突、缺证或在途操作先核实，禁止凭摘要重复写入。"
+}

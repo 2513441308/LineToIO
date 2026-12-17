@@ -3,9 +3,11 @@ import argparse
 from pathlib import Path
 
 templates = Path(__file__).resolve().parents[1] / 'assets'
-csv_kinds = ['coverage', 'calls', 'impact', 'history', 'outcomes', 'remedies', 'prevention', 'family']
+csv_kinds = ['coverage', 'calls', 'impact', 'history', 'outcomes', 'remedies', 'prevention', 'family',
+             'chain', 'contract', 'bidirectional', 'governance']
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('kind', choices=['intent', 'incident', 'proposal', 'change', 'handoff', 'experiment', 'cause', *csv_kinds])
+parser.add_argument('kind', choices=['intent', 'incident', 'proposal', 'change', 'handoff', 'experiment', 'cause',
+                                     'mechanism', 'readiness', 'stage-card', 'drift', 'repair', *csv_kinds])
 parser.add_argument('destination', type=Path)
 parser.add_argument('--topic', default='')
 args = parser.parse_args()

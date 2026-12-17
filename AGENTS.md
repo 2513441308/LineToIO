@@ -10,28 +10,56 @@
 
 确认后遇到跨仓、换接口、改变默认体验或引入重大成本的情况，暂停相关动作，说明新证据和影响，重新复述并等待确认。
 
+## 每轮执行前后
+
+1. **开始或恢复**：用最后确认的目标、允许范围和验收编号对照当前任务；恢复时先核实工作区和已发生的副作用。
+2. **写入前**：说清这一步对应哪个要求、允许动哪里、如何判断有效。
+3. **写入后**：对照实际差异与原判据；跳步、越界、重复失败或证据矛盾时，暂停并返回最早失效阶段。
+4. **交付前**：逐项核实当前版本的独立证据；缺证项写明待验。
+
+## 修复前后用同一把尺子
+
+缺陷先记录用户可见的错误和正常对照，锁定判据。修复后核实运行版本和路径，按原操作独立检查结果。仅编译或局部测试通过时，标明用户场景待验。收到"还是不行"立即重开并复盘，同时追查产品问题和上次漏检原因。
+
+## 大任务持续推进
+
+多批次任务先建全局总账，有效材料超限时分页续读，每页保留未决约束。每批结束核对全局剩余项；全部局部验收后再做独立全局验收。
+
 ## 红线
 
-- **只做必要测试**：优先复用现有定向检查、项目门禁和最小真实入口验证。未经明确授权，不新增测试文件、不扩到无关套件、不提交临时测试产物。
+- **只做必要测试**：复用已有定向验证。额外新增测试文件、全量回归或额外基础设施，先说明缺口和成本并确认。
 - **提交时剔除临时文件**：`test_*`、`debug_*`、`tmp_*`、一次性脚本默认不进暂存区，除非用户当次明确要求。
 - **保护用户已有改动和数据**；跨仓、发布、删除等操作先核对授权。
+- **横向统一规则**：新增或修改行为时，先问"还有谁做同一件事、哪些条件必须一致"，再问"沿哪条路径能证明用户最终拿到了正确结果"。
 
 ## 按任务选专项
 
 | 场景 | 读这个 |
 |---|---|
-| 新任务、需求澄清 | `project-development/skills/requirement-understanding/SKILL.md` |
-| 接手陌生项目、定位入口 | `project-development/skills/project-discovery/SKILL.md` |
-| 设计功能、比较方案 | `project-development/skills/development-proposal/SKILL.md` |
-| 改接口、划分模块 | `project-development/skills/architecture-contracts/SKILL.md` |
-| 实现功能、重构 | `project-development/skills/incremental-delivery/SKILL.md` |
-| 排查故障、定位根因 | `project-development/skills/troubleshooting/SKILL.md` → `root-cause-analysis/` → `defect-prevention/` |
-| 设计测试、验收 | `project-development/skills/verification-matrix/SKILL.md` |
-| 代码审查 | `project-development/skills/review-quality/SKILL.md` |
-| Git 提交、合并、回退 | `project-development/skills/version-control/SKILL.md` |
-| 记录问题、变更、交接 | `project-development/skills/change-record/SKILL.md`、`handoff-context/` |
+| 新任务、需求澄清 | `skills/requirement-understanding/SKILL.md` |
+| 固定需求基准、处理变更 | `skills/requirement-baseline/SKILL.md` |
+| 接手陌生项目、定位入口 | `skills/project-discovery/SKILL.md` |
+| 设计功能、比较方案 | `skills/development-proposal/SKILL.md` |
+| 改接口、划分模块 | `skills/architecture-contracts/SKILL.md` |
+| 实现功能、重构 | `skills/incremental-delivery/SKILL.md` |
+| 排查故障、定位根因 | `skills/troubleshooting/SKILL.md` → `root-cause-analysis/` → `defect-prevention/` |
+| 正反链路排障 | `skills/bidirectional-debugging/SKILL.md` |
+| 修复有效性、运行版本核验 | `skills/repair-effectiveness/SKILL.md`、`skills/runtime-path-verification/SKILL.md` |
+| 用户说"还是不行" | `skills/ineffective-fix-review/SKILL.md` |
+| 证据真实性、完成声明 | `skills/evidence-integrity/SKILL.md`、`skills/completion-claims/SKILL.md` |
+| 设计测试、验收 | `skills/verification-matrix/SKILL.md`、`skills/acceptance-oracle/SKILL.md` |
+| 代码审查 | `skills/review-quality/SKILL.md` |
+| 实现偏离目的、扩大范围 | `skills/drift-detection/SKILL.md` |
+| 执行跳步、反复失败 | `skills/course-correction/SKILL.md` |
+| 长任务、上下文压缩、换模型 | `skills/context-budget/SKILL.md`、`skills/task-continuity/SKILL.md` |
+| 大任务拆分、全局验收 | `skills/large-task-planning/SKILL.md`、`skills/scope-ledger/SKILL.md`、`skills/global-acceptance/SKILL.md` |
+| Git 提交、合并、回退 | `skills/version-control/SKILL.md` |
+| 记录问题、变更、交接 | `skills/change-record/SKILL.md`、`handoff-context/` |
+| 性能、日志、并发恢复 | `skills/performance-study/SKILL.md`、`skills/logging/SKILL.md`、`skills/failure-recovery/SKILL.md` |
+| 安全、依赖与许可 | `skills/security-licensing/SKILL.md` |
+| 构建、交付、上游升级 | `skills/release-check/SKILL.md`、`skills/upstream-integration/SKILL.md` |
 
-完整 26 个专项及选择时机见 `project-development/SKILL.md` 的表格。只读当前任务相关的专项文件。
+完整 58 个专项及选择时机见 `project-development/SKILL.md` 的表格。只读当前任务相关的专项文件。
 
 ## 脚本
 

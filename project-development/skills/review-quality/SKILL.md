@@ -8,6 +8,10 @@ description: 代码审查与反馈处理。评审变更、核实审查意见或�
 
 审查缺陷修复时反查共享调用清单、成功反例、历史影响及新增入口遗漏检查，证据不足列为审查发现。按[十步排障](../troubleshooting/SKILL.md)完成缺陷分析。
 
+从改动涉及的读取和写入位置做[反向核查](../reverse-verification/SKILL.md)。对照[契约表](../../assets/contract.csv)找出文档与自动生成用例共同遗漏的分支。
+
+用[规则审计](../rule-audit/SKILL.md)核实触发条件和执行记录。高风险结论按[独立审查](../independent-review/SKILL.md)尝试推翻。
+
 ## 输入与产出
 
 依据已确认目标、比较基线、差异和验证记录开展审查。交付可复现的问题、严重程度和剩余覆盖风险。
@@ -25,4 +29,4 @@ description: 代码审查与反馈处理。评审变更、核实审查意见或�
 
 ## 验收与交接
 
-每条发现可由另一位读者按位置和条件复核。评审时把对象联动、批量修改失败和恢复边界写回主草案，注明静态评审的覆盖范围。交接给[开发草案](../development-proposal/SKILL.md)或[验收](../verification-matrix/SKILL.md)。
+每条发现可由另一位读者按位置和条件复核。静态评审注明未运行的路径，涉及共享状态时补充影响和恢复边界。获准更新方案后再回填。交接给[开发草案](../development-proposal/SKILL.md)或[验收](../verification-matrix/SKILL.md)。
