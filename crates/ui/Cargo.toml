@@ -15,3 +15,8 @@ lineto-theme.workspace = true
 # 唯一允许依赖 egui 的 crate。
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.36"
+
+[target.'cfg(windows)'.dependencies]
+# 与 eframe 0.36 保持一致；用于给系统标题栏着色，见 src/titlebar.rs。
+# 关掉默认特性，避免把 Linux 的装饰库（sctk-adwaita 等）带进依赖树。
+winit = { version = "0.30.13", default-features = false }

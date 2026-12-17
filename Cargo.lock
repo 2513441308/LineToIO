@@ -1135,6 +1135,7 @@ dependencies = [
  "lineto-geom",
  "lineto-render",
  "lineto-theme",
+ "winit",
 ]
 
 [[package]]

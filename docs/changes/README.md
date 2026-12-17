@@ -11,3 +11,6 @@
   - `2026-12-17-record-system.md` 按 v9 规范补齐记录体系
   - `2026-12-17-docs-check.md` 新增 docs 检查脚本与提交前门禁
   - `2026-12-17-pre-commit-hook.md` 新增提交前钩子
+  - `2026-12-17-stage0-egui-canvas.md` 阶段 0：egui 画布
+  - `2026-12-17-foundation-theme-grid.md` 地基：主题、网格、缩放、内存
+  - `2026-12-17-ui-polish-round2.md` 界面打磨第二轮

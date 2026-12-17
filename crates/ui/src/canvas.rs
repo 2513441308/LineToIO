@@ -1,6 +1,6 @@
 //! 画布视图：视口变换、缩放平移、输入到命令的翻译、绘制。
 
-use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind};
+use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 
 use lineto_doc::{ElementId, ElementKind, ShapeKind, Style};
 use lineto_engine::{Command, Session};
@@ -10,20 +10,42 @@ use lineto_theme::Theme;
 
 use crate::toolbar::{Tool, Toolbar};
 
+/// 缩放下限与上限。
+const MIN_ZOOM: f64 = 0.1;
+const MAX_ZOOM: f64 = 10.0;
+/// 每滚动 1 点的缩放指数。一格滚轮 40 点，对应约 14% 缩放；
+/// 连续滚动 5 格即可放大一倍，比旧参数少一半以上次数。
+const WHEEL_ZOOM_RATE: f64 = 0.0032;
+/// 缩放动画的时间常数（秒）。指数平滑，越小越跟手。
+const ZOOM_TAU: f64 = 0.06;
+
 /// 画布的可视状态与交互入口。
 #[derive(Debug)]
 pub struct CanvasView {
     /// 视口左上角对应的文档坐标。
     pub offset_x: f64,
     pub offset_y: f64,
-    /// 缩放倍数，1.0 为 100%。
+    /// 当前显示的缩放倍数，1.0 为 100%。每帧向 `zoom_target` 平滑逼近。
     pub zoom: f64,
+    /// 滚轮设定的目标缩放。动画在每帧向它收敛。
+    zoom_target: f64,
+    /// 缩放动画的锚点：该文档点始终停在该屏幕点下。
+    zoom_anchor_doc: (f64, f64),
+    zoom_anchor_screen: (f64, f64),
+    /// 上一帧视口尺寸（相对画布原点），供缩放胶囊做居中归位。
+    viewport_size: (f64, f64),
     /// 当前主题，供网格与状态绘制取色。
     theme: Theme,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ElementId>,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
+    /// 按住空白处拖动时，整块画布平移。
+    blank_drag: bool,
+    /// 中键或空格+左键按下中，整块画布平移。
+    panning: bool,
+    /// 本帧的点击来自平移手势的收尾，应忽略。
+    suppress_click: bool,
 }
 
 impl Default for CanvasView {
@@ -38,9 +60,16 @@ impl CanvasView {
             offset_x: 0.0,
             offset_y: 0.0,
             zoom: 1.0,
+            zoom_target: 1.0,
+            zoom_anchor_doc: (0.0, 0.0),
+            zoom_anchor_screen: (0.0, 0.0),
+            viewport_size: (0.0, 0.0),
             theme: Theme::light(),
             connecting_from: None,
             dragging: None,
+            blank_drag: false,
+            panning: false,
+            suppress_click: false,
         }
     }
 
@@ -62,12 +91,87 @@ impl CanvasView {
         (x / self.zoom + self.offset_x, y / self.zoom + self.offset_y)
     }
 
-    /// 以光标为中心缩放，避免内容在缩放时漂移。
-    pub fn zoom_at(&mut self, screen_x: f64, screen_y: f64, factor: f64) {
+    /// 平滑归位到 100%，以视口中心为锚点。
+    ///
+    /// 若缩放动画尚未结束，先按动画结束后应有的视图计算锚点，
+    /// 否则点按当帧会以旧视图取锚点，造成内容轻微漂移。
+    pub fn reset_zoom(&mut self) {
+        let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
+        let (doc_x, doc_y) = match self.zoom_at_target(cx, cy) {
+            Some(doc) => doc,
+            None => self.to_doc(cx, cy),
+        };
+        self.zoom_anchor_doc = (doc_x, doc_y);
+        self.zoom_anchor_screen = (cx, cy);
+        self.zoom_target = 1.0;
+    }
+
+    /// 以视口中心为锚点做一次缩放，供胶囊的 +/− 按钮使用。
+    pub fn nudge_zoom(&mut self, factor: f64) {
+        let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
+        let (doc_x, doc_y) = match self.zoom_at_target(cx, cy) {
+            Some(doc) => doc,
+            None => self.to_doc(cx, cy),
+        };
+        self.zoom_anchor_doc = (doc_x, doc_y);
+        self.zoom_anchor_screen = (cx, cy);
+        self.zoom_target = (self.zoom_target * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    /// 若缩放动画正在进行，返回"目标缩放 + 当前锚点"下该屏幕点对应的文档坐标。
+    fn zoom_at_target(&self, screen_x: f64, screen_y: f64) -> Option<(f64, f64)> {
+        ((self.zoom_target - self.zoom).abs() > 1e-4).then(|| {
+            (
+                self.zoom_anchor_doc.0 + (screen_x - self.zoom_anchor_screen.0) / self.zoom_target,
+                self.zoom_anchor_doc.1 + (screen_y - self.zoom_anchor_screen.1) / self.zoom_target,
+            )
+        })
+    }
+
+    /// 立即回到原点并重置为 100%。
+    pub fn reset_view(&mut self) {
+        self.zoom = 1.0;
+        self.zoom_target = 1.0;
+        self.offset_x = 0.0;
+        self.offset_y = 0.0;
+    }
+
+    /// 把滚轮输入换算成目标缩放，锚定在光标处。
+    fn set_zoom_target_at(&mut self, screen_x: f64, screen_y: f64, factor: f64) {
         let (doc_x, doc_y) = self.to_doc(screen_x, screen_y);
-        self.zoom = (self.zoom * factor).clamp(0.1, 10.0);
-        self.offset_x = doc_x - screen_x / self.zoom;
-        self.offset_y = doc_y - screen_y / self.zoom;
+        self.zoom_anchor_doc = (doc_x, doc_y);
+        self.zoom_anchor_screen = (screen_x, screen_y);
+        self.zoom_target = (self.zoom_target * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    }
+
+    /// 每帧推进缩放动画。返回是否仍在动画中（需要继续重绘）。
+    fn tick_zoom(&mut self, dt: f64) -> bool {
+        let diff = self.zoom_target - self.zoom;
+        if diff.abs() <= 1e-4 {
+            let moved = self.zoom != self.zoom_target;
+            self.zoom = self.zoom_target;
+            return moved;
+        }
+        // 指数平滑：单位时间收敛比例固定，帧率变化不影响手感。
+        let k = 1.0 - (-dt / ZOOM_TAU).exp();
+        self.zoom += diff * k;
+        if (self.zoom_target - self.zoom).abs() < 1e-3 {
+            self.zoom = self.zoom_target;
+        }
+        self.zoom = self.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.offset_x = self.zoom_anchor_doc.0 - self.zoom_anchor_screen.0 / self.zoom;
+        self.offset_y = self.zoom_anchor_doc.1 - self.zoom_anchor_screen.1 / self.zoom;
+        true
+    }
+
+    /// 平移画布。若缩放动画未结束，锚点同步平移，避免下一帧被动画拉回。
+    fn pan(&mut self, delta: Vec2) {
+        let dx = delta.x as f64 / self.zoom;
+        let dy = delta.y as f64 / self.zoom;
+        self.offset_x -= dx;
+        self.offset_y -= dy;
+        self.zoom_anchor_doc.0 -= dx;
+        self.zoom_anchor_doc.1 -= dy;
     }
 
     /// 把文档坐标的矩形换算成屏幕坐标的 egui 矩形。
@@ -85,43 +189,90 @@ impl CanvasView {
         let viewport = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
+        self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
 
-        let input = ui.ctx().input(|i| i.clone());
+        let mut repaint =
+            self.tick_zoom(ui.ctx().input(|i| f64::from(i.stable_dt)).clamp(0.001, 0.1));
 
-        // 滚轮缩放：按滚动距离做指数缩放，保证连续且与滚动量成正比。
-        // 旧的固定 1.1/0.9 倍率在高精度滚轮下会因事件数多而迅速失控。
-        if let Some(hover) = response.hover_pos() {
-            let delta = input.smooth_scroll_delta.y;
-            if delta.abs() > 0.01 {
-                let local = hover - origin;
-                // 每 100 像素滚动对应约 12% 缩放，单帧最多 8%，避免快速滚动跳跃。
-                let per_pixel = 0.0012_f64;
-                let step = (delta as f64 * per_pixel).clamp(-0.08, 0.08);
-                let factor = 1.0 + step;
-                self.zoom_at(local.x as f64, local.y as f64, factor);
-                ui.ctx().request_repaint();
+        // 滚轮缩放：滚轮只设定目标值，动画在每帧向目标收敛，
+        // 因此连续滚动会自然叠加成顺滑的放大/缩小，而不是逐事件跳变。
+        let (scroll_y, pinch, pointer_hover) = ui.ctx().input(|i| {
+            (
+                i.smooth_scroll_delta.y,
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        if response.contains_pointer()
+            && let Some(pos) = pointer_hover
+        {
+            let mut factor = 1.0_f64;
+            if scroll_y.abs() > 0.01 {
+                factor *= (f64::from(scroll_y) * WHEEL_ZOOM_RATE).exp();
+            }
+            if (pinch - 1.0).abs() > 0.001 {
+                factor *= f64::from(pinch);
+            }
+            if (factor - 1.0).abs() > f64::EPSILON {
+                let local = pos - origin;
+                self.set_zoom_target_at(f64::from(local.x), f64::from(local.y), factor);
+                repaint = true;
             }
         }
 
-        // 空格 + 拖拽平移。
-        if input.key_down(egui::Key::Space) && response.dragged() {
-            let delta = response.drag_delta();
-            self.offset_x -= (delta.x / self.zoom as f32) as f64;
-            self.offset_y -= (delta.y / self.zoom as f32) as f64;
-        } else if let Some(pointer) = response.interact_pointer_pos() {
+        // 平移：中键拖动，或按住空格后左键拖动。直接读取指针增量，
+        // 不依赖 egui 的拖动判定延迟，按下即可拖动。
+        let (space_down, middle_down, primary_down, pointer_delta, pointer_pos) =
+            ui.ctx().input(|i| {
+                (
+                    i.key_down(egui::Key::Space),
+                    i.pointer.middle_down(),
+                    i.pointer.primary_down(),
+                    i.pointer.delta(),
+                    i.pointer.interact_pos(),
+                )
+            });
+        let want_pan = middle_down || (space_down && primary_down);
+        if self.panning {
+            if want_pan {
+                self.pan(pointer_delta);
+                repaint = true;
+            } else {
+                self.panning = false;
+                self.suppress_click = true;
+            }
+        } else if want_pan && response.contains_pointer() {
+            self.panning = true;
+            self.dragging = None;
+            self.blank_drag = false;
+            self.pan(pointer_delta);
+            repaint = true;
+        }
+
+        if self.panning {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if response.contains_pointer() && (space_down || middle_down) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+
+        if !self.panning
+            && let Some(pointer) = pointer_pos
+        {
             let local = pointer - origin;
-            let (doc_x, doc_y) = self.to_doc(local.x as f64, local.y as f64);
+            let (doc_x, doc_y) = self.to_doc(f64::from(local.x), f64::from(local.y));
 
             if response.drag_started() {
                 match toolbar.active {
-                    Tool::Select => {
-                        if let Some(id) = self.hit_test(session, doc_x, doc_y) {
+                    Tool::Select => match self.hit_test(session, doc_x, doc_y) {
+                        Some(id) => {
                             self.dragging = Some((id, doc_x, doc_y));
                             session.selection_mut().set(vec![id]);
-                        } else {
+                        }
+                        None => {
+                            self.blank_drag = true;
                             session.selection_mut().clear();
                         }
-                    }
+                    },
                     Tool::Connect => {
                         self.connecting_from = self.hit_test(session, doc_x, doc_y);
                     }
@@ -129,19 +280,24 @@ impl CanvasView {
                 }
             }
 
-            if response.dragged()
-                && matches!(toolbar.active, Tool::Select)
-                && let Some((id, last_x, last_y)) = self.dragging
-            {
-                let dx = doc_x - last_x;
-                let dy = doc_y - last_y;
-                if dx != 0.0 || dy != 0.0 {
-                    session.execute(Command::Translate {
-                        ids: vec![id],
-                        dx,
-                        dy,
-                    });
-                    self.dragging = Some((id, doc_x, doc_y));
+            if response.dragged() {
+                if self.blank_drag {
+                    let delta = response.drag_delta();
+                    self.pan(delta);
+                    repaint = true;
+                } else if matches!(toolbar.active, Tool::Select)
+                    && let Some((id, last_x, last_y)) = self.dragging
+                {
+                    let dx = doc_x - last_x;
+                    let dy = doc_y - last_y;
+                    if dx != 0.0 || dy != 0.0 {
+                        session.execute(Command::Translate {
+                            ids: vec![id],
+                            dx,
+                            dy,
+                        });
+                        self.dragging = Some((id, doc_x, doc_y));
+                    }
                 }
             }
 
@@ -155,36 +311,46 @@ impl CanvasView {
                 }
                 self.connecting_from = None;
                 self.dragging = None;
+                self.blank_drag = false;
             }
 
-            // 放置形状：点击画布生成默认大小的形状。
-            if response.clicked()
-                && let Tool::Place(kind) = toolbar.active
-            {
-                let w = 140.0;
-                let h = 64.0;
-                let bounds = Rect::new(
-                    doc_x - w / 2.0,
-                    doc_y - h / 2.0,
-                    doc_x + w / 2.0,
-                    doc_y + h / 2.0,
-                );
-                session.execute(Command::AddShape {
-                    kind,
-                    bounds,
-                    style: Style::default(),
-                });
+            // 单击：选择工具选中/取消选中；放置工具生成默认大小的形状。
+            // 只响应左键，避免中键平移松手时误触。
+            if response.clicked_by(egui::PointerButton::Primary) && !self.suppress_click {
+                match toolbar.active {
+                    Tool::Select => match self.hit_test(session, doc_x, doc_y) {
+                        Some(id) => session.selection_mut().set(vec![id]),
+                        None => session.selection_mut().clear(),
+                    },
+                    Tool::Place(kind) => {
+                        let w = 140.0;
+                        let h = 64.0;
+                        let bounds = Rect::new(
+                            doc_x - w / 2.0,
+                            doc_y - h / 2.0,
+                            doc_x + w / 2.0,
+                            doc_y + h / 2.0,
+                        );
+                        session.execute(Command::AddShape {
+                            kind,
+                            bounds,
+                            style: Style::default(),
+                        });
+                    }
+                    Tool::Connect => {}
+                }
             }
-        } else if response.drag_stopped() {
-            self.connecting_from = None;
-            self.dragging = None;
         }
+        self.suppress_click = false;
 
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
         self.draw_grid(&painter, viewport, origin);
         self.draw_elements(&painter, origin, session);
-        self.draw_status(&painter, viewport, response.hover_pos());
+        self.draw_status(&painter, pointer_hover);
+        if repaint {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 返回命中的元素 id：后画的在上层，从后往前找。
@@ -378,7 +544,9 @@ impl CanvasView {
         ));
     }
 
-    fn draw_status(&self, painter: &egui::Painter, viewport: ERect, hover: Option<Pos2>) {
+    /// 只画瞬态反馈（连线起点），缩放百分比由左下角胶囊统一显示，
+    /// 避免右下角出现第二份。
+    fn draw_status(&self, painter: &egui::Painter, hover: Option<Pos2>) {
         if self.connecting_from.is_some()
             && let Some(pos) = hover
         {
@@ -388,13 +556,6 @@ impl CanvasView {
                 Stroke::new(1.5, color32(self.theme.palette.selection)),
             );
         }
-        painter.text(
-            viewport.right_bottom() - egui::vec2(12.0, 12.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!("{:.0}%", self.zoom * 100.0),
-            egui::FontId::proportional(12.0),
-            color32(self.theme.palette.text_muted),
-        );
     }
 }
 

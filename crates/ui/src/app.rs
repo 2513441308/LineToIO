@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, Margin, Rect, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Margin, Rect, Response, Sense, Stroke, Vec2};
 
 use lineto_doc::ShapeKind;
 use lineto_engine::Session;
@@ -17,6 +17,11 @@ use lineto_theme::Theme;
 use crate::canvas::CanvasView;
 use crate::toolbar::{Tool, Toolbar};
 
+/// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
+const TOOL_BUTTON_SIZE: f32 = 40.0;
+/// 按钮符号字号相对边长比例。
+const TOOL_GLYPH_RATIO: f32 = 0.45;
+
 /// 主应用状态。
 pub struct LineToIoApp {
     session: Session,
@@ -24,6 +29,8 @@ pub struct LineToIoApp {
     toolbar: Toolbar,
     theme: Theme,
     fonts_installed: bool,
+    /// 窗口标题栏是否已按主题重着色。
+    titlebar_tinted: bool,
 }
 
 impl Default for LineToIoApp {
@@ -43,6 +50,7 @@ impl LineToIoApp {
             toolbar: Toolbar::new(),
             theme,
             fonts_installed: false,
+            titlebar_tinted: false,
         }
     }
 
@@ -86,13 +94,52 @@ impl LineToIoApp {
         self.fonts_installed = true;
     }
 
-    /// 悬浮面板样式：圆角、白底、柔和阴影。
+    /// 让系统标题栏与浅色界面协调：浅灰底 + 深色文字。
+    /// 只设置一次，失败（非 Win11）时静默跳过，不影响启动。
+    #[cfg(target_os = "windows")]
+    fn tint_titlebar(&mut self, frame: &eframe::Frame) {
+        if self.titlebar_tinted {
+            return;
+        }
+        if let Some(window) = frame.winit_window() {
+            crate::titlebar::tint(
+                window,
+                self.theme.palette.island,
+                self.theme.palette.on_surface,
+            );
+            self.titlebar_tinted = true;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn tint_titlebar(&mut self, _frame: &eframe::Frame) {}
+
+    /// 悬浮面板样式：圆角、白底、细边框、柔和阴影。
     fn island_frame(&self) -> egui::Frame {
+        self.island_frame_with(4)
+    }
+
+    /// 同上，可指定内边距。菜单只有一个按钮，用更小的边距收窄白框。
+    fn island_frame_with(&self, margin: i8) -> egui::Frame {
         egui::Frame::NONE
             .fill(self.color(self.theme.palette.island))
-            .stroke(Stroke::new(1.0, Color32::from_black_alpha(12)))
-            .corner_radius(CornerRadius::same(self.theme.radius.md as u8))
-            .inner_margin(Margin::symmetric(6, 6))
+            .stroke(Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(
+                    self.theme.palette.border[0],
+                    self.theme.palette.border[1],
+                    self.theme.palette.border[2],
+                    140,
+                ),
+            ))
+            .corner_radius(CornerRadius::same(self.theme.radius.lg as u8))
+            .inner_margin(Margin::symmetric(margin, margin))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 8,
+                spread: 0,
+                color: Color32::from_black_alpha(16),
+            })
     }
 
     /// 顶部居中工具栏。
@@ -110,14 +157,16 @@ impl LineToIoApp {
                             ui,
                             &theme,
                             "V",
-                            "选择",
+                            "选择 (V)",
                             matches!(self.toolbar.active, Tool::Select),
                         )
                         .clicked()
                         {
                             self.toolbar.active = Tool::Select;
                         }
+                        ui.add_space(2.0);
                         ui.separator();
+                        ui.add_space(2.0);
                         for (kind, glyph, label) in [
                             (ShapeKind::Rect, "□", "矩形"),
                             (ShapeKind::Diamond, "◇", "菱形"),
@@ -132,7 +181,9 @@ impl LineToIoApp {
                         if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
                             self.toolbar.active = Tool::Connect;
                         }
+                        ui.add_space(2.0);
                         ui.separator();
+                        ui.add_space(2.0);
                         if tool_button(ui, &theme, "T", "文字", false).clicked() {
                             // 文本工具留待下一轮。
                         }
@@ -145,38 +196,45 @@ impl LineToIoApp {
     fn menu_button(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
         egui::Area::new(egui::Id::new("menu"))
-            .fixed_pos(screen.left_top() + Vec2::new(16.0, 12.0))
+            .fixed_pos(screen.left_top() + Vec2::new(12.0, 12.0))
             .show(ctx, |ui| {
-                self.island_frame().show(ui, |ui| {
+                self.island_frame_with(2).show(ui, |ui| {
                     let _ = tool_button(ui, &theme, "☰", "菜单", false);
                 });
             });
     }
 
-    /// 左下角缩放胶囊。
+    /// 左下角缩放胶囊。这里是缩放百分比唯一的显示位置。
     fn zoom_pill(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
+        let percent = format!("{:.0}%", self.canvas.zoom * 100.0);
         egui::Area::new(egui::Id::new("zoom"))
-            .fixed_pos(screen.left_bottom() + Vec2::new(16.0, -16.0))
+            .fixed_pos(screen.left_bottom() + Vec2::new(12.0, -12.0))
             .pivot(egui::Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 self.island_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let label = format!("{:.0}%", self.canvas.zoom * 100.0);
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if flat_button(ui, &theme, "−", "缩小").clicked() {
+                            self.canvas.nudge_zoom(0.8);
+                        }
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new(label)
+                                    egui::RichText::new(percent)
                                         .size(theme.typography.ui_small)
                                         .color(self.color(theme.palette.on_surface)),
                                 )
-                                .frame(false),
+                                .frame(false)
+                                .min_size(Vec2::new(48.0, TOOL_BUTTON_SIZE - 8.0)),
                             )
                             .on_hover_text("重置为 100%")
                             .clicked()
                         {
-                            self.canvas.zoom = 1.0;
+                            self.canvas.reset_zoom();
+                        }
+                        if flat_button(ui, &theme, "+", "放大").clicked() {
+                            self.canvas.nudge_zoom(1.25);
                         }
                         ui.separator();
                         if ui
@@ -186,14 +244,13 @@ impl LineToIoApp {
                                         .size(theme.typography.ui_small)
                                         .color(self.color(theme.palette.on_surface)),
                                 )
-                                .frame(false),
+                                .frame(false)
+                                .min_size(Vec2::new(36.0, TOOL_BUTTON_SIZE - 8.0)),
                             )
                             .on_hover_text("回到原点并重置缩放")
                             .clicked()
                         {
-                            self.canvas.zoom = 1.0;
-                            self.canvas.offset_x = 0.0;
-                            self.canvas.offset_y = 0.0;
+                            self.canvas.reset_view();
                         }
                     });
                 });
@@ -223,60 +280,81 @@ impl LineToIoApp {
         painter.text(
             center + Vec2::new(0.0, 24.0),
             egui::Align2::CENTER_CENTER,
-            "滚轮缩放 · 空格拖拽平移 · 选择工具拖动移动",
+            "滚轮缩放 · 中键或空格拖拽平移 · 选择工具拖动移动",
             egui::FontId::proportional(12.0),
             self.color([0xB8, 0xB8, 0xB8, 255]),
         );
     }
 }
 
-/// 工具栏按钮：符号 + 悬停提示 + 选中态。
-fn tool_button(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    glyph: &str,
-    tip: &str,
-    active: bool,
-) -> egui::Response {
+/// 工具栏图标按钮：自绘，拥有完整的悬停/按下/选中三态。
+///
+/// 不用 `egui::Button` 是因为 `frame(false)` 会连背景填充一起丢掉，
+/// 选中态和悬停态都没法表现。这里直接画圆角背景再画符号。
+/// 尺寸以逻辑像素给出，系统缩放（125%、150%）由 egui 自动折算，
+/// 因此高 DPI 屏上按钮会同步变大。
+fn tool_button(ui: &mut egui::Ui, theme: &Theme, glyph: &str, tip: &str, active: bool) -> Response {
+    let size = TOOL_BUTTON_SIZE;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+
     let fill = if active {
-        Color32::from_rgba_unmultiplied(
-            theme.palette.brand_light[0],
-            theme.palette.brand_light[1],
-            theme.palette.brand_light[2],
-            theme.palette.brand_light[3],
-        )
+        color32(theme.palette.brand_light)
+    } else if response.is_pointer_button_down_on() {
+        color32(theme.palette.surface_low)
+    } else if response.hovered() {
+        color32(theme.palette.surface_mid)
     } else {
         Color32::TRANSPARENT
     };
     let color = if active {
-        Color32::from_rgba_unmultiplied(
-            theme.palette.brand[0],
-            theme.palette.brand[1],
-            theme.palette.brand[2],
-            theme.palette.brand[3],
-        )
+        color32(theme.palette.brand)
     } else {
-        Color32::from_rgba_unmultiplied(
-            theme.palette.on_surface[0],
-            theme.palette.on_surface[1],
-            theme.palette.on_surface[2],
-            theme.palette.on_surface[3],
-        )
+        color32(theme.palette.on_surface)
     };
-    ui.add(
-        egui::Button::new(egui::RichText::new(glyph).size(14.0).color(color))
-            .frame(false)
-            .fill(fill)
-            .min_size(Vec2::splat(32.0))
-            .corner_radius(CornerRadius::same(theme.radius.sm as u8)),
-    )
-    .on_hover_text(tip)
+
+    let painter = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
+    }
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(size * TOOL_GLYPH_RATIO),
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+/// 缩放胶囊里的文字按钮。
+fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Response {
+    let h = TOOL_BUTTON_SIZE - 8.0;
+    let mut resp = ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .size(theme.typography.ui_large)
+                .color(color32(theme.palette.on_surface)),
+        )
+        .frame(false)
+        .min_size(Vec2::new(h, h)),
+    );
+    if resp.hovered() {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tip)
+}
+
+fn color32(rgba: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
 impl eframe::App for LineToIoApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.ensure_fonts(&ctx);
+        self.tint_titlebar(frame);
         ctx.set_visuals(egui::Visuals::light());
 
         let screen = ui.max_rect();

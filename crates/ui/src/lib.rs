@@ -7,6 +7,8 @@
 
 mod app;
 mod canvas;
+#[cfg(target_os = "windows")]
+mod titlebar;
 mod toolbar;
 
 pub use app::LineToIoApp;
