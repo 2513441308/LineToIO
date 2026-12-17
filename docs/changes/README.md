@@ -1,0 +1,10 @@
+# 变更记录
+
+本目录存放实际变更记录，命名：`YYYY-MM-DD-<主题>.md`。每份记录必须能指回它依据的草案；维护性改动在记录里注明"无关联草案"。
+
+- 模板：`project-development/assets/change.md`
+- 当前文件：
+  - `2026-12-16-docs-scaffold.md` docs 体系搭建
+  - `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目
+  - `2026-12-16-workspace-split.md` workspace 多 crate 改造
+  - `2026-12-17-upstream-sync.md` 上游规范同步至 v9
