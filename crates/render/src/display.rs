@@ -45,7 +45,6 @@ impl Display {
 }
 
 /// 把文档转换成显示列表。`selection` 用于高亮当前选中元素。
-#[allow(dead_code)] // 由 ui/io 层调用，骨架阶段尚无调用方。
 pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
     let mut items = Vec::with_capacity(doc.elements().len());
     for element in doc.elements().iter() {

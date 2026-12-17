@@ -8,4 +8,4 @@
 
 mod display;
 
-pub use display::{Display, DisplayItem, FillRule, ShapeDisplay};
+pub use display::{Display, DisplayItem, FillRule, ShapeDisplay, build};

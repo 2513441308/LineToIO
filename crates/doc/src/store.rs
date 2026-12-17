@@ -32,6 +32,11 @@ impl ElementStore {
         self.items.iter()
     }
 
+    /// 反向迭代：最后绘制的最在上层，命中测试从它开始。
+    pub fn iter_rev(&self) -> impl Iterator<Item = &Element> {
+        self.items.iter().rev()
+    }
+
     pub fn get(&self, id: ElementId) -> Option<&Element> {
         self.index.get(&id).and_then(|&i| self.items.get(i))
     }

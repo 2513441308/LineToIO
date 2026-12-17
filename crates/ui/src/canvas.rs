@@ -1,6 +1,13 @@
-//! 画布视图：视口变换、缩放平移、输入到命令的翻译。
+//! 画布视图：视口变换、缩放平移、输入到命令的翻译、绘制。
 
-use lineto_engine::Session;
+use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind};
+
+use lineto_doc::{ElementId, ElementKind, ShapeKind, Style};
+use lineto_engine::{Command, Session};
+use lineto_geom::Rect;
+use lineto_render::DisplayItem;
+
+use crate::toolbar::{Tool, Toolbar};
 
 /// 画布的可视状态与交互入口。
 #[derive(Debug, Default)]
@@ -10,6 +17,10 @@ pub struct CanvasView {
     pub offset_y: f64,
     /// 缩放倍数，1.0 为 100%。
     pub zoom: f64,
+    /// 正在拖拽连线的起点形状。
+    connecting_from: Option<ElementId>,
+    /// 正在拖动形状时，鼠标上一帧的文档坐标。
+    dragging: Option<(ElementId, f64, f64)>,
 }
 
 impl CanvasView {
@@ -18,10 +29,12 @@ impl CanvasView {
             offset_x: 0.0,
             offset_y: 0.0,
             zoom: 1.0,
+            connecting_from: None,
+            dragging: None,
         }
     }
 
-    /// 文档坐标 → 屏幕坐标。
+    /// 文档坐标 → 屏幕坐标（相对画布原点）。
     pub fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
         (
             (x - self.offset_x) * self.zoom,
@@ -42,6 +55,297 @@ impl CanvasView {
         self.offset_y = doc_y - screen_y / self.zoom;
     }
 
-    /// 一帧的输入处理与绘制入口。实现待接入 egui。
-    pub fn show(&mut self, _session: &mut Session) {}
+    /// 把文档坐标的矩形换算成屏幕坐标的 egui 矩形。
+    fn screen_rect(&self, origin: Pos2, bounds: Rect) -> ERect {
+        let (x0, y0) = self.to_screen(bounds.min_x, bounds.min_y);
+        let (x1, y1) = self.to_screen(bounds.max_x, bounds.max_y);
+        ERect::from_min_max(
+            origin + egui::vec2(x0 as f32, y0 as f32),
+            origin + egui::vec2(x1 as f32, y1 as f32),
+        )
+    }
+
+    /// 绘制一帧并处理输入。
+    pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session, toolbar: &Toolbar) {
+        let viewport = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(viewport, Sense::click_and_drag());
+        let origin = viewport.min;
+
+        let input = ui.ctx().input(|i| i.clone());
+
+        // 滚轮缩放，以光标为中心。
+        if let Some(hover) = response.hover_pos() {
+            let delta = input.smooth_scroll_delta.y;
+            if delta.abs() > 0.1 {
+                let local = hover - origin;
+                let factor = if delta > 0.0 { 1.1 } else { 0.9 };
+                self.zoom_at(local.x as f64, local.y as f64, factor);
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // 空格 + 拖拽平移。
+        if input.key_down(egui::Key::Space) && response.dragged() {
+            let delta = response.drag_delta();
+            self.offset_x -= (delta.x / self.zoom as f32) as f64;
+            self.offset_y -= (delta.y / self.zoom as f32) as f64;
+        } else if let Some(pointer) = response.interact_pointer_pos() {
+            let local = pointer - origin;
+            let (doc_x, doc_y) = self.to_doc(local.x as f64, local.y as f64);
+
+            if response.drag_started() {
+                match toolbar.active {
+                    Tool::Select => {
+                        if let Some(id) = self.hit_test(session, doc_x, doc_y) {
+                            self.dragging = Some((id, doc_x, doc_y));
+                            session.selection_mut().set(vec![id]);
+                        } else {
+                            session.selection_mut().clear();
+                        }
+                    }
+                    Tool::Connect => {
+                        self.connecting_from = self.hit_test(session, doc_x, doc_y);
+                    }
+                    Tool::Place(_) => {}
+                }
+            }
+
+            if response.dragged()
+                && matches!(toolbar.active, Tool::Select)
+                && let Some((id, last_x, last_y)) = self.dragging
+            {
+                let dx = doc_x - last_x;
+                let dy = doc_y - last_y;
+                if dx != 0.0 || dy != 0.0 {
+                    session.execute(Command::Translate {
+                        ids: vec![id],
+                        dx,
+                        dy,
+                    });
+                    self.dragging = Some((id, doc_x, doc_y));
+                }
+            }
+
+            if response.drag_stopped() {
+                if matches!(toolbar.active, Tool::Connect)
+                    && let Some(from) = self.connecting_from
+                    && let Some(to) = self.hit_test(session, doc_x, doc_y)
+                    && from != to
+                {
+                    session.execute(Command::Connect { from, to });
+                }
+                self.connecting_from = None;
+                self.dragging = None;
+            }
+
+            // 放置形状：点击画布生成默认大小的形状。
+            if response.clicked()
+                && let Tool::Place(kind) = toolbar.active
+            {
+                let w = 140.0;
+                let h = 64.0;
+                let bounds = Rect::new(
+                    doc_x - w / 2.0,
+                    doc_y - h / 2.0,
+                    doc_x + w / 2.0,
+                    doc_y + h / 2.0,
+                );
+                session.execute(Command::AddShape {
+                    kind,
+                    bounds,
+                    style: Style::default(),
+                });
+            }
+        } else if response.drag_stopped() {
+            self.connecting_from = None;
+            self.dragging = None;
+        }
+
+        let painter = ui.painter_at(viewport);
+        painter.rect_filled(viewport, 0.0, Color32::from_rgb(0xF7, 0xF7, 0xF5));
+        self.draw_grid(&painter, viewport, origin);
+        self.draw_elements(&painter, origin, session);
+        self.draw_status(&painter, viewport, response.hover_pos());
+    }
+
+    /// 返回命中的元素 id：后画的在上层，从后往前找。
+    fn hit_test(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
+        let elements = session.doc().elements();
+        for element in elements.iter_rev() {
+            match &element.kind {
+                ElementKind::Shape { bounds, .. } => {
+                    if bounds.contains(lineto_geom::Point::new(x, y)) {
+                        return Some(element.id);
+                    }
+                }
+                ElementKind::Arrow {
+                    from,
+                    to,
+                    from_anchor,
+                    to_anchor,
+                    ..
+                } => {
+                    let (start, end) = elements.resolve_arrow(*from, *to, *from_anchor, *to_anchor);
+                    let segment = lineto_geom::Segment::new(start, end);
+                    if segment.distance_to_point(lineto_geom::Point::new(x, y)) < 6.0 {
+                        return Some(element.id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn draw_grid(&self, painter: &egui::Painter, viewport: ERect, origin: Pos2) {
+        if self.zoom < 0.5 {
+            return;
+        }
+        let stroke = Stroke::new(1.0, Color32::from_rgb(0xE6, 0xE6, 0xE2));
+        let step = 20.0 * self.zoom;
+
+        let mut x = (-self.offset_x * self.zoom).rem_euclid(step);
+        while x < viewport.width() as f64 {
+            let px = origin.x + x as f32;
+            painter.line_segment(
+                [Pos2::new(px, viewport.min.y), Pos2::new(px, viewport.max.y)],
+                stroke,
+            );
+            x += step;
+        }
+        let mut y = (-self.offset_y * self.zoom).rem_euclid(step);
+        while y < viewport.height() as f64 {
+            let py = origin.y + y as f32;
+            painter.line_segment(
+                [Pos2::new(viewport.min.x, py), Pos2::new(viewport.max.x, py)],
+                stroke,
+            );
+            y += step;
+        }
+    }
+
+    fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
+        let display = lineto_render::build(session.doc(), session.selection().ids());
+        let accent = Color32::from_rgb(0x3B, 0x82, 0xF6);
+
+        for item in &display.items {
+            match item {
+                DisplayItem::Shape(shape) => {
+                    let rect = self.screen_rect(origin, shape.bounds);
+                    let fill = color32(shape.style.fill);
+                    let stroke_color = if shape.selected {
+                        accent
+                    } else {
+                        color32(shape.style.stroke)
+                    };
+                    let stroke = Stroke::new(
+                        (shape.style.stroke_width * self.zoom as f32).max(1.0),
+                        stroke_color,
+                    );
+
+                    match shape.kind {
+                        ShapeKind::Ellipse => {
+                            let radius = rect.width().min(rect.height()) / 2.0;
+                            painter.circle_filled(rect.center(), radius, fill);
+                            painter.circle_stroke(rect.center(), radius, stroke);
+                        }
+                        ShapeKind::Diamond => {
+                            let points = vec![
+                                Pos2::new(rect.center().x, rect.min.y),
+                                Pos2::new(rect.max.x, rect.center().y),
+                                Pos2::new(rect.center().x, rect.max.y),
+                                Pos2::new(rect.min.x, rect.center().y),
+                            ];
+                            painter.add(egui::Shape::convex_polygon(points, fill, stroke));
+                        }
+                        ShapeKind::Rect => {
+                            painter.rect_filled(rect, 0.0, fill);
+                            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+                        }
+                        ShapeKind::RoundedRect => {
+                            let radius = shape.style.corner_radius * self.zoom as f32;
+                            painter.rect_filled(rect, radius, fill);
+                            painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+                        }
+                        ShapeKind::Terminator => {
+                            let radius = rect.height() / 2.0;
+                            painter.rect_filled(rect, radius, fill);
+                            painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+                        }
+                    }
+
+                    if !shape.text.is_empty() {
+                        painter.text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            &shape.text,
+                            egui::FontId::proportional(shape.style.font_size * self.zoom as f32),
+                            color32(shape.style.stroke),
+                        );
+                    }
+                }
+                DisplayItem::Arrow {
+                    start,
+                    end,
+                    style,
+                    selected,
+                } => {
+                    let (sx, sy) = self.to_screen(start.x, start.y);
+                    let (ex, ey) = self.to_screen(end.x, end.y);
+                    let start_pos = origin + egui::vec2(sx as f32, sy as f32);
+                    let end_pos = origin + egui::vec2(ex as f32, ey as f32);
+                    let color = if *selected {
+                        accent
+                    } else {
+                        color32(style.stroke)
+                    };
+                    let stroke =
+                        Stroke::new((style.stroke_width * self.zoom as f32).max(1.0), color);
+                    painter.line_segment([start_pos, end_pos], stroke);
+                    self.draw_arrow_head(painter, start_pos, end_pos, color);
+                }
+            }
+        }
+    }
+
+    fn draw_arrow_head(&self, painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
+        let dir = end - start;
+        let len = dir.length();
+        if len < 1.0 {
+            return;
+        }
+        let unit = dir / len;
+        let size = (10.0 * self.zoom as f32).clamp(4.0, 24.0);
+        let normal = egui::vec2(-unit.y, unit.x);
+        let base = end - unit * size;
+        let left = base + normal * (size * 0.5);
+        let right = base - normal * (size * 0.5);
+        painter.add(egui::Shape::convex_polygon(
+            vec![end, left, right],
+            color,
+            Stroke::NONE,
+        ));
+    }
+
+    fn draw_status(&self, painter: &egui::Painter, viewport: ERect, hover: Option<Pos2>) {
+        if self.connecting_from.is_some()
+            && let Some(pos) = hover
+        {
+            painter.circle_stroke(
+                pos,
+                7.0,
+                Stroke::new(1.5, Color32::from_rgb(0x3B, 0x82, 0xF6)),
+            );
+        }
+        painter.text(
+            viewport.right_bottom() - egui::vec2(12.0, 12.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("{:.0}%", self.zoom * 100.0),
+            egui::FontId::proportional(12.0),
+            Color32::from_rgb(0x8A, 0x8A, 0x86),
+        );
+    }
+}
+
+fn color32(rgba: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }

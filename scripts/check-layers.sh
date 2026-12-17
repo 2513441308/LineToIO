@@ -29,7 +29,7 @@ for crate in "${!allowed[@]}"; do
   done
 done
 
-# 除 ui 外，任何 crate 都不应引入 egui。
+# 除 ui 和 apps/lineto 外，任何 crate 都不应引入 egui。
 for crate in lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
   if cargo tree -p "$crate" 2>/dev/null | grep -qE '^\W*egui v'; then
     echo "FAIL  $crate 引入了 egui，只有 lineto-ui 可以使用"

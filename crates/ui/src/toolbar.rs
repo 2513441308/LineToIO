@@ -12,8 +12,6 @@ pub enum Tool {
     Place(ShapeKind),
     /// 拉连线。
     Connect,
-    /// 编辑文字。
-    Text,
 }
 
 /// 工具栏状态。
@@ -27,5 +25,9 @@ impl Toolbar {
         Toolbar {
             active: Tool::Select,
         }
+    }
+
+    pub fn is_select(&self) -> bool {
+        matches!(self.active, Tool::Select)
     }
 }
