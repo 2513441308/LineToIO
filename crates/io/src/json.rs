@@ -1,9 +1,27 @@
 //! 本地 JSON 文件格式。
 //!
-//! 手写序列化，避免在骨架阶段引入依赖。字段名即格式契约，改变需要提升
+//! 手写序列化，不引入 serde：格式很小，手写能让字段名成为显式契约，
+//! 也避免为一次读写拉进 proc-macro 依赖链。字段名即格式契约，改变需要提升
 //! [`crate::FORMAT_VERSION`] 并提供迁移。
+//!
+//! 顶层结构：
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "elements": [
+//!     { "id": 1, "z": 0, "style": {...}, "kind": { "shape": {...} } }
+//!   ]
+//! }
+//! ```
+//!
+//! 读出时按文件里的最大标识推进分配器，保证打开后新建元素不会复用旧编号。
 
-use lineto_doc::Document;
+use lineto_doc::{
+    ArrowEndpoint, Document, Element, ElementId, ElementKind, FontFamily, ShapeKind, Style,
+    TextAlign,
+};
+use lineto_geom::{Point, Rect};
 
 use crate::FORMAT_VERSION;
 
@@ -32,12 +50,776 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// 把文档写成 JSON 文本。实现留待接入序列化库或手写输出。
-pub fn to_string(_doc: &Document) -> Result<String, Error> {
-    Err(Error::Invalid("尚未实现".into()))
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Invalid(e.to_string())
+    }
 }
 
+// ---------------------------------------------------------------- 写出
+
+/// 把文档写成 JSON 文本。
+pub fn to_string(doc: &Document) -> Result<String, Error> {
+    let mut out = String::with_capacity(256 + doc.elements().len() * 256);
+    out.push_str("{\n  \"version\": ");
+    out.push_str(&FORMAT_VERSION.to_string());
+    out.push_str(",\n  \"elements\": [");
+    for (i, element) in doc.elements().iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("\n    ");
+        write_element(&mut out, element);
+    }
+    if !doc.elements().is_empty() {
+        out.push_str("\n  ");
+    }
+    out.push_str("]\n}\n");
+    Ok(out)
+}
+
+fn write_element(out: &mut String, element: &Element) {
+    out.push_str("{\"id\":");
+    out.push_str(&element.id.0.to_string());
+    out.push_str(",\"z\":");
+    out.push_str(&element.z.to_string());
+    out.push_str(",\"style\":");
+    write_style(out, &element.style);
+    out.push_str(",\"kind\":");
+    match &element.kind {
+        ElementKind::Shape { kind, bounds, text } => {
+            out.push_str("{\"shape\":{\"kind\":\"");
+            out.push_str(shape_name(*kind));
+            out.push_str("\",\"bounds\":");
+            write_rect(out, *bounds);
+            out.push_str(",\"text\":");
+            write_string(out, text);
+            out.push_str("}}");
+        }
+        ElementKind::Text { bounds, text } => {
+            out.push_str("{\"text\":{\"bounds\":");
+            write_rect(out, *bounds);
+            out.push_str(",\"text\":");
+            write_string(out, text);
+            out.push_str("}}");
+        }
+        ElementKind::Arrow { start, end, label } => {
+            out.push_str("{\"arrow\":{\"start\":");
+            write_endpoint(out, *start);
+            out.push_str(",\"end\":");
+            write_endpoint(out, *end);
+            out.push_str(",\"label\":");
+            write_string(out, label);
+            out.push_str("}}");
+        }
+    }
+    out.push('}');
+}
+
+fn write_style(out: &mut String, style: &Style) {
+    out.push_str("{\"fill\":");
+    write_rgba(out, style.fill);
+    out.push_str(",\"stroke\":");
+    write_rgba(out, style.stroke);
+    out.push_str(",\"text_color\":");
+    write_rgba(out, style.text_color);
+    out.push_str(",\"stroke_width\":");
+    write_f64(out, f64::from(style.stroke_width));
+    out.push_str(",\"corner_radius\":");
+    write_f64(out, f64::from(style.corner_radius));
+    out.push_str(",\"font_size\":");
+    write_f64(out, f64::from(style.font_size));
+    out.push_str(",\"font_family\":\"");
+    out.push_str(font_name(style.font_family));
+    out.push_str("\",\"text_align\":\"");
+    out.push_str(align_name(style.text_align));
+    out.push_str("\"}");
+}
+
+fn write_rect(out: &mut String, rect: Rect) {
+    out.push_str("{\"min_x\":");
+    write_f64(out, rect.min_x);
+    out.push_str(",\"min_y\":");
+    write_f64(out, rect.min_y);
+    out.push_str(",\"max_x\":");
+    write_f64(out, rect.max_x);
+    out.push_str(",\"max_y\":");
+    write_f64(out, rect.max_y);
+    out.push('}');
+}
+
+fn write_endpoint(out: &mut String, endpoint: ArrowEndpoint) {
+    match endpoint {
+        ArrowEndpoint::Free(p) => {
+            out.push_str("{\"free\":{\"x\":");
+            write_f64(out, p.x);
+            out.push_str(",\"y\":");
+            write_f64(out, p.y);
+            out.push_str("}}");
+        }
+        ArrowEndpoint::Bound(id) => {
+            out.push_str("{\"bound\":");
+            out.push_str(&id.0.to_string());
+            out.push('}');
+        }
+    }
+}
+
+fn write_rgba(out: &mut String, rgba: [u8; 4]) {
+    out.push('[');
+    for (i, v) in rgba.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&v.to_string());
+    }
+    out.push(']');
+}
+
+/// 浮点写出：整数值不带小数点，其余用最短可往返表示。
+fn write_f64(out: &mut String, value: f64) {
+    if !value.is_finite() {
+        out.push('0');
+        return;
+    }
+    if value == value.trunc() && value.abs() < 1e15 {
+        out.push_str(&(value as i64).to_string());
+    } else {
+        out.push_str(&format!("{value}"));
+    }
+}
+
+fn write_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn shape_name(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rect => "rect",
+        ShapeKind::RoundedRect => "rounded_rect",
+        ShapeKind::Diamond => "diamond",
+        ShapeKind::Ellipse => "ellipse",
+        ShapeKind::Terminator => "terminator",
+    }
+}
+
+fn font_name(family: FontFamily) -> &'static str {
+    match family {
+        FontFamily::Sans => "sans",
+        FontFamily::Hei => "hei",
+        FontFamily::Song => "song",
+    }
+}
+
+fn align_name(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+    }
+}
+
+// ---------------------------------------------------------------- 读入
+
 /// 从 JSON 文本读入文档。
-pub fn from_str(_text: &str) -> Result<Document, Error> {
-    Err(Error::Invalid("尚未实现".into()))
+pub fn from_str(text: &str) -> Result<Document, Error> {
+    let value = Parser::new(text).parse_value()?;
+    let root = value.as_object().ok_or_else(|| invalid("顶层必须是对象"))?;
+    let version = root
+        .get("version")
+        .and_then(Value::as_number)
+        .ok_or_else(|| invalid("缺少 version"))? as u32;
+    if version > FORMAT_VERSION {
+        return Err(Error::UnsupportedVersion(version));
+    }
+    let elements = root
+        .get("elements")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("缺少 elements 数组"))?;
+
+    let mut doc = Document::new();
+    for item in elements {
+        let element = read_element(item)?;
+        doc.reserve_ids_above(element.id);
+        doc.add(element);
+    }
+    Ok(doc)
+}
+
+fn read_element(value: &Value) -> Result<Element, Error> {
+    let obj = value.as_object().ok_or_else(|| invalid("元素必须是对象"))?;
+    let id = get_number(obj, "id")? as u64;
+    let z = obj.get("z").and_then(Value::as_number).unwrap_or(0.0) as u32;
+    let style = obj
+        .get("style")
+        .map(read_style)
+        .transpose()?
+        .unwrap_or_default();
+    let kind_obj = obj
+        .get("kind")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("元素缺少 kind"))?;
+
+    let kind = if let Some(shape) = kind_obj.get("shape") {
+        let s = shape
+            .as_object()
+            .ok_or_else(|| invalid("shape 必须是对象"))?;
+        ElementKind::Shape {
+            kind: read_shape_kind(get_str(s, "kind")?)?,
+            bounds: read_rect(
+                s.get("bounds")
+                    .ok_or_else(|| invalid("shape 缺少 bounds"))?,
+            )?,
+            text: s
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    } else if let Some(text) = kind_obj.get("text") {
+        let t = text.as_object().ok_or_else(|| invalid("text 必须是对象"))?;
+        ElementKind::Text {
+            bounds: read_rect(t.get("bounds").ok_or_else(|| invalid("text 缺少 bounds"))?)?,
+            text: t
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    } else if let Some(arrow) = kind_obj.get("arrow") {
+        let a = arrow
+            .as_object()
+            .ok_or_else(|| invalid("arrow 必须是对象"))?;
+        ElementKind::Arrow {
+            start: read_endpoint(a.get("start").ok_or_else(|| invalid("arrow 缺少 start"))?)?,
+            end: read_endpoint(a.get("end").ok_or_else(|| invalid("arrow 缺少 end"))?)?,
+            label: a
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    } else {
+        return Err(invalid("未知的元素类型"));
+    };
+
+    Ok(Element {
+        id: ElementId(id),
+        kind,
+        style,
+        z,
+    })
+}
+
+fn read_style(value: &Value) -> Result<Style, Error> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid("style 必须是对象"))?;
+    let default = Style::default();
+    Ok(Style {
+        fill: read_rgba(obj.get("fill")).unwrap_or(default.fill),
+        stroke: read_rgba(obj.get("stroke")).unwrap_or(default.stroke),
+        text_color: read_rgba(obj.get("text_color")).unwrap_or(default.text_color),
+        stroke_width: opt_f32(obj, "stroke_width").unwrap_or(default.stroke_width),
+        corner_radius: opt_f32(obj, "corner_radius").unwrap_or(default.corner_radius),
+        font_size: opt_f32(obj, "font_size").unwrap_or(default.font_size),
+        font_family: obj
+            .get("font_family")
+            .and_then(Value::as_str)
+            .map(read_font)
+            .transpose()?
+            .unwrap_or(default.font_family),
+        text_align: obj
+            .get("text_align")
+            .and_then(Value::as_str)
+            .map(read_align)
+            .transpose()?
+            .unwrap_or(default.text_align),
+    })
+}
+
+fn read_rect(value: &Value) -> Result<Rect, Error> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid("rect 必须是对象"))?;
+    Ok(Rect::new(
+        get_number(obj, "min_x")?,
+        get_number(obj, "min_y")?,
+        get_number(obj, "max_x")?,
+        get_number(obj, "max_y")?,
+    ))
+}
+
+fn read_endpoint(value: &Value) -> Result<ArrowEndpoint, Error> {
+    let obj = value.as_object().ok_or_else(|| invalid("端点必须是对象"))?;
+    if let Some(point) = obj.get("free").and_then(Value::as_object) {
+        return Ok(ArrowEndpoint::Free(Point::new(
+            get_number(point, "x")?,
+            get_number(point, "y")?,
+        )));
+    }
+    if let Some(bound) = obj.get("bound").and_then(Value::as_number) {
+        return Ok(ArrowEndpoint::Bound(ElementId(bound as u64)));
+    }
+    Err(invalid("端点缺少 free 或 bound"))
+}
+
+fn read_rgba(value: Option<&Value>) -> Option<[u8; 4]> {
+    let arr = value?.as_array()?;
+    let mut out = [0u8; 4];
+    for (i, item) in arr.iter().take(4).enumerate() {
+        out[i] = item.as_number()? as u8;
+    }
+    Some(out)
+}
+
+fn opt_f32(obj: &Object, key: &str) -> Option<f32> {
+    obj.get(key).and_then(Value::as_number).map(|v| v as f32)
+}
+
+fn get_number(obj: &Object, key: &str) -> Result<f64, Error> {
+    obj.get(key)
+        .and_then(Value::as_number)
+        .ok_or_else(|| invalid(&format!("缺少数值字段 {key}")))
+}
+
+fn get_str<'a>(obj: &'a Object, key: &str) -> Result<&'a str, Error> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(&format!("缺少字符串字段 {key}")))
+}
+
+fn read_shape_kind(name: &str) -> Result<ShapeKind, Error> {
+    match name {
+        "rect" => Ok(ShapeKind::Rect),
+        "rounded_rect" => Ok(ShapeKind::RoundedRect),
+        "diamond" => Ok(ShapeKind::Diamond),
+        "ellipse" => Ok(ShapeKind::Ellipse),
+        "terminator" => Ok(ShapeKind::Terminator),
+        other => Err(invalid(&format!("未知形状 {other}"))),
+    }
+}
+
+fn read_font(name: &str) -> Result<FontFamily, Error> {
+    match name {
+        "sans" => Ok(FontFamily::Sans),
+        "hei" => Ok(FontFamily::Hei),
+        "song" => Ok(FontFamily::Song),
+        other => Err(invalid(&format!("未知字体 {other}"))),
+    }
+}
+
+fn read_align(name: &str) -> Result<TextAlign, Error> {
+    match name {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        other => Err(invalid(&format!("未知对齐 {other}"))),
+    }
+}
+
+fn invalid(msg: &str) -> Error {
+    Error::Invalid(msg.to_owned())
+}
+
+// ---------------------------------------------------------------- 极简 JSON
+
+type Object = std::collections::BTreeMap<String, Value>;
+
+/// 只覆盖本格式所需的 JSON 子集：对象、数组、字符串、数字、布尔、null。
+#[derive(Debug, Clone, PartialEq)]
+enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Str(String),
+    Array(Vec<Value>),
+    Object(Object),
+}
+
+impl Value {
+    fn as_object(&self) -> Option<&Object> {
+        match self {
+            Value::Object(o) => Some(o),
+            _ => None,
+        }
+    }
+    fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Value::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_number(&self) -> Option<f64> {
+        match self {
+            Value::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
+        Parser {
+            bytes: text.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn parse_value(&mut self) -> Result<Value, Error> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(),
+            Some(b'"') => Ok(Value::Str(self.parse_string()?)),
+            Some(b't') => self.parse_literal("true", Value::Bool(true)),
+            Some(b'f') => self.parse_literal("false", Value::Bool(false)),
+            Some(b'n') => self.parse_literal("null", Value::Null),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.parse_number(),
+            Some(c) => Err(invalid(&format!("意外的字符 {}", c as char))),
+            None => Err(invalid("意外的结尾")),
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<Value, Error> {
+        self.expect(b'{')?;
+        let mut map = Object::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Value::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            self.expect(b':')?;
+            let value = self.parse_value()?;
+            map.insert(key, value);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Value::Object(map));
+                }
+                _ => return Err(invalid("对象缺少 , 或 }")),
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<Value, Error> {
+        self.expect(b'[')?;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Value::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Value::Array(items));
+                }
+                _ => return Err(invalid("数组缺少 , 或 ]")),
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, Error> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            match self.peek() {
+                None => return Err(invalid("字符串未闭合")),
+                Some(b'"') => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    self.pos += 1;
+                    let esc = self.peek().ok_or_else(|| invalid("转义未完成"))?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            // 代理对：高代理后紧跟 \u 低代理才组成一个字符。
+                            if (0xD800..0xDC00).contains(&code)
+                                && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                            {
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                out.push(
+                                    char::from_u32(combined)
+                                        .ok_or_else(|| invalid("非法代理对"))?,
+                                );
+                            } else {
+                                out.push(char::from_u32(code).ok_or_else(|| invalid("非法转义"))?);
+                            }
+                        }
+                        other => {
+                            return Err(invalid(&format!("未知转义 \\{}", other as char)));
+                        }
+                    }
+                }
+                Some(_) => {
+                    let start = self.pos;
+                    while let Some(c) = self.peek() {
+                        if c == b'"' || c == b'\\' {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    // 输入来自已通过 UTF-8 校验的 &str，这段字节一定是合法边界。
+                    out.push_str(
+                        std::str::from_utf8(&self.bytes[start..self.pos])
+                            .map_err(|_| invalid("字符串含非法 UTF-8"))?,
+                    );
+                }
+            }
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u32, Error> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err(invalid("\\u 转义不完整"));
+        }
+        let mut value = 0u32;
+        for i in 0..4 {
+            let c = self.bytes[self.pos + i];
+            let digit = match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                b'A'..=b'F' => c - b'A' + 10,
+                _ => return Err(invalid("\\u 含非十六进制字符")),
+            };
+            value = value * 16 + u32::from(digit);
+        }
+        self.pos += 4;
+        Ok(value)
+    }
+
+    fn parse_number(&mut self) -> Result<Value, Error> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' || c == b'+' || c == b'-' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| invalid("数字含非法字节"))?;
+        text.parse::<f64>()
+            .map(Value::Number)
+            .map_err(|_| invalid(&format!("非法数字 {text}")))
+    }
+
+    fn parse_literal(&mut self, word: &str, value: Value) -> Result<Value, Error> {
+        if self.bytes[self.pos..].starts_with(word.as_bytes()) {
+            self.pos += word.len();
+            Ok(value)
+        } else {
+            Err(invalid(&format!("期望 {word}")))
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(c) = self.peek() {
+            if c.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn expect(&mut self, byte: u8) -> Result<(), Error> {
+        if self.peek() == Some(byte) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(invalid(&format!("期望 {}", byte as char)))
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+}
+
+#[cfg(test)]
+// 测试里失败就该立刻中断，允许 expect/panic；生产代码仍然禁止。
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Document {
+        let mut doc = Document::new();
+        let id = doc.alloc_id();
+        doc.add(Element {
+            id,
+            kind: ElementKind::Shape {
+                kind: ShapeKind::Diamond,
+                bounds: Rect::new(10.0, 20.0, 150.0, 140.0),
+                text: "开始 \"引号\"\n第二行".into(),
+            },
+            style: Style::default(),
+            z: 3,
+        });
+        doc
+    }
+
+    #[test]
+    fn round_trip_preserves_elements_and_style() {
+        let doc = sample();
+        let text = to_string(&doc).expect("写出");
+        let back = from_str(&text).expect("读回");
+        let a: Vec<_> = doc.elements().iter().cloned().collect();
+        let b: Vec<_> = back.elements().iter().cloned().collect();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn arrow_bindings_survive_round_trip() {
+        let mut doc = Document::new();
+        let a = doc.alloc_id();
+        let b = doc.alloc_id();
+        doc.add(Element {
+            id: a,
+            kind: ElementKind::Shape {
+                kind: ShapeKind::Rect,
+                bounds: Rect::new(0.0, 0.0, 80.0, 40.0),
+                text: String::new(),
+            },
+            style: Style::default(),
+            z: 0,
+        });
+        doc.add(Element {
+            id: b,
+            kind: ElementKind::Shape {
+                kind: ShapeKind::Ellipse,
+                bounds: Rect::new(200.0, 0.0, 280.0, 40.0),
+                text: String::new(),
+            },
+            style: Style::default(),
+            z: 1,
+        });
+        let arrow_id = doc.alloc_id();
+        doc.add(Element {
+            id: arrow_id,
+            kind: ElementKind::Arrow {
+                start: ArrowEndpoint::Bound(a),
+                end: ArrowEndpoint::Bound(b),
+                label: String::new(),
+            },
+            style: Style::default(),
+            z: 2,
+        });
+        let text = to_string(&doc).expect("写出");
+        let back = from_str(&text).expect("读回");
+        let arrow = back
+            .elements()
+            .iter()
+            .find(|e| matches!(e.kind, ElementKind::Arrow { .. }))
+            .expect("箭头存在");
+        match &arrow.kind {
+            ElementKind::Arrow { start, end, .. } => {
+                assert_eq!(*start, ArrowEndpoint::Bound(a));
+                assert_eq!(*end, ArrowEndpoint::Bound(b));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn ids_do_not_collide_after_load() {
+        let doc = sample();
+        let text = to_string(&doc).expect("写出");
+        let mut back = from_str(&text).expect("读回");
+        let new_id = back.alloc_id();
+        let existing: Vec<_> = back.elements().iter().map(|e| e.id).collect();
+        assert!(!existing.contains(&new_id), "新编号不能复用文件里的标识");
+    }
+
+    #[test]
+    fn rejects_newer_version() {
+        let text = format!("{{\"version\":{},\"elements\":[]}}", FORMAT_VERSION + 1);
+        assert!(matches!(from_str(&text), Err(Error::UnsupportedVersion(_))));
+    }
+
+    #[test]
+    fn escapes_and_unicode_round_trip() {
+        let mut doc = Document::new();
+        let id = doc.alloc_id();
+        doc.add(Element {
+            id,
+            kind: ElementKind::Text {
+                bounds: Rect::new(0.0, 0.0, 100.0, 30.0),
+                text: "反斜杠 \\ 制表\t 中文 🎨".into(),
+            },
+            style: Style::default(),
+            z: 0,
+        });
+        let text = to_string(&doc).expect("写出");
+        let back = from_str(&text).expect("读回");
+        match &back.elements().iter().next().expect("元素").kind {
+            ElementKind::Text { text, .. } => {
+                assert_eq!(text, "反斜杠 \\ 制表\t 中文 🎨");
+            }
+            _ => panic!("应为文本"),
+        }
+    }
+
+    #[test]
+    fn invalid_input_is_rejected_not_panicking() {
+        for bad in [
+            "",
+            "{",
+            "[]",
+            "{\"version\":1}",
+            "{\"version\":1,\"elements\":{}}",
+        ] {
+            assert!(from_str(bad).is_err(), "应拒绝 {bad:?}");
+        }
+    }
 }

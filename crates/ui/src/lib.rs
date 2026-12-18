@@ -20,3 +20,28 @@ mod ui_style;
 pub use app::LineToIoApp;
 pub use canvas::CanvasView;
 pub use toolbar::{Tool, Toolbar};
+
+/// 弹出打开对话框。非 Windows 平台暂无原生对话框，返回 `None`。
+pub fn file_dialog_open() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        lineto_io::dialog::pick_open()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 弹出保存对话框。
+pub fn file_dialog_save(current: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        lineto_io::dialog::pick_save(current)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = current;
+        None
+    }
+}

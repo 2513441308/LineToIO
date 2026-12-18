@@ -22,4 +22,11 @@ impl IdGen {
         self.next = self.next.saturating_add(1);
         ElementId(id)
     }
+
+    /// 读到已有标识之后，把分配器推到它之后，避免载入文件后复用同一编号。
+    pub fn ensure_above(&mut self, id: ElementId) {
+        if self.next <= id.0 {
+            self.next = id.0.saturating_add(1);
+        }
+    }
 }

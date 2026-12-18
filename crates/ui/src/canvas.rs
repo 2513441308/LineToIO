@@ -61,12 +61,27 @@ pub struct CanvasView {
     pub(crate) overlay_input_blocked: bool,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
-    /// 按住空白处拖动时，整块画布平移。
-    blank_drag: bool,
+    /// 框选：选择工具在空白处拖动时拉出的文档坐标矩形。
+    marquee: Option<Marquee>,
     /// 中键或空格+左键按下中，整块画布平移。
     panning: bool,
     /// 本帧的点击来自平移手势的收尾，应忽略。
     suppress_click: bool,
+}
+
+/// 一次框选。`start` 是按下时的文档坐标，`current` 跟随指针。
+#[derive(Clone, Copy, Debug)]
+struct Marquee {
+    start: (f64, f64),
+    current: (f64, f64),
+}
+
+impl Marquee {
+    fn rect(&self) -> Rect {
+        let (x0, y0) = self.start;
+        let (x1, y1) = self.current;
+        Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+    }
 }
 
 impl Default for CanvasView {
@@ -97,7 +112,7 @@ impl CanvasView {
             text_input_blocked: false,
             overlay_input_blocked: false,
             dragging: None,
-            blank_drag: false,
+            marquee: None,
             panning: false,
             suppress_click: false,
         }
@@ -202,7 +217,7 @@ impl CanvasView {
             self.arrow_edit = None;
             self.connecting_from = None;
             self.dragging = None;
-            self.blank_drag = false;
+            self.marquee = None;
             self.panning = false;
             self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
             session.end_translation();
@@ -313,7 +328,7 @@ impl CanvasView {
             self.panning = true;
             self.dragging = None;
             self.connecting_from = None;
-            self.blank_drag = false;
+            self.marquee = None;
             session.end_translation();
             self.pan(pointer_delta);
             repaint = true;
@@ -327,7 +342,7 @@ impl CanvasView {
 
         if !matches!(toolbar.active, Tool::Select) {
             self.dragging = None;
-            self.blank_drag = false;
+            self.marquee = None;
             session.end_translation();
         }
         if !matches!(toolbar.active, Tool::Connect) {
@@ -373,7 +388,11 @@ impl CanvasView {
                                     session.selection_mut().set(vec![id]);
                                 }
                                 None => {
-                                    self.blank_drag = true;
+                                    // 空白处拖动改为框选；平移仍可用中键或空格+左键。
+                                    self.marquee = Some(Marquee {
+                                        start: (start_x, start_y),
+                                        current: (start_x, start_y),
+                                    });
                                     session.selection_mut().clear();
                                 }
                             }
@@ -407,9 +426,8 @@ impl CanvasView {
                 } else if let Some(draft) = &mut self.resizing {
                     draft.update(doc_x, doc_y);
                     repaint = true;
-                } else if self.blank_drag {
-                    let delta = response.drag_delta();
-                    self.pan(delta);
+                } else if let Some(marquee) = &mut self.marquee {
+                    marquee.current = (doc_x, doc_y);
                     repaint = true;
                 } else if matches!(toolbar.active, Tool::Select)
                     && let Some((id, last_x, last_y)) = self.dragging
@@ -469,7 +487,18 @@ impl CanvasView {
                 }
                 self.connecting_from = None;
                 self.dragging = None;
-                self.blank_drag = false;
+                if let Some(marquee) = self.marquee.take() {
+                    // 框选结束：选中与框相交的全部元素。
+                    let area = marquee.rect();
+                    let hits: Vec<ElementId> = session
+                        .doc()
+                        .elements()
+                        .iter()
+                        .filter(|e| area.intersects(e.bounds()))
+                        .map(|e| e.id)
+                        .collect();
+                    session.selection_mut().set(hits);
+                }
                 session.end_translation();
             }
 
@@ -526,7 +555,7 @@ impl CanvasView {
             self.finish_resize(session);
             self.connecting_from = None;
             self.dragging = None;
-            self.blank_drag = false;
+            self.marquee = None;
             session.end_translation();
         }
         if !primary_down {
@@ -550,6 +579,16 @@ impl CanvasView {
                     color32(self.new_style.stroke),
                 ),
             );
+        }
+        if let Some(marquee) = &self.marquee {
+            let rect = self.screen_rect(origin, marquee.rect());
+            let accent = color32(self.theme.palette.selection);
+            painter.rect_filled(
+                rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 24),
+            );
+            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, accent), StrokeKind::Inside);
         }
         if matches!(toolbar.active, Tool::Select) {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);

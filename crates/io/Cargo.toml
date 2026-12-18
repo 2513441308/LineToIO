@@ -10,3 +10,8 @@ rust-version.workspace = true
 lineto-doc.workspace = true
 lineto-geom.workspace = true
 lineto-render.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# 打开/保存文件对话框。Windows 上只拉 windows-sys，不进入 ui crate，
+# 保持"只有 ui 认识 egui"的分层约束。
+rfd = { version = "0.17", default-features = false }

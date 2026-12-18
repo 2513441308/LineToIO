@@ -44,6 +44,12 @@ pub struct LineToIoApp {
     font_loader: Option<fonts::FontLoader>,
     /// 窗口标题栏是否已按主题重着色。
     titlebar_tinted: bool,
+    /// 当前文件路径。`None` 表示还没保存过，`Ctrl+S` 会弹出另存为。
+    file_path: Option<std::path::PathBuf>,
+    /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
+    clipboard: Vec<lineto_doc::Element>,
+    /// 最近一次文件操作的提示，显示在底栏并自动消失。
+    file_notice: Option<(String, f64)>,
 }
 
 impl Default for LineToIoApp {
@@ -72,11 +78,91 @@ impl LineToIoApp {
             font_warning: None,
             font_loader: None,
             titlebar_tinted: false,
+            file_path: None,
+            clipboard: Vec::new(),
+            file_notice: None,
         }
     }
 
     fn color(&self, rgba: [u8; 4]) -> Color32 {
         Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+    }
+
+    /// 设置底栏提示，`now` 用于计算自动消失时间。
+    fn notify(&mut self, now: f64, message: impl Into<String>) {
+        self.file_notice = Some((message.into(), now));
+    }
+
+    /// 保存到当前路径；没有路径时走另存为。返回是否真的写盘。
+    fn save(&mut self, ctx: &egui::Context, save_as: bool) -> bool {
+        let target = match (&self.file_path, save_as) {
+            (Some(path), false) => Some(path.clone()),
+            _ => crate::file_dialog_save(self.file_path.as_deref()),
+        };
+        let Some(path) = target else {
+            return false; // 用户取消对话框
+        };
+        let now = ctx.input(|i| i.time);
+        match lineto_io::save(&path, self.session.doc()) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("文件")
+                    .to_owned();
+                self.file_path = Some(path);
+                self.notify(now, format!("已保存：{name}"));
+                true
+            }
+            Err(err) => {
+                self.notify(now, format!("保存失败：{err}"));
+                false
+            }
+        }
+    }
+
+    /// 打开文件并替换当前文档。
+    fn open(&mut self, ctx: &egui::Context) {
+        let Some(path) = crate::file_dialog_open() else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        match lineto_io::open(&path) {
+            Ok(doc) => {
+                self.session.load(doc);
+                self.canvas.reset_view();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("文件")
+                    .to_owned();
+                self.file_path = Some(path);
+                self.notify(now, format!("已打开：{name}"));
+            }
+            Err(err) => self.notify(now, format!("打开失败：{err}")),
+        }
+    }
+
+    /// 复制当前选中的元素到内部剪贴板。
+    fn copy_selection(&mut self) {
+        let selected = self.session.selection().ids();
+        self.clipboard = selected
+            .iter()
+            .filter_map(|id| self.session.doc().elements().get(*id).cloned())
+            .collect();
+    }
+
+    /// 粘贴内部剪贴板，整体偏移一点，避免与原对象完全重叠。
+    fn paste_clipboard(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        const OFFSET: f64 = 16.0;
+        self.session.execute(lineto_engine::Command::Paste {
+            elements: self.clipboard.clone(),
+            dx: OFFSET,
+            dy: OFFSET,
+        });
     }
 
     /// 从实际系统目录安装 CJK 字体，并只公开可读取的字体选项。
@@ -337,6 +423,35 @@ impl LineToIoApp {
         }
     }
 
+    /// 底栏文件操作提示。3 秒后自动消失，不挡住画布中央。
+    fn file_notice_bar(&mut self, ctx: &egui::Context, screen: Rect) {
+        /// 提示保留时间，秒。
+        const HOLD: f64 = 3.0;
+        let now = ctx.input(|i| i.time);
+        let Some((text, shown_at)) = &self.file_notice else {
+            return;
+        };
+        if now - shown_at > HOLD {
+            self.file_notice = None;
+            return;
+        }
+        let text = text.clone();
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        egui::Area::new(egui::Id::new("file_notice"))
+            .fixed_pos(screen.center_bottom() + Vec2::new(0.0, -12.0))
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .interactable(false)
+            .show(ctx, |ui| {
+                self.island_frame().show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .size(self.theme.typography.ui_small)
+                            .color(self.color(self.theme.palette.on_surface)),
+                    );
+                });
+            });
+    }
+
     /// 空画布的居中提示。
     fn empty_hint(&self, painter: &egui::Painter, screen: Rect) {
         if !self.session.doc().is_empty()
@@ -578,6 +693,33 @@ impl LineToIoApp {
                     });
                 }
             });
+            // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
+            let (save, save_as, open, copy, paste, select_all) = ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::S) && !i.modifiers.shift,
+                    i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S),
+                    i.modifiers.command && i.key_pressed(egui::Key::O),
+                    i.modifiers.command && i.key_pressed(egui::Key::C),
+                    i.modifiers.command && i.key_pressed(egui::Key::V),
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                )
+            });
+            if save_as || save {
+                self.save(&ctx, save_as);
+            }
+            if open {
+                self.open(&ctx);
+            }
+            if copy {
+                self.copy_selection();
+            }
+            if paste {
+                self.paste_clipboard();
+            }
+            if select_all {
+                let all: Vec<_> = self.session.doc().elements().iter().map(|e| e.id).collect();
+                self.session.selection_mut().set(all);
+            }
         }
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
@@ -627,6 +769,7 @@ impl LineToIoApp {
         // 先画缩放胶囊，拿到它的实际右边缘，撤销条紧贴其后，两者永不重叠。
         let history_left = self.zoom_pill(&ctx, screen);
         self.history_controls(&ctx, screen, history_left);
+        self.file_notice_bar(&ctx, screen);
         if let Some(action) =
             self.dialogs
                 .show(&ctx, &self.session, self.canvas.text_editor.is_open())

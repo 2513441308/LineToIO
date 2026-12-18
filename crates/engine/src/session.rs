@@ -63,6 +63,15 @@ impl Session {
         &self.doc
     }
 
+    /// 用打开的文件替换当前文档。历史与选择一并清空：
+    /// 上一个文件的撤销记录不该跨文件生效。
+    pub fn load(&mut self, doc: Document) {
+        self.end_translation();
+        self.doc = doc;
+        self.history = History::new(crate::history::DEFAULT_LIMIT);
+        self.selection.clear();
+    }
+
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
@@ -235,6 +244,7 @@ impl Session {
                     }
                 }
             }
+            Command::Paste { elements, dx, dy } => self.paste(&elements, dx, dy),
         }
     }
     fn add_arrow(
@@ -308,7 +318,74 @@ impl Session {
                     None=>false,
                 }
             }),
+            Command::Paste{elements,dx,dy}=>!elements.is_empty()&&dx.is_finite()&&dy.is_finite(),
         }
+    }
+
+    /// 粘贴：为每个元素分配新标识，按映射重绑箭头，再整体偏移。
+    ///
+    /// 绑定在粘贴集合内的箭头改指向新元素；绑定在集合外的端点先按原位置
+    /// 解析成自由坐标，再一起平移，避免产生悬空引用。
+    fn paste(&mut self, elements: &[lineto_doc::Element], dx: f64, dy: f64) {
+        use std::collections::HashMap;
+        // 先一次性分配新标识，建立旧→新映射，箭头绑定才能改指向。
+        let mut remap: HashMap<ElementId, ElementId> = HashMap::new();
+        for element in elements {
+            remap.insert(element.id, self.doc.alloc_id());
+        }
+        let mut pasted = Vec::with_capacity(elements.len());
+        for element in elements {
+            let Some(&new_id) = remap.get(&element.id) else {
+                continue;
+            };
+            let kind = match &element.kind {
+                lineto_doc::ElementKind::Shape { kind, bounds, text } => {
+                    lineto_doc::ElementKind::Shape {
+                        kind: *kind,
+                        bounds: offset_rect(*bounds, dx, dy),
+                        text: text.clone(),
+                    }
+                }
+                lineto_doc::ElementKind::Text { bounds, text } => lineto_doc::ElementKind::Text {
+                    bounds: offset_rect(*bounds, dx, dy),
+                    text: text.clone(),
+                },
+                lineto_doc::ElementKind::Arrow { start, end, label } => {
+                    // 集合内的绑定改指向新元素；集合外的先解析成当前位置。
+                    let rebind = |endpoint: ArrowEndpoint| match endpoint {
+                        ArrowEndpoint::Bound(old) => match remap.get(&old) {
+                            Some(&new) => ArrowEndpoint::Bound(new),
+                            None => ArrowEndpoint::Free(self.endpoint_position(old)),
+                        },
+                        free => free,
+                    };
+                    lineto_doc::ElementKind::Arrow {
+                        start: rebind(*start).translated(dx, dy),
+                        end: rebind(*end).translated(dx, dy),
+                        label: label.clone(),
+                    }
+                }
+            };
+            pasted.push(lineto_doc::Element {
+                id: new_id,
+                kind,
+                style: element.style,
+                z: 0,
+            });
+        }
+        let ids: Vec<ElementId> = pasted.iter().map(|e| e.id).collect();
+        for element in pasted {
+            self.doc.add(element);
+        }
+        self.selection.set(ids);
+    }
+
+    /// 某元素中心的当前坐标，用于把断开的箭头端点变成自由坐标。
+    fn endpoint_position(&self, id: ElementId) -> lineto_geom::Point {
+        self.doc
+            .elements()
+            .get(id)
+            .map_or(lineto_geom::Point::new(0.0, 0.0), |e| e.bounds().center())
     }
 
     pub fn undo(&mut self) {
@@ -328,7 +405,19 @@ impl Session {
     }
 }
 
+/// 把矩形整体平移给定距离。
+fn offset_rect(bounds: lineto_geom::Rect, dx: f64, dy: f64) -> lineto_geom::Rect {
+    lineto_geom::Rect::new(
+        bounds.min_x + dx,
+        bounds.min_y + dy,
+        bounds.max_x + dx,
+        bounds.max_y + dy,
+    )
+}
+
 #[cfg(test)]
+// 测试里失败就该立刻中断，允许 expect/panic；生产代码仍然禁止。
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use lineto_doc::{ElementKind, ShapeKind, Style};
@@ -341,6 +430,114 @@ mod tests {
             style: Style::default(),
         });
         session.selection().ids()[0]
+    }
+
+    #[test]
+    fn paste_rebinds_internal_arrows_and_offsets_everything() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        let b = add_shape(&mut session, 400.0);
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
+        let original: Vec<lineto_doc::Element> = session.doc().elements().iter().cloned().collect();
+        let count_before = session.doc().elements().len();
+
+        session.execute(Command::Paste {
+            elements: original.clone(),
+            dx: 20.0,
+            dy: 30.0,
+        });
+
+        assert_eq!(
+            session.doc().elements().len(),
+            count_before * 2,
+            "应各复制一份"
+        );
+        assert_eq!(
+            session.selection().ids().len(),
+            count_before,
+            "粘贴后应选中新元素"
+        );
+        // 新形状整体偏移，旧形状原地不动。
+        let new_ids: Vec<ElementId> = session.selection().ids().to_vec();
+        for id in &new_ids {
+            assert!(session.doc().elements().get(*id).is_some());
+            assert!(
+                !original.iter().any(|e| e.id == *id),
+                "新元素不能复用旧标识"
+            );
+        }
+        // 粘贴出的箭头两端都指向新形状，而不是旧形状。
+        let new_arrow = new_ids
+            .iter()
+            .filter_map(|id| session.doc().elements().get(*id))
+            .find(|e| matches!(e.kind, ElementKind::Arrow { .. }))
+            .expect("应复制出箭头");
+        match &new_arrow.kind {
+            ElementKind::Arrow { start, end, .. } => {
+                for endpoint in [start, end] {
+                    match endpoint {
+                        ArrowEndpoint::Bound(id) => {
+                            assert!(new_ids.contains(id), "箭头应绑定到粘贴集合内的新形状");
+                        }
+                        ArrowEndpoint::Free(_) => panic!("集合内绑定不应退化为自由端点"),
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        // 一次粘贴算一步历史。
+        session.undo();
+        assert_eq!(session.doc().elements().len(), count_before);
+    }
+
+    #[test]
+    fn paste_arrow_bound_outside_selection_becomes_free_snapshot() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        let b = add_shape(&mut session, 400.0);
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
+        // 只复制箭头本身，两端都指向不在剪贴板里的形状。
+        let arrow = session
+            .doc()
+            .elements()
+            .iter()
+            .find(|e| matches!(e.kind, ElementKind::Arrow { .. }))
+            .cloned()
+            .expect("箭头存在");
+        session.execute(Command::Paste {
+            elements: vec![arrow],
+            dx: 0.0,
+            dy: 0.0,
+        });
+        let pasted = session
+            .doc()
+            .elements()
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::Arrow { .. }))
+            .count();
+        assert_eq!(pasted, 2, "应多出第二条箭头");
+        // 粘贴出的箭头不能留下指向旧形状的悬空绑定。
+        let new_arrow = session
+            .doc()
+            .elements()
+            .iter_rev()
+            .find(|e| matches!(e.kind, ElementKind::Arrow { .. }))
+            .expect("新箭头");
+        match &new_arrow.kind {
+            ElementKind::Arrow { start, end, .. } => {
+                assert!(matches!(start, ArrowEndpoint::Free(_)));
+                assert!(matches!(end, ArrowEndpoint::Free(_)));
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[test]

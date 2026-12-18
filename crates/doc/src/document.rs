@@ -29,6 +29,11 @@ impl Document {
         self.ids.alloc()
     }
 
+    /// 载入已有元素后推进标识分配器，防止新元素复用文件里的编号。
+    pub fn reserve_ids_above(&mut self, id: ElementId) {
+        self.ids.ensure_above(id);
+    }
+
     /// 删除元素，同时删除引用它的箭头（避免悬空引用）。
     pub fn delete(&mut self, id: ElementId) {
         self.elements.remove(id);

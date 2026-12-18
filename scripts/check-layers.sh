@@ -13,7 +13,7 @@ allowed[lineto-doc]="lineto-geom"
 allowed[lineto-render]="lineto-geom lineto-doc lineto-theme"
 allowed[lineto-io]="lineto-geom lineto-doc lineto-render lineto-theme"
 allowed[lineto-engine]="lineto-geom lineto-doc lineto-render lineto-theme"
-allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-theme"
+allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-io lineto-theme"
 allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto-theme"
 
 for crate in "${!allowed[@]}"; do

@@ -56,4 +56,13 @@ pub enum Command {
         dx: f64,
         dy: f64,
     },
+    /// 粘贴一批完整元素，整体偏移后分配新标识。
+    ///
+    /// 元素内部的箭头绑定会按 `remap` 改指向新标识，指向粘贴集合之外的
+    /// 端点退化为自由坐标，避免粘贴出悬空引用。
+    Paste {
+        elements: Vec<lineto_doc::Element>,
+        dx: f64,
+        dy: f64,
+    },
 }

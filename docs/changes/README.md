@@ -20,3 +20,4 @@
   - `2026-12-18-upstream-v16-sync.md` 合并远端分支并同步流程规范至 v16
   - `2026-12-18-hook-policy.md` 钩子策略定为 A：只启用提交门禁
   - `2026-12-18-panel-layout.md` 属性面板与底部工具条自适应布局
+  - `2026-12-18-save-open-clipboard.md` 保存/打开与复制粘贴、框选
