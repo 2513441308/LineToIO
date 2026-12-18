@@ -10,6 +10,8 @@ pub enum Tool {
     Select,
     /// 放置形状，携带形状种类。
     Place(ShapeKind),
+    /// 独立文字与形状文字编辑。
+    Text,
     /// 拉连线。
     Connect,
 }

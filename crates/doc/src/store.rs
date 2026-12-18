@@ -70,7 +70,9 @@ impl ElementStore {
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
         let mut bounds = self.items.iter().map(|element| match &element.kind {
-            crate::ElementKind::Shape { bounds, .. } => *bounds,
+            crate::ElementKind::Shape { bounds, .. } | crate::ElementKind::Text { bounds, .. } => {
+                *bounds
+            }
             crate::ElementKind::Arrow {
                 from,
                 to,

@@ -70,6 +70,10 @@ pub enum ElementKind {
         bounds: Rect,
         text: String,
     },
+    Text {
+        bounds: Rect,
+        text: String,
+    },
     Arrow {
         from: ElementId,
         to: ElementId,
@@ -95,7 +99,7 @@ impl Element {
     /// 不能作为文档边界，需由 ElementStore 解析端点后再汇总。
     pub fn bounds(&self) -> Rect {
         match &self.kind {
-            ElementKind::Shape { bounds, .. } => *bounds,
+            ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => *bounds,
             ElementKind::Arrow {
                 from_anchor,
                 to_anchor,

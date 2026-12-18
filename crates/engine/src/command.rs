@@ -12,6 +12,12 @@ pub enum Command {
         bounds: Rect,
         style: Style,
     },
+    /// 新建独立文字，非空确认后才写入。
+    AddText {
+        bounds: Rect,
+        text: String,
+        style: Style,
+    },
     /// 提交形状尺寸（拖动预览不写入文档）。
     Resize { id: ElementId, bounds: Rect },
     /// 修改指定元素的完整样式。

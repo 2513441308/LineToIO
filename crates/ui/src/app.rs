@@ -6,7 +6,8 @@
 //! - 左下角缩放胶囊
 //! - 空画布时居中显示品牌与操作提示
 
-use std::sync::Arc;
+#[path = "fonts.rs"]
+mod fonts;
 
 use egui::{Color32, CornerRadius, Margin, Rect, Response, Sense, Stroke, Vec2};
 
@@ -70,29 +71,9 @@ impl LineToIoApp {
         if self.fonts_installed {
             return;
         }
-        let mut fonts = egui::FontDefinitions::default();
-        // (路径, TTC 内的字体序号)。单字体文件序号恒为 0。
-        // 优先单字体 TTF：`msyh.ttc` 是集合，整包解析的内存开销明显更大
-        // （实测 TTC 约 37 MB，simhei 约 20 MB），界面字体用黑体足够。
-        for (path, index) in [
-            ("C:/Windows/Fonts/simhei.ttf", 0),
-            ("C:/Windows/Fonts/msyh.ttc", 0),
-        ] {
-            if let Ok(bytes) = std::fs::read(path) {
-                let mut data = egui::FontData::from_owned(bytes);
-                data.index = index;
-                fonts
-                    .font_data
-                    .insert("system_cjk".to_owned(), Arc::new(data));
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .push("system_cjk".to_owned());
-                break;
-            }
+        if let Err(error) = fonts::install(ctx) {
+            eprintln!("{error}");
         }
-        ctx.set_fonts(fonts);
         self.fonts_installed = true;
     }
 
@@ -171,6 +152,8 @@ impl LineToIoApp {
                         ui.add_space(2.0);
                         for (kind, glyph, label) in [
                             (ShapeKind::Rect, "□", "矩形"),
+                            (ShapeKind::RoundedRect, "▢", "圆角矩形"),
+                            (ShapeKind::Terminator, "▱", "起止框"),
                             (ShapeKind::Diamond, "◇", "菱形"),
                             (ShapeKind::Ellipse, "○", "椭圆"),
                         ] {
@@ -186,8 +169,16 @@ impl LineToIoApp {
                         ui.add_space(2.0);
                         ui.separator();
                         ui.add_space(2.0);
-                        if tool_button(ui, &theme, "T", "文字", false).clicked() {
-                            // 文本工具留待下一轮。
+                        if tool_button(
+                            ui,
+                            &theme,
+                            "T",
+                            "文字 (T)",
+                            matches!(self.toolbar.active, Tool::Text),
+                        )
+                        .clicked()
+                        {
+                            self.toolbar.active = Tool::Text;
                         }
                     });
                 });
@@ -362,9 +353,36 @@ impl eframe::App for LineToIoApp {
         self.tint_titlebar(frame);
         ctx.set_visuals(egui::Visuals::light());
 
+        if !self.canvas.text_editor.is_open() && !ctx.egui_wants_keyboard_input() {
+            ctx.input(|i| {
+                if i.key_pressed(egui::Key::T) {
+                    self.toolbar.active = Tool::Text;
+                }
+                if i.key_pressed(egui::Key::V) {
+                    self.toolbar.active = Tool::Select;
+                }
+                if i.modifiers.command && i.key_pressed(egui::Key::Z) {
+                    if i.modifiers.shift {
+                        self.session.redo();
+                    } else {
+                        self.session.undo();
+                    }
+                } else if i.modifiers.command && i.key_pressed(egui::Key::Y) {
+                    self.session.redo();
+                }
+                if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
+                    self.session.execute(lineto_engine::Command::Delete {
+                        ids: self.session.selection().ids().to_vec(),
+                    });
+                }
+            });
+        }
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
 
+        let editing = self.canvas.text_editor.is_open();
+        self.canvas.text_editor.show(&ctx, &mut self.session);
+        self.canvas.text_input_blocked = editing;
         self.style_editor
             .show(&ctx, &mut self.session, &mut self.canvas.new_style);
         self.canvas.style_preview = self.style_editor.preview();
@@ -375,7 +393,9 @@ impl eframe::App for LineToIoApp {
             });
 
         self.empty_hint(ui.painter(), screen);
-        self.top_toolbar(&ctx, screen);
+        if !editing {
+            self.top_toolbar(&ctx, screen);
+        }
         self.menu_button(&ctx, screen);
         self.zoom_pill(&ctx, screen);
     }

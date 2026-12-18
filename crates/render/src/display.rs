@@ -52,6 +52,12 @@ pub struct ArrowDisplay {
 pub enum DisplayItem {
     Shape(ShapeDisplay),
     Arrow(ArrowDisplay),
+    Text {
+        bounds: Rect,
+        text: String,
+        style: Style,
+        selected: bool,
+    },
 }
 
 /// 一帧的显示列表。
@@ -84,6 +90,14 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                     corner_radius: element.style.corner_radius,
                 }));
             }
+            ElementKind::Text { bounds, text } => {
+                items.push(DisplayItem::Text {
+                    bounds: *bounds,
+                    text: text.clone(),
+                    style: element.style,
+                    selected,
+                });
+            }
             ElementKind::Arrow {
                 from,
                 to,
@@ -108,5 +122,36 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
     Display {
         items,
         bounds: doc.elements().bounds(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independent_text_is_not_a_shape_and_participates_in_display_bounds() {
+        let mut d = Document::new();
+        let id = d.alloc_id();
+        d.add(lineto_doc::Element {
+            id,
+            kind: ElementKind::Text {
+                bounds: Rect::new(50.0, 60.0, 210.0, 140.0),
+                text: "中文 English\n第二行".into(),
+            },
+            style: Style::default(),
+            z: 0,
+        });
+        let display = build(&d, &[id]);
+        assert!(
+            d.elements()
+                .get(id)
+                .is_some_and(|e| !e.is_shape() && !e.is_arrow())
+        );
+        assert_eq!(display.bounds, Some(Rect::new(50.0, 60.0, 210.0, 140.0)));
+        assert!(
+            matches!(&display.items[..],[DisplayItem::Text{ text,selected:true,.. }] if text=="中文 English\n第二行")
+        );
+        d.delete(id);
+        assert!(build(&d, &[]).is_empty());
     }
 }

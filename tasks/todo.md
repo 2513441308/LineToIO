@@ -57,21 +57,21 @@
 
 ## P07 · 独立文字模型及所有消费分支
 
-- [ ] 未完成；依赖 P06；规格 T1/T5/T6（模型层）。
+- [x] 实现与定向自动验证完成；依赖 P06；规格 T1/T5/T6（模型层）。
 - 验收：ElementKind::Text 为独立类型，不伪装形状；总边界、Display、命中、移动、删除接通；文字被连接端点验证拒绝。尚未开放新建工具是允许的中间态。
 - 验证：`cargo test --locked -p lineto-doc -p lineto-engine -p lineto-render -p lineto-ui`，预设模型对象测试，不声称用户入口完成。
 - 文件恰5：doc `element.rs`、`store.rs`；engine `session.rs`；render `display.rs`；UI `canvas.rs`，测试在对应模块内。
 
 ## P08 · 文字新建和修改命令
 
-- [ ] 未完成；依赖 P07；规格 T1/T2/T3/T5。
+- [x] 实现与定向自动验证完成；依赖 P07；规格 T1/T2/T3/T5。
 - 验收：AddText 和 SetText 适用于合法目标；新建非空、相同文字不记历史；独立文字/形状文字撤销重做正确且未选对象不变。
 - 验证：`cargo test --locked -p lineto-engine`，多行中文样本、缺失/错误类型目标对照。
 - 文件：engine `command.rs`、`session.rs`。
 
 ## P09 · 文字工具与原生多行编辑
 
-- [ ] 未完成；依赖 P08；规格 T1–T6。
+- [x] 实现与定向自动验证完成；依赖 P08；规格 T1–T6。
 - 验收：T/双击打开稳定目标草稿；Enter 换行、Ctrl+Enter/完成确认、Escape/取消恢复，失焦保留；文字独立颜色/换行/对齐生效，编辑时画布不抢键。
 - 验证：`cargo test --locked -p lineto-ui --lib`，真实 TextEdit 输入帧与草稿状态；字体加载和中文 glyph 检查，IME 真机在 K3/D4 单列。
 - 文件恰5：UI `toolbar.rs`、`app.rs`、`canvas.rs`；新增 `text_editor.rs`、`fonts.rs`，由现有模块注册，测试就近。

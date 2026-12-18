@@ -82,7 +82,12 @@ impl Session {
             .doc
             .elements()
             .get(id)
-            .filter(|e| e.is_shape())
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    lineto_doc::ElementKind::Shape { .. } | lineto_doc::ElementKind::Text { .. }
+                )
+            })
             .map(|_| Translation {
                 id,
                 recorded: false,
@@ -134,6 +139,20 @@ impl Session {
                 self.doc.add(element);
                 self.selection.set(vec![id]);
             }
+            Command::AddText {
+                bounds,
+                text,
+                style,
+            } => {
+                let id = self.doc.alloc_id();
+                self.doc.add(lineto_doc::Element {
+                    id,
+                    kind: lineto_doc::ElementKind::Text { bounds, text },
+                    style,
+                    z: 0,
+                });
+                self.selection.set(vec![id]);
+            }
             Command::Resize { id, bounds } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Shape {
@@ -150,7 +169,8 @@ impl Session {
             }
             Command::SetText { id, text } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
-                    && let lineto_doc::ElementKind::Shape { text: existing, .. } = &mut element.kind
+                    && let lineto_doc::ElementKind::Shape { text: existing, .. }
+                    | lineto_doc::ElementKind::Text { text: existing, .. } = &mut element.kind
                 {
                     *existing = text;
                 }
@@ -180,7 +200,8 @@ impl Session {
             Command::Translate { ids, dx, dy } => {
                 for id in ids {
                     if let Some(element) = self.doc.elements_mut().get_mut(id)
-                        && let lineto_doc::ElementKind::Shape { bounds, .. } = &mut element.kind
+                        && let lineto_doc::ElementKind::Shape { bounds, .. }
+                        | lineto_doc::ElementKind::Text { bounds, .. } = &mut element.kind
                     {
                         bounds.min_x += dx;
                         bounds.max_x += dx;
@@ -197,6 +218,14 @@ impl Session {
         use lineto_doc::ElementKind;
         match command {
             Command::AddShape { .. } => true,
+            Command::AddText { bounds, text, .. } => {
+                !text.trim().is_empty()
+                    && [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+                        .iter()
+                        .all(|v| v.is_finite())
+                    && bounds.width() > 0.0
+                    && bounds.height() > 0.0
+            }
             Command::Resize { id, bounds } => {
                 [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
                     .iter()
@@ -218,12 +247,12 @@ impl Session {
             }
             Command::SetText { id, text } => matches!(
                 self.doc.elements().get(*id).map(|e| &e.kind),
-                Some(ElementKind::Shape { text: existing, .. }) if existing != text
+                Some(ElementKind::Shape { text: existing, .. } | ElementKind::Text {text:existing,..}) if existing != text
             ),
             Command::Delete { ids } => ids.iter().any(|id| self.doc.elements().get(*id).is_some()),
             Command::Translate { ids, dx, dy } => ids.iter().any(|id| {
                 matches!(self.doc.elements().get(*id).map(|e| &e.kind),
-                    Some(ElementKind::Shape { bounds, .. }) if
+                    Some(ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. }) if
                         bounds.min_x + dx != bounds.min_x || bounds.min_y + dy != bounds.min_y ||
                         bounds.max_x + dx != bounds.max_x || bounds.max_y + dy != bounds.max_y)
             }),
@@ -490,5 +519,64 @@ mod tests {
         assert!(s.history().can_redo());
         s.redo();
         assert_eq!(s.doc().elements().get(a).map(|e| e.bounds()), Some(r));
+    }
+    #[test]
+    fn text_commands_edit_move_delete_undo_and_reject_non_shapes_as_connectors() {
+        let mut s = Session::new();
+        let shape = add_shape(&mut s, 400.0);
+        let b = Rect::new(10.0, 20.0, 170.0, 100.0);
+        s.execute(Command::AddText {
+            bounds: b,
+            text: "中文 English\n第二行".into(),
+            style: Style::default(),
+        });
+        let id = s.selection().ids()[0];
+        assert_ne!(id, shape);
+        s.execute(Command::SetText {
+            id,
+            text: "新内容\n保留".into(),
+        });
+        s.undo();
+        assert!(
+            matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Text{text,..}) if text=="中文 English\n第二行")
+        );
+        s.execute(Command::SetText {
+            id,
+            text: "中文 English\n第二行".into(),
+        });
+        s.execute(Command::AddText {
+            bounds: b,
+            text: "  ".into(),
+            style: Style::default(),
+        });
+        s.execute(Command::Connect {
+            from: id,
+            to: shape,
+        });
+        assert_eq!(s.doc().elements().len(), 2);
+        assert!(s.history().can_redo());
+        s.redo();
+        s.begin_translation(id);
+        s.execute(Command::Translate {
+            ids: vec![id],
+            dx: 40.0,
+            dy: 30.0,
+        });
+        s.end_translation();
+        assert_eq!(
+            s.doc().elements().get(id).map(|e| e.bounds()),
+            Some(Rect::new(50.0, 50.0, 210.0, 130.0))
+        );
+        s.execute(Command::Delete { ids: vec![id] });
+        s.undo();
+        assert!(
+            matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Text{text,..}) if text=="新内容\n保留")
+        );
+        s.undo();
+        assert_eq!(s.doc().elements().get(id).map(|e| e.bounds()), Some(b));
+        assert_eq!(
+            s.doc().elements().get(shape).map(|e| e.bounds()),
+            Some(Rect::new(400.0, 100.0, 540.0, 164.0))
+        );
     }
 }

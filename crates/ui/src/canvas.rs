@@ -11,6 +11,8 @@ use lineto_theme::Theme;
 use crate::toolbar::{Tool, Toolbar};
 #[path = "resize.rs"]
 mod resize;
+#[path = "text_editor.rs"]
+pub(crate) mod text_editor;
 
 /// 缩放下限与上限。
 const MIN_ZOOM: f64 = 0.1;
@@ -43,6 +45,8 @@ pub struct CanvasView {
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ElementId>,
     resizing: Option<resize::ResizeDraft>,
+    pub(crate) text_editor: text_editor::TextEditor,
+    pub(crate) text_input_blocked: bool,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
     /// 按住空白处拖动时，整块画布平移。
@@ -74,6 +78,8 @@ impl CanvasView {
             style_preview: None,
             connecting_from: None,
             resizing: None,
+            text_editor: Default::default(),
+            text_input_blocked: false,
             dragging: None,
             blank_drag: false,
             panning: false,
@@ -174,6 +180,13 @@ impl CanvasView {
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
 
+        if self.text_input_blocked || self.text_editor.is_open() {
+            let painter = ui.painter_at(viewport);
+            painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
+            self.draw_grid(&painter, viewport, origin);
+            self.draw_elements(&painter, origin, session);
+            return;
+        }
         let mut repaint =
             self.tick_zoom(ui.ctx().input(|i| f64::from(i.stable_dt)).clamp(0.001, 0.1));
 
@@ -303,7 +316,7 @@ impl CanvasView {
                     Tool::Connect => {
                         self.connecting_from = self.hit_shape(session, start_x, start_y);
                     }
-                    Tool::Place(_) => {}
+                    Tool::Place(_) | Tool::Text => {}
                 }
             }
 
@@ -371,8 +384,25 @@ impl CanvasView {
                             style: self.new_style,
                         });
                     }
+                    Tool::Text => {
+                        self.begin_text(session, doc_x, doc_y);
+                    }
                     Tool::Connect => {}
                 }
+            }
+        }
+        if response.double_clicked()
+            && matches!(toolbar.active, Tool::Select)
+            && let Some(pos) = pointer_pos
+        {
+            let p = pos - origin;
+            let (x, y) = self.to_doc(p.x as f64, p.y as f64);
+            if self
+                .hit_test(session, x, y)
+                .and_then(|id| session.doc().elements().get(id))
+                .is_some_and(|e| !e.is_arrow())
+            {
+                self.begin_text(session, x, y);
             }
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
@@ -395,6 +425,27 @@ impl CanvasView {
         self.draw_status(&painter, pointer_hover);
         if repaint {
             ui.ctx().request_repaint();
+        }
+    }
+
+    fn begin_text(&mut self, session: &Session, x: f64, y: f64) {
+        if let Some(e) = self
+            .hit_test(session, x, y)
+            .and_then(|id| session.doc().elements().get(id))
+        {
+            if let ElementKind::Shape { bounds, text, .. } | ElementKind::Text { bounds, text } =
+                &e.kind
+            {
+                self.text_editor
+                    .begin(Some(e.id), *bounds, text.clone(), e.style);
+            }
+        } else {
+            self.text_editor.begin(
+                None,
+                Rect::new(x, y, x + 160.0, y + 80.0),
+                String::new(),
+                self.new_style,
+            );
         }
     }
 
@@ -474,7 +525,7 @@ impl CanvasView {
         let elements = session.doc().elements();
         for element in elements.iter_rev() {
             match &element.kind {
-                ElementKind::Shape { bounds, .. } => {
+                ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
                     if bounds.contains(lineto_geom::Point::new(x, y)) {
                         return Some(element.id);
                     }
@@ -646,16 +697,27 @@ impl CanvasView {
                         }
                     }
 
-                    if !shape.text.is_empty() {
-                        painter.text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            &shape.text,
-                            egui::FontId::proportional(shape.style.font_size * self.zoom as f32),
-                            color32(shape.style.text_color),
+                    text_editor::paint(painter, rect, &shape.text, shape.style, self.zoom as f32);
+                }
+
+                DisplayItem::Text {
+                    bounds,
+                    text,
+                    style,
+                    selected,
+                } => {
+                    let rect = self.screen_rect(origin, *bounds);
+                    if *selected {
+                        painter.rect_stroke(
+                            rect.expand(4.0),
+                            0.0,
+                            Stroke::new(1.0, accent),
+                            StrokeKind::Outside,
                         );
                     }
+                    text_editor::paint(painter, rect, text, *style, self.zoom as f32);
                 }
+
                 DisplayItem::Arrow(arrow) => {
                     let (sx, sy) = self.to_screen(arrow.start.x, arrow.start.y);
                     let (ex, ey) = self.to_screen(arrow.end.x, arrow.end.y);
