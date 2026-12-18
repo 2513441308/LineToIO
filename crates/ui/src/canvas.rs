@@ -231,6 +231,7 @@ impl CanvasView {
         let want_pan = middle_down || (space_down && primary_down);
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
             self.resizing = None;
+            self.connecting_from = None;
             self.suppress_click = true;
         }
         if self.resizing.is_some()
@@ -354,7 +355,11 @@ impl CanvasView {
                     && let Some(to) = self.hit_shape(session, doc_x, doc_y)
                     && from != to
                 {
-                    session.execute(Command::Connect { from, to });
+                    session.execute(Command::Connect {
+                        from,
+                        to,
+                        style: self.new_style,
+                    });
                 }
                 self.connecting_from = None;
                 self.dragging = None;
@@ -422,7 +427,7 @@ impl CanvasView {
         if matches!(toolbar.active, Tool::Select) {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
         }
-        self.draw_status(&painter, pointer_hover);
+        self.draw_connection_preview(&painter, origin, session, pointer_hover);
         if repaint {
             ui.ctx().request_repaint();
         }
@@ -750,7 +755,7 @@ impl CanvasView {
             return;
         }
         let unit = dir / len;
-        let size = (10.0 * self.zoom as f32).clamp(4.0, 24.0);
+        let size = (10.0 * self.zoom as f32).clamp(4.0, 24.0).min(len * 0.7);
         let normal = egui::vec2(-unit.y, unit.x);
         let base = end - unit * size;
         let left = base + normal * (size * 0.5);
@@ -762,18 +767,50 @@ impl CanvasView {
         ));
     }
 
-    /// 只画瞬态反馈（连线起点），缩放百分比由左下角胶囊统一显示，
-    /// 避免右下角出现第二份。
-    fn draw_status(&self, painter: &egui::Painter, hover: Option<Pos2>) {
-        if self.connecting_from.is_some()
-            && let Some(pos) = hover
-        {
-            painter.circle_stroke(
-                pos,
-                7.0,
+    fn draw_connection_preview(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        session: &Session,
+        hover: Option<Pos2>,
+    ) {
+        let (Some(from), Some(pointer)) = (self.connecting_from, hover) else {
+            return;
+        };
+        let local = pointer - origin;
+        let (x, y) = self.to_doc(local.x as f64, local.y as f64);
+        let target = self.hit_shape(session, x, y).filter(|id| *id != from);
+        let Some((start, end)) =
+            session
+                .doc()
+                .elements()
+                .connection_points(from, target, lineto_geom::Point::new(x, y))
+        else {
+            return;
+        };
+        if let Some(e) = target.and_then(|id| session.doc().elements().get(id)) {
+            painter.rect_stroke(
+                self.screen_rect(origin, e.bounds()).expand(4.0),
+                0.0,
                 Stroke::new(1.5, color32(self.theme.palette.selection)),
+                StrokeKind::Outside,
             );
         }
+        let (sx, sy) = self.to_screen(start.x, start.y);
+        let (ex, ey) = self.to_screen(end.x, end.y);
+        let (start, end) = (
+            origin + egui::vec2(sx as f32, sy as f32),
+            origin + egui::vec2(ex as f32, ey as f32),
+        );
+        let color = color32(self.new_style.stroke);
+        painter.line_segment(
+            [start, end],
+            Stroke::new(
+                (self.new_style.stroke_width * self.zoom as f32).max(1.0),
+                color,
+            ),
+        );
+        self.draw_arrow_head(painter, start, end, color);
     }
 }
 

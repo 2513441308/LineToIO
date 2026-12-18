@@ -82,21 +82,21 @@
 
 ## P10 · 五种形状真实轮廓求交
 
-- [ ] 未完成；依赖 P06；规格 C1/C2/C6（几何层）。
+- [x] 实现与定向自动验证完成；依赖 P06；规格 C1/C2/C6（几何层）。
 - 验收：矩形、圆角矩形、菱形、椭圆、起止框有同一个纯文档坐标接口；上下左右斜向的点在真实轮廓；同中心/过短返回确定有限结果。
 - 验证：`cargo test --locked -p lineto-doc -p lineto-geom`，从独立轮廓方程检验结果，不用同一函数自证；不声称绕障。
 - 文件：doc 新增 `outline.rs`、`lib.rs`、`element.rs`；必要 geom `point.rs`，合计≤4。
 
 ## P11 · 正式箭头端点统一接入
 
-- [ ] 未完成；依赖 P09/P10；规格 C1/C2/C3/C5/C6。
+- [x] 实现与定向自动验证完成；依赖 P09/P10；规格 C1/C2/C3/C5/C6。
 - 验收：Store 的实际端点同时用于 Display、总边界、命中；移动/拉伸后重算不固定左右锚点；颜色及删除/撤销不回退，文字不能连接。
 - 验证：`cargo test --locked -p lineto-doc -p lineto-engine -p lineto-render -p lineto-ui`，椭圆→菱形上下与逆方向为必测。
 - 文件≤5：doc `store.rs`；engine `session.rs`；render `display.rs`；UI `canvas.rs`、`canvas_tests.rs`。
 
 ## P12 · 完整连线预览及收尾
 
-- [ ] 未完成；依赖 P11；规格 C1–C6/S4。
+- [x] 实现与定向自动验证完成；依赖 P11；规格 C1–C6/S4。
 - 验收：拖动显示线与箭头并高亮合法目标，预览和正式端点同源；合法释放仅一条连接；空白/自连/文字/箭头/失焦/取消无副作用。
 - 验证：`cargo test --locked -p lineto-ui --lib`，快拖、释放、取消和颜色绘制断言；命中与画面端点比对。
 - 文件：UI `canvas.rs`、`canvas_tests.rs`；必要新增 `connection_preview.rs` 及就近测试，合计≤4。

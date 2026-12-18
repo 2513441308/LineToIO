@@ -16,3 +16,6 @@ pub use document::Document;
 pub use element::{Element, ElementKind, ShapeKind, Style, TextAlign};
 pub use id::{ElementId, IdGen};
 pub use store::ElementStore;
+
+mod outline;
+pub use outline::boundary_point;

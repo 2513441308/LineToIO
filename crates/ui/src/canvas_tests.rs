@@ -105,7 +105,11 @@ fn ellipse_paint_uses_both_radii_and_meets_connector() {
         let mut session = Session::new();
         let a = add_shape(&mut session, ShapeKind::Ellipse, 100.0);
         let b = add_shape(&mut session, ShapeKind::Rect, 400.0);
-        session.execute(Command::Connect { from: a, to: b });
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
         let mut view = CanvasView::new();
         view.zoom = zoom;
         let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
@@ -140,7 +144,11 @@ fn canvas_drag_is_one_history_step_and_updates_arrow_display() {
     let mut session = Session::new();
     let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
     let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
-    session.execute(Command::Connect { from: a, to: b });
+    session.execute(Command::Connect {
+        from: a,
+        to: b,
+        style: Style::default(),
+    });
     frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
     let start = egui::pos2(170.0, 132.0);
     frame(
@@ -196,7 +204,11 @@ fn connect_tool_ignores_arrow_but_select_tool_can_select_it() {
     let mut session = Session::new();
     let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
     let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
-    session.execute(Command::Connect { from: a, to: b });
+    session.execute(Command::Connect {
+        from: a,
+        to: b,
+        style: Style::default(),
+    });
     let on_arrow = egui::pos2(400.0, 132.0);
     assert!(
         view.hit_test(&session, on_arrow.x as f64, on_arrow.y as f64)
@@ -549,4 +561,171 @@ fn all_resize_handles_keep_screen_hit_size_and_interrupt_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn connection_drag_has_full_preview_matching_final_endpoints_and_color() {
+    let ctx = egui::Context::default();
+    let mut v = CanvasView::new();
+    let mut s = Session::new();
+    let a = add_shape(&mut s, ShapeKind::Ellipse, 100.0);
+    let b = add_shape(&mut s, ShapeKind::Diamond, 400.0);
+    v.new_style.stroke = [210, 40, 50, 255];
+    frame(&ctx, &mut v, &mut s, Tool::Connect, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(470.0, 132.0);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            v.show(
+                ui,
+                &mut s,
+                &Toolbar {
+                    active: Tool::Connect,
+                },
+            )
+        });
+    });
+    out.textures_delta.clear();
+    let color = color32([210, 40, 50, 255]);
+    assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::LineSegment{points,stroke} if *points==[egui::pos2(240.0,132.0),egui::pos2(400.0,132.0)] && stroke.color==color)));
+    assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::Path(p) if p.fill==color && p.points.first()==Some(&egui::pos2(400.0,132.0)))));
+    out.drop_without_applying_deltas();
+    assert_eq!(s.doc().elements().len(), 2);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![button(end, false)],
+    );
+    let display = lineto_render::build(s.doc(), &[]);
+    assert!(display.items.iter().any(|i|matches!(i,DisplayItem::Arrow(ar) if ar.start==lineto_geom::Point::new(240.0,132.0) && ar.end==lineto_geom::Point::new(400.0,132.0) && ar.style.stroke==[210,40,50,255])));
+    assert!(s.doc().elements().get(a).is_some() && s.doc().elements().get(b).is_some());
+    s.undo();
+    assert_eq!(s.doc().elements().len(), 2);
+}
+
+#[test]
+fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
+    let ctx = egui::Context::default();
+    let mut v = CanvasView::new();
+    let mut s = Session::new();
+    s.execute(Command::AddShape {
+        kind: ShapeKind::Ellipse,
+        bounds: Rect::new(100.0, 100.0, 244.0, 204.0),
+        style: Style::default(),
+    });
+    let a = s.selection().ids()[0];
+    s.execute(Command::AddShape {
+        kind: ShapeKind::Diamond,
+        bounds: Rect::new(102.0, 350.0, 242.0, 470.0),
+        style: Style::default(),
+    });
+    let b = s.selection().ids()[0];
+    s.execute(Command::Connect {
+        from: a,
+        to: b,
+        style: Style::default(),
+    });
+    let arrow = s
+        .doc()
+        .elements()
+        .iter()
+        .find(|e| e.is_arrow())
+        .map(|e| e.id);
+    assert_eq!(v.hit_test(&s, 172.0, 277.0), arrow);
+    assert!(v.hit_test(&s, 250.0, 277.0).is_none());
+    s.selection_mut().set(vec![a]);
+    v.resizing = Some(resize::ResizeDraft {
+        id: a,
+        original: Rect::new(100.0, 100.0, 244.0, 204.0),
+        bounds: Rect::new(100.0, 100.0, 244.0, 300.0),
+        handle: (0, 1),
+        start: (172.0, 204.0),
+    });
+    let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
+        v.draw_elements(ui.painter(), Pos2::ZERO, &s)
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::LineSegment{points,..} if *points==[egui::pos2(172.0,300.0),egui::pos2(172.0,350.0)])));
+    out.drop_without_applying_deltas();
+    assert_eq!(
+        s.doc().elements().get(a).map(|e| e.bounds().max_y),
+        Some(204.0)
+    );
+    v.finish_resize(&mut s);
+    assert_eq!(v.hit_test(&s, 172.0, 325.0), arrow);
+    s.execute(Command::Delete { ids: vec![a] });
+    assert!(s.doc().elements().iter().all(|e| !e.is_arrow()));
+    s.undo();
+    assert_eq!(v.hit_test(&s, 172.0, 325.0), arrow);
+}
+
+#[test]
+fn escape_connection_drops_preview_and_keeps_redo() {
+    let ctx = egui::Context::default();
+    let mut v = CanvasView::new();
+    let mut s = Session::new();
+    let a = add_shape(&mut s, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut s, ShapeKind::Rect, 400.0);
+    s.execute(Command::SetText {
+        id: a,
+        text: "test".into(),
+    });
+    s.undo();
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(470.0, 132.0);
+    frame(&ctx, &mut v, &mut s, Tool::Connect, vec![]);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![button(end, false)],
+    );
+    assert!(v.connecting_from.is_none());
+    assert_eq!(s.doc().elements().len(), 2);
+    assert!(s.history().can_redo());
+    assert!(s.doc().elements().get(b).is_some());
 }

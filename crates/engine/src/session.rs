@@ -175,7 +175,7 @@ impl Session {
                     *existing = text;
                 }
             }
-            Command::Connect { from, to } => {
+            Command::Connect { from, to, style } => {
                 let id = self.doc.alloc_id();
                 let element = lineto_doc::Element {
                     id,
@@ -186,7 +186,7 @@ impl Session {
                         to_anchor: lineto_geom::Point::new(0.0, 0.5),
                         label: String::new(),
                     },
-                    style: lineto_doc::Style::default(),
+                    style,
                     z: 0,
                 };
                 self.doc.add(element);
@@ -239,7 +239,7 @@ impl Session {
                 .elements()
                 .get(*id)
                 .is_some_and(|e| e.style != *style),
-            Command::Connect { from, to } => {
+            Command::Connect { from, to, .. } => {
                 from != to
                     && [from, to]
                         .into_iter()
@@ -296,20 +296,32 @@ mod tests {
         let mut session = Session::new();
         let a = add_shape(&mut session, 100.0);
         let b = add_shape(&mut session, 400.0);
-        session.execute(Command::Connect { from: a, to: b });
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
         let arrow = session.doc().elements().iter().last().map(|e| e.id);
         assert!(arrow.is_some());
         for (from, to) in [(a, a), (a, ElementId(999)), (ElementId(999), b)]
             .into_iter()
             .chain(arrow.into_iter().flat_map(|id| [(id, b), (a, id)]))
         {
-            session.execute(Command::Connect { from, to });
+            session.execute(Command::Connect {
+                from,
+                to,
+                style: Style::default(),
+            });
             assert_eq!(session.doc().elements().len(), 3);
         }
         session.undo();
         assert_eq!(session.doc().elements().len(), 2);
         assert!(session.history().can_redo());
-        session.execute(Command::Connect { from: a, to: a });
+        session.execute(Command::Connect {
+            from: a,
+            to: a,
+            style: Style::default(),
+        });
         assert!(session.history().can_redo());
         session.redo();
         assert_eq!(session.doc().elements().len(), 3);
@@ -552,6 +564,7 @@ mod tests {
         s.execute(Command::Connect {
             from: id,
             to: shape,
+            style: Style::default(),
         });
         assert_eq!(s.doc().elements().len(), 2);
         assert!(s.history().can_redo());

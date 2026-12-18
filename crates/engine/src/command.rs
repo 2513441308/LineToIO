@@ -25,7 +25,11 @@ pub enum Command {
     /// 修改形状文字。
     SetText { id: ElementId, text: String },
     /// 连接两个形状。
-    Connect { from: ElementId, to: ElementId },
+    Connect {
+        from: ElementId,
+        to: ElementId,
+        style: Style,
+    },
     /// 删除元素（连带引用它的箭头）。
     Delete { ids: Vec<ElementId> },
     /// 把元素整体平移。
