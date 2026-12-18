@@ -235,11 +235,15 @@ impl LineToIoApp {
     }
 
     /// 左下角缩放胶囊。这里是缩放百分比唯一的显示位置。
-    fn zoom_pill(&mut self, ctx: &egui::Context, screen: Rect) {
+    ///
+    /// 返回胶囊右边缘的屏幕 x 坐标，供撤销/重做条紧贴在它右侧，
+    /// 两项都不再用写死的横坐标。
+    fn zoom_pill(&mut self, ctx: &egui::Context, screen: Rect) -> f32 {
         let theme = self.theme;
         let percent = format!("{:.0}%", self.canvas.zoom * 100.0);
-        egui::Area::new(egui::Id::new("zoom"))
-            .fixed_pos(screen.left_bottom() + Vec2::new(12.0, -12.0))
+        let left = screen.left_bottom() + Vec2::new(12.0, -12.0);
+        let response = egui::Area::new(egui::Id::new("zoom"))
+            .fixed_pos(left)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 self.island_frame().show(ui, |ui| {
@@ -288,14 +292,15 @@ impl LineToIoApp {
                     });
                 });
             });
+        response.response.rect.right() + 8.0
     }
 
-    fn history_controls(&mut self, ctx: &egui::Context, screen: Rect) {
+    fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) {
         use crate::ui_icons::Icon;
         let mut action = None;
         let enabled = !self.dialogs.is_open();
         egui::Area::new(egui::Id::new("history_controls"))
-            .fixed_pos(screen.left_bottom() + Vec2::new(200.0, -12.0))
+            .fixed_pos(egui::pos2(left, screen.bottom() - 12.0))
             .pivot(egui::Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 self.island_frame().show(ui, |ui| {
@@ -619,8 +624,9 @@ impl LineToIoApp {
             });
 
         self.empty_hint(ui.painter(), screen);
-        self.zoom_pill(&ctx, screen);
-        self.history_controls(&ctx, screen);
+        // 先画缩放胶囊，拿到它的实际右边缘，撤销条紧贴其后，两者永不重叠。
+        let history_left = self.zoom_pill(&ctx, screen);
+        self.history_controls(&ctx, screen, history_left);
         if let Some(action) =
             self.dialogs
                 .show(&ctx, &self.session, self.canvas.text_editor.is_open())

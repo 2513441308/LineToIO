@@ -9,6 +9,22 @@ use property_context::{PropertyContext, PropertyKind};
 mod controls;
 use lineto_engine::{Command, Session};
 
+/// 属性面板顶部的固定纵向偏移，与 `Area::fixed_pos` 保持一致。
+const PANEL_TOP: f32 = 78.0;
+/// 底部悬浮条（缩放胶囊、撤销/重做）占用的高度：48 点按钮区、距窗口底 12 点，
+/// 再与面板之间留 12 点空隙。面板高度以此为界，避免盖住底部控件。
+pub(crate) const BOTTOM_BAR_RESERVE: f32 = 72.0;
+/// 滚动区的最小高度，窗口再小也保留这么多可滚动内容。
+const MIN_SCROLL_HEIGHT: f32 = 80.0;
+/// `ui_style::frame()` 的上下内边距（16×2）加描边宽度（1×2）。
+const FRAME_VERTICAL_MARGINS: f32 = 34.0;
+/// 底部固定区（分隔线、说明、按钮行、可选的快捷键提示）高度的上一帧实测值。
+///
+/// 首帧还没有实测值时用一个偏大的估计，宁可滚动区略小，也不让面板压到底部工具条。
+fn footer_height_id() -> egui::Id {
+    egui::Id::new("object_properties_footer_height")
+}
+
 #[derive(Default)]
 pub(crate) struct StyleEditor {
     target: Option<ElementId>,
@@ -226,13 +242,28 @@ impl StyleEditor {
         let mut apply = false;
         let mut cancel = false;
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
+        // 本帧面板可用的纵向空间：从窗口底减去底部工具条预留带。
+        // 面板顶部已由 fixed_pos 固定，滚动区只能吃掉其余部分。
+        let available =
+            (ctx.content_rect().bottom() - BOTTOM_BAR_RESERVE - PANEL_TOP - FRAME_VERTICAL_MARGINS)
+                .max(MIN_SCROLL_HEIGHT + 64.0);
+        // 底部固定区高度取上一帧实测值；首帧按两行说明加按钮行估计。
+        let footer_height = ctx
+            .data(|d| d.get_temp::<f32>(footer_height_id()))
+            .unwrap_or(if is_editing { 96.0 } else { 78.0 });
+        let header_height = ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::new("object_properties_header_height")))
+            .unwrap_or(44.0);
+        let scroll_height = (available - header_height - footer_height).max(MIN_SCROLL_HEIGHT);
+
         egui::Area::new(egui::Id::new("object_properties"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(12.0, 78.0))
+            .fixed_pos(egui::pos2(12.0, PANEL_TOP))
             .movable(false)
             .show(ctx, |ui| {
                 crate::ui_style::frame().show(ui, |ui| {
                     ui.set_width(crate::ui_style::PANEL_WIDTH);
+                    let header_top = ui.min_rect().top();
                     ui.strong(if is_editing {
                         "编辑文字"
                     } else {
@@ -247,8 +278,9 @@ impl StyleEditor {
                     } else {
                         self.context.title()
                     });
+                    let header_height = ui.min_rect().bottom() - header_top;
                     egui::ScrollArea::vertical()
-                        .max_height((ctx.content_rect().height() - 300.0).max(80.0))
+                        .max_height(scroll_height)
                         .show(ui, |ui| {
                             if let Some(warning) = font_warning {
                                 ui.colored_label(ui.visuals().warn_fg_color, warning);
@@ -263,6 +295,7 @@ impl StyleEditor {
                                 },
                             );
                         });
+                    let footer_top = ui.min_rect().bottom();
                     ui.separator();
                     ui.small(if is_editing {
                         "图内直接输入 · Enter 换行"
@@ -285,6 +318,14 @@ impl StyleEditor {
                     if is_editing {
                         ui.small("Ctrl+Enter 完成 · Escape 取消");
                     }
+                    let footer_height = ui.min_rect().bottom() - footer_top;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(footer_height_id(), footer_height);
+                        d.insert_temp(
+                            egui::Id::new("object_properties_header_height"),
+                            header_height,
+                        );
+                    });
                 });
             });
         if is_editing {

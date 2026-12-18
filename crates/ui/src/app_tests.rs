@@ -510,6 +510,12 @@ fn property_footer_remains_visible_at_minimum_window_size() {
             r.is_some_and(|r| screen.contains_rect(r) && r.max.y < 360.0),
             "最小窗口不能把 {text} 藏在滚动区外: {r:?}"
         );
+        // 面板底边必须停在底部工具条预留带之上，否则会盖住缩放胶囊与撤销按钮。
+        let bottom_limit = screen.height() - crate::style_editor::BOTTOM_BAR_RESERVE;
+        assert!(
+            r.is_some_and(|r| r.max.y < bottom_limit),
+            "{text} 压到了底部工具条上: {r:?}"
+        );
     }
     out.drop_without_applying_deltas();
 }
