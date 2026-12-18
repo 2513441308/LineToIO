@@ -47,6 +47,7 @@
 | `changes/` | `2026-12-18-drawing-v1.md` 绘图体验增量 | 实施中，用户效果待验 |
 | `changes/` | `2026-12-18-version-policy.md` 归档规则与规格基线 | 脚本验证通过，钩子安装受阻 |
 | `changes/` | `2026-12-18-upstream-v16-sync.md` 合并远端分支并同步规范至 v16 | 已完成，运行时行为待验 |
+| `changes/` | `2026-12-18-hook-policy.md` 钩子策略定为 A：只启用提交门禁 | 已完成 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 当前状态交接 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |

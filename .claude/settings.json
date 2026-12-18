@@ -1,16 +1,1 @@
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python -I scripts/auto-version.py hook",
-            "timeout": 600,
-            "statusMessage": "核对已验收批次的自动提交及每两次提交推送"
-          }
-        ]
-      }
-    ]
-  }
-}
+{}
