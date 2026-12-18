@@ -15,7 +15,16 @@ struct Draft {
 #[derive(Debug, Default)]
 pub(crate) struct TextEditor {
     draft: Option<Draft>,
+    action: TextAction,
 }
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum TextAction {
+    #[default]
+    None,
+    Accept,
+    Cancel,
+}
+
 impl TextEditor {
     pub fn is_open(&self) -> bool {
         self.draft.is_some()
@@ -38,7 +47,11 @@ impl TextEditor {
     fn confirm(&mut self, session: &mut Session) {
         if let Some(d) = self.draft.take() {
             if let Some(id) = d.target {
-                session.execute(Command::SetText { id, text: d.text });
+                session.execute(Command::EditText {
+                    id,
+                    text: d.text,
+                    style: d.style,
+                });
             } else {
                 session.execute(Command::AddText {
                     bounds: d.bounds,
@@ -48,7 +61,48 @@ impl TextEditor {
             }
         }
     }
+    pub fn bounds(&self) -> Option<Rect> {
+        self.draft.as_ref().map(|d| d.bounds)
+    }
+    pub fn paint_suspended(&self, painter: &egui::Painter, bounds: egui::Rect, zoom: f32) {
+        if let Some(d) = &self.draft {
+            paint(painter, bounds, &d.text, d.style, zoom);
+        }
+    }
+    pub fn properties_mut(&mut self) -> Option<(Option<ElementId>, &mut Style)> {
+        self.draft.as_mut().map(|d| (d.target, &mut d.style))
+    }
+    pub fn preview(&self) -> Option<(ElementId, Style)> {
+        self.draft
+            .as_ref()
+            .and_then(|d| d.target.map(|id| (id, d.style)))
+    }
+    pub fn request(&mut self, action: TextAction) {
+        if !matches!(action, TextAction::None) {
+            self.action = action;
+        }
+    }
+    #[cfg(test)]
     pub fn show(&mut self, ctx: &egui::Context, session: &mut Session) {
+        if let Some(b) = self.bounds() {
+            self.show_at(
+                ctx,
+                session,
+                egui::Rect::from_min_max(
+                    egui::pos2(b.min_x as f32, b.min_y as f32),
+                    egui::pos2(b.max_x as f32, b.max_y as f32),
+                ),
+                1.0,
+            );
+        }
+    }
+    pub fn show_at(
+        &mut self,
+        ctx: &egui::Context,
+        session: &mut Session,
+        outer: egui::Rect,
+        zoom: f32,
+    ) {
         let Some(d) = &mut self.draft else {
             return;
         };
@@ -68,10 +122,13 @@ impl TextEditor {
                 }
             }
         });
-        let (mut accept, mut cancel) = ctx.input(|i| {
+        let (accept, cancel) = ctx.input(|i| {
             (
-                !composing_this_frame && i.modifiers.ctrl && i.key_pressed(egui::Key::Enter),
-                !composing_this_frame && i.key_pressed(egui::Key::Escape),
+                !composing_this_frame
+                    && ((i.modifiers.ctrl && i.key_pressed(egui::Key::Enter))
+                        || matches!(self.action, TextAction::Accept)),
+                (!composing_this_frame && i.key_pressed(egui::Key::Escape))
+                    || matches!(self.action, TextAction::Cancel),
             )
         });
         if accept {
@@ -84,32 +141,38 @@ impl TextEditor {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
             });
         }
-        egui::Window::new("文字编辑")
-            .id(egui::Id::new("text_editor_window"))
-            .default_width(300.0)
-            .resizable(true)
+        let content = outer.shrink(8.0 * zoom);
+        let style = d.style;
+        egui::Area::new(egui::Id::new("inline_text_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(content.min)
+            .constrain(false)
+            .movable(false)
             .show(ctx, |ui| {
-                ui.label(
-                    d.target
-                        .map_or_else(|| "新建文字".into(), |id| format!("对象 #{}", id.0)),
-                );
+                ui.set_clip_rect(ui.clip_rect().intersect(content));
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+                    layout(ui.painter(), text.as_str(), style, zoom, width)
+                };
                 let out = egui::TextEdit::multiline(&mut d.text)
                     .id(egui::Id::new("document_text_draft"))
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(5)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(crate::fonts::font_id(style, zoom))
+                    .text_color(text_color(style))
+                    .desired_width(content.width())
+                    .desired_rows(1)
+                    .min_size(content.size())
+                    .horizontal_align(horizontal(style))
+                    .vertical_align(egui::Align::Center)
+                    .layouter(&mut layouter)
                     .show(ui);
                 if d.focus {
                     out.response.request_focus();
                     d.focus = false;
                 }
-                ui.small("Enter 换行 · Ctrl+Enter 完成 · Escape 取消");
-                ui.horizontal(|ui| {
-                    accept |= ui
-                        .add_enabled(!composing_this_frame, egui::Button::new("完成"))
-                        .clicked();
-                    cancel |= ui.button("取消").clicked();
-                });
             });
+        self.action = TextAction::None;
         if cancel || accept {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("document_text_draft")));
         }
@@ -135,32 +198,55 @@ pub(super) fn paint(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let color = egui::Color32::from_rgba_unmultiplied(
+    let color = text_color(style);
+    let galley = layout(painter, text, style, zoom, rect.width());
+    let x = match style.text_align {
+        TextAlign::Left => rect.min.x - galley.rect.min.x,
+        TextAlign::Center => rect.center().x - galley.rect.center().x,
+        TextAlign::Right => rect.max.x - galley.rect.max.x,
+    };
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(rect))
+        .galley(
+            egui::pos2(
+                x,
+                rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
+            ),
+            galley,
+            color,
+        );
+}
+
+fn horizontal(style: Style) -> egui::Align {
+    match style.text_align {
+        TextAlign::Left => egui::Align::LEFT,
+        TextAlign::Center => egui::Align::Center,
+        TextAlign::Right => egui::Align::RIGHT,
+    }
+}
+fn text_color(style: Style) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
         style.text_color[0],
         style.text_color[1],
         style.text_color[2],
         style.text_color[3],
-    );
+    )
+}
+fn layout(
+    painter: &egui::Painter,
+    text: &str,
+    style: Style,
+    zoom: f32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(
         text.to_owned(),
-        egui::FontId::proportional(style.font_size * zoom),
-        color,
-        rect.width(),
+        crate::fonts::font_id(style, zoom),
+        text_color(style),
+        width,
     );
-    job.halign = match style.text_align {
-        TextAlign::Left => egui::Align::LEFT,
-        TextAlign::Center => egui::Align::Center,
-        TextAlign::Right => egui::Align::RIGHT,
-    };
-    let galley = painter.layout_job(job);
-    let x = match style.text_align {
-        TextAlign::Left => rect.min.x,
-        TextAlign::Center => rect.center().x,
-        TextAlign::Right => rect.max.x,
-    };
-    painter
-        .with_clip_rect(painter.clip_rect().intersect(rect))
-        .galley(egui::pos2(x, rect.min.y), galley, color);
+    job.halign = horizontal(style);
+    painter.layout_job(job)
 }
 
 #[cfg(test)]
@@ -304,9 +390,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    v.text_editor.show(&ctx, s);
                     egui::CentralPanel::no_frame()
-                        .show(ui, |ui| v.show(ui, s, &Toolbar { active: Tool::Text }));
+                        .show(ui, |ui| v.show(ui, s, &mut Toolbar { active: Tool::Text }));
                 },
             )
             .drop_without_applying_deltas();
@@ -377,5 +462,217 @@ mod tests {
             out.drop_without_applying_deltas();
         }
         assert!(row_counts[0] > row_counts[1] && row_counts[1] > 0);
+    }
+    #[test]
+    fn shape_text_is_centered_as_a_whole_for_single_and_multiple_lines() {
+        let ctx = egui::Context::default();
+        for zoom in [0.5, 1.0, 2.0] {
+            for text in ["Centered", "First line\nSecond line"] {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(100.0, 120.0),
+                    egui::vec2(240.0 * zoom, 160.0 * zoom),
+                );
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    paint(ui.painter(), rect, text, Style::default(), zoom)
+                });
+                out.textures_delta.clear();
+                let center = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some(t.pos + t.galley.rect.center().to_vec2()),
+                    _ => None,
+                });
+                assert!(
+                    center.is_some_and(|p| (p - rect.center()).length() < 0.1),
+                    "文字整体必须在图形中心，而非顶部: {center:?} vs {:?}",
+                    rect.center()
+                );
+                out.drop_without_applying_deltas();
+            }
+        }
+    }
+    #[test]
+    fn editor_is_inside_shape_and_has_no_detached_text_window() {
+        let ctx = egui::Context::default();
+        let mut editor = TextEditor::default();
+        let mut s = Session::new();
+        let rect = egui::Rect::from_min_max(egui::pos2(300.0, 180.0), egui::pos2(540.0, 340.0));
+        editor.begin(
+            None,
+            Rect::new(300.0, 180.0, 540.0, 340.0),
+            "Centered\ninline".into(),
+            Style::default(),
+        );
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |_| editor.show(&ctx, &mut s),
+            )
+            .drop_without_applying_deltas();
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |_| editor.show(&ctx, &mut s),
+        );
+        out.textures_delta.clear();
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|c| matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()=="文字编辑")),
+            "不应有脱离图形的文字编辑窗口"
+        );
+        let response = ctx.read_response(egui::Id::new("document_text_draft"));
+        assert!(
+            response
+                .is_some_and(|r| rect.contains_rect(r.rect)
+                    && (r.rect.center() - rect.center()).length() < 1.0),
+            "输入控件必须位于图形内容区域"
+        );
+        let center = out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Centered\ninline" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        });
+        assert!(
+            center.is_some_and(|p| (p - rect.center()).length() < 1.0),
+            "编辑文字与成品必须同心: {center:?}"
+        );
+        out.drop_without_applying_deltas();
+    }
+    #[test]
+    fn inline_font_and_color_draft_cancel_or_commit_preserves_target_and_history() {
+        let ctx = egui::Context::default();
+        let mut editor = TextEditor::default();
+        let mut s = Session::new();
+        s.execute(Command::AddShape {
+            kind: lineto_doc::ShapeKind::Rect,
+            bounds: Rect::new(300.0, 100.0, 540.0, 260.0),
+            style: Style::default(),
+        });
+        let id = s.selection().ids()[0];
+        let original = s.doc().elements().get(id).cloned();
+        editor.begin(
+            Some(id),
+            Rect::new(300.0, 100.0, 540.0, 260.0),
+            "draft".into(),
+            Style::default(),
+        );
+        if let Some((_, style)) = editor.properties_mut() {
+            style.font_size = 30.0;
+            style.text_color = [200, 40, 10, 255];
+        }
+        editor.request(TextAction::Cancel);
+        ctx.run_ui(egui::RawInput::default(), |_| editor.show(&ctx, &mut s))
+            .drop_without_applying_deltas();
+        assert!(!editor.is_open());
+        assert_eq!(s.doc().elements().get(id).cloned(), original);
+        editor.begin(
+            Some(id),
+            Rect::new(300.0, 100.0, 540.0, 260.0),
+            "confirmed".into(),
+            Style::default(),
+        );
+        if let Some((_, style)) = editor.properties_mut() {
+            style.font_size = 30.0;
+            style.text_color = [200, 40, 10, 255];
+        }
+        editor.request(TextAction::Accept);
+        ctx.run_ui(egui::RawInput::default(), |_| editor.show(&ctx, &mut s))
+            .drop_without_applying_deltas();
+        assert!(!editor.is_open());
+        assert_eq!(
+            s.doc().elements().get(id).map(|e| e.style.font_size),
+            Some(30.0)
+        );
+        s.undo();
+        assert_eq!(s.doc().elements().get(id).cloned(), original);
+        s.redo();
+        assert!(
+            matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(lineto_doc::ElementKind::Shape{text,..}) if text=="confirmed")
+        );
+    }
+    #[test]
+    fn editing_and_final_layout_match_at_multiple_zoom_and_alignment_values() {
+        for zoom in [0.5, 1.0, 2.0] {
+            for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+                let ctx = egui::Context::default();
+                let mut editor = TextEditor::default();
+                let mut session = Session::new();
+                let outer = egui::Rect::from_min_size(
+                    egui::pos2(260.0, 150.0),
+                    egui::vec2(240.0 * zoom, 160.0 * zoom),
+                );
+                let style = Style {
+                    text_align: align,
+                    font_size: 20.0,
+                    ..Default::default()
+                };
+                let text = "First line\nSecond line";
+                editor.begin(None, Rect::default(), text.into(), style);
+                for _ in 0..2 {
+                    ctx.run_ui(egui::RawInput::default(), |_| {
+                        editor.show_at(&ctx, &mut session, outer, zoom)
+                    })
+                    .drop_without_applying_deltas();
+                }
+                let mut editing = ctx.run_ui(egui::RawInput::default(), |_| {
+                    editor.show_at(&ctx, &mut session, outer, zoom)
+                });
+                editing.textures_delta.clear();
+                let actual = editing.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos + t.galley.rect.min.to_vec2())
+                    }
+                    _ => None,
+                });
+                editing.drop_without_applying_deltas();
+                let mut final_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    paint(ui.painter(), outer, text, style, zoom)
+                });
+                final_output.textures_delta.clear();
+                let expected = final_output.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos + t.galley.rect.min.to_vec2())
+                    }
+                    _ => None,
+                });
+                final_output.drop_without_applying_deltas();
+                assert!(
+                    actual
+                        .zip(expected)
+                        .is_some_and(|(a, b)| (a - b).length() < 1.0),
+                    "编辑/显示文字坐标不一致: {align:?} zoom {zoom}: {actual:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn more_menu_action_survives_next_frame_without_a_new_action() {
+        let ctx = egui::Context::default();
+        let mut editor = TextEditor::default();
+        let mut s = Session::new();
+        editor.begin(
+            None,
+            Rect::new(300.0, 100.0, 500.0, 200.0),
+            "keep".into(),
+            Style::default(),
+        );
+        editor.request(TextAction::Accept);
+        editor.request(TextAction::None);
+        ctx.run_ui(egui::RawInput::default(), |_| editor.show(&ctx, &mut s))
+            .drop_without_applying_deltas();
+        assert!(!editor.is_open());
+        assert_eq!(s.doc().elements().len(), 1);
     }
 }

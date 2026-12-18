@@ -33,3 +33,38 @@ impl Toolbar {
         matches!(self.active, Tool::Select)
     }
 }
+
+/// 每类工具独立的新建默认样式，不把箭头参数扩散到文字或已有对象。
+#[derive(Debug, Default)]
+pub(crate) struct ToolStyles {
+    shapes: [lineto_doc::Style; 5],
+    arrow: lineto_doc::Style,
+    text: lineto_doc::Style,
+}
+impl ToolStyles {
+    fn shape_index(kind: ShapeKind) -> usize {
+        match kind {
+            ShapeKind::Rect => 0,
+            ShapeKind::RoundedRect => 1,
+            ShapeKind::Diamond => 2,
+            ShapeKind::Ellipse => 3,
+            ShapeKind::Terminator => 4,
+        }
+    }
+    pub fn get(&self, tool: Tool) -> lineto_doc::Style {
+        match tool {
+            Tool::Place(kind) => self.shapes[Self::shape_index(kind)],
+            Tool::Connect => self.arrow,
+            Tool::Text => self.text,
+            Tool::Select => lineto_doc::Style::default(),
+        }
+    }
+    pub fn set(&mut self, tool: Tool, style: lineto_doc::Style) {
+        match tool {
+            Tool::Place(kind) => self.shapes[Self::shape_index(kind)] = style,
+            Tool::Connect => self.arrow = style,
+            Tool::Text => self.text = style,
+            Tool::Select => {}
+        }
+    }
+}

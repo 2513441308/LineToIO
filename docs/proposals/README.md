@@ -13,3 +13,6 @@
   - `2026-12-18-text-editing.md` 模块规格（已确认，未实施）
   - `2026-12-18-connectors.md` 模块规格（已确认，未实施）
   - `2026-12-18-desktop-verification.md` 模块规格（已确认，未实施）
+
+  - `2026-12-18-ui-consistency.md` UI 统一与渐进字体规范（已确认，自动验证通过）
+  - `2026-12-18-ai-drawing.md` 智能绘图模式（草稿，暂缓实施）

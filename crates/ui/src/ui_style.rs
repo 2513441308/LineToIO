@@ -1,0 +1,303 @@
+//! 全工作区共用的控件与浮层契约，禁止局部混用默认灰底外观。
+use egui::{Color32, CornerRadius, Stroke, Vec2};
+use lineto_theme::Theme;
+pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
+pub(crate) const PANEL_WIDTH: f32 = 216.0;
+pub(crate) fn color(rgba: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+}
+pub(crate) fn font(ctx: &egui::Context, size: f32) -> egui::FontId {
+    let named = egui::FontFamily::Name(crate::fonts::WORKSPACE_FONT.into());
+    let family = if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&named)) {
+        named
+    } else {
+        egui::FontFamily::Proportional
+    };
+    egui::FontId::new(size, family)
+}
+pub(crate) fn install(ctx: &egui::Context) {
+    let id = egui::Id::new("workspace_style_installed");
+    let named = font(ctx, 15.0).family != egui::FontFamily::Proportional;
+    if ctx.data(|d| d.get_temp::<bool>(id)) == Some(named) {
+        return;
+    }
+    ctx.set_theme(egui::Theme::Light);
+    let t = Theme::light();
+    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(10.0, 6.0);
+    style.spacing.interact_size = Vec2::new(32.0, CONTROL_HEIGHT);
+    style.spacing.combo_height = 180.0;
+    style.spacing.menu_margin = egui::Margin::same(8);
+    for (key, size) in [
+        (egui::TextStyle::Body, t.typography.ui_size),
+        (egui::TextStyle::Button, t.typography.ui_size),
+        (egui::TextStyle::Small, t.typography.ui_small),
+        (egui::TextStyle::Heading, t.typography.ui_large),
+    ] {
+        style.text_styles.insert(key, font(ctx, size));
+    }
+    let mut v = egui::Visuals::light();
+    v.panel_fill = color(t.palette.island);
+    v.window_fill = v.panel_fill;
+    v.override_text_color = Some(color(t.palette.on_surface));
+    v.selection.bg_fill = color(t.palette.brand_light);
+    v.selection.stroke = Stroke::new(1.0, color(t.palette.brand));
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, color(t.palette.border));
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::same(6);
+        w.expansion = 0.0;
+        w.fg_stroke = Stroke::new(1.0, color(t.palette.on_surface));
+    }
+    v.widgets.inactive.weak_bg_fill = color(t.palette.surface_mid);
+    v.widgets.inactive.bg_fill = color(t.palette.island);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, color(t.palette.border));
+    v.widgets.hovered.weak_bg_fill = color(t.palette.surface_high);
+    v.widgets.hovered.bg_fill = color(t.palette.surface_high);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, color(t.palette.brand));
+    v.widgets.active.bg_fill = color(t.palette.brand_light);
+    v.widgets.open.bg_fill = color(t.palette.brand_light);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.window_stroke = Stroke::new(1.0, color(t.palette.border));
+    v.window_shadow = shadow();
+    v.popup_shadow = shadow();
+    style.visuals = v;
+    ctx.set_style_of(egui::Theme::Light, style);
+    ctx.data_mut(|d| d.insert_temp(id, named));
+}
+pub(crate) fn shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 3],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_black_alpha(18),
+    }
+}
+pub(crate) fn frame() -> egui::Frame {
+    let t = Theme::light();
+    egui::Frame::NONE
+        .fill(color(t.palette.island))
+        .stroke(Stroke::new(1.0, color(t.palette.border)))
+        .corner_radius(12)
+        .inner_margin(16)
+        .shadow(shadow())
+}
+pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
+    ui.label(
+        egui::RichText::new(label)
+            .size(Theme::light().typography.ui_small)
+            .color(color(Theme::light().palette.text_muted)),
+    );
+}
+pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::Response {
+    let t = Theme::light();
+    ui.add_sized(
+        size,
+        egui::Button::new(egui::RichText::new(label).color(color(if selected {
+            t.palette.brand
+        } else {
+            t.palette.on_surface
+        })))
+        .fill(color(if selected {
+            t.palette.brand_light
+        } else {
+            t.palette.surface_mid
+        }))
+        .stroke(Stroke::NONE)
+        .corner_radius(6),
+    )
+}
+
+/// 菜单与属性面板同源外观，但菜单使用紧凑内边距。
+pub(crate) fn menu_frame() -> egui::Frame {
+    frame().inner_margin(8)
+}
+// 金黄色仅用于主菜单，不通过背景颜色推断控件的样式。
+const MENU_INK: Color32 = Color32::from_rgb(128, 96, 0);
+const MENU_SECONDARY: Color32 = Color32::from_rgb(118, 93, 41);
+const MENU_HOVER: Color32 = Color32::from_rgb(255, 244, 214);
+pub(crate) const MAIN_MENU_ROW: f32 = 36.0;
+pub(crate) fn main_menu_style(style: &mut egui::Style) {
+    let frame = menu_frame();
+    style.visuals.window_fill = frame.fill;
+    style.visuals.window_stroke = frame.stroke;
+    style.visuals.menu_corner_radius = CornerRadius::same(12);
+    // egui 以行边缘为子菜单锚点。14 点子菜单内边距加原生 2 点间隔，
+    // 扣除根卡片 8 点内边距后，两个外框之间留 8 点净距离。
+    style.spacing.menu_margin = egui::Margin::same(14);
+}
+
+enum RowKind {
+    Menu { selected: bool },
+    MainMenu,
+    Shortcut,
+}
+
+pub(crate) fn main_menu_item(
+    ui: &mut egui::Ui,
+    icon: crate::ui_icons::Icon,
+    label: &str,
+    trailing: Option<&str>,
+    enabled: bool,
+) -> egui::Response {
+    row(ui, icon, label, trailing, enabled, RowKind::MainMenu)
+}
+
+pub(crate) fn menu_item(
+    ui: &mut egui::Ui,
+    icon: crate::ui_icons::Icon,
+    label: &str,
+    trailing: Option<&str>,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    row(
+        ui,
+        icon,
+        label,
+        trailing,
+        enabled,
+        RowKind::Menu { selected },
+    )
+}
+pub(crate) fn shortcut_row(
+    ui: &mut egui::Ui,
+    icon: crate::ui_icons::Icon,
+    label: &str,
+    shortcut: &str,
+) {
+    row(ui, icon, label, Some(shortcut), true, RowKind::Shortcut);
+}
+fn row(
+    ui: &mut egui::Ui,
+    icon: crate::ui_icons::Icon,
+    label: &str,
+    trailing: Option<&str>,
+    enabled: bool,
+    kind: RowKind,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let main_menu = matches!(kind, RowKind::MainMenu);
+        let interactive = !matches!(kind, RowKind::Shortcut);
+        let selected = matches!(kind, RowKind::Menu { selected: true });
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(
+                ui.available_width(),
+                if main_menu { MAIN_MENU_ROW } else { 32.0 },
+            ),
+            if interactive {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        let t = Theme::light();
+        if interactive && (response.hovered() || response.has_focus() || selected) {
+            ui.painter().rect_filled(
+                rect,
+                6.0,
+                if main_menu {
+                    MENU_HOVER
+                } else {
+                    color(if selected {
+                        t.palette.brand_light
+                    } else {
+                        t.palette.surface_high
+                    })
+                },
+            );
+        }
+        let ink = if main_menu {
+            if ui.is_enabled() {
+                MENU_INK
+            } else {
+                MENU_SECONDARY
+            }
+        } else {
+            color(if !ui.is_enabled() {
+                t.palette.text_muted
+            } else if selected {
+                t.palette.brand
+            } else {
+                t.palette.on_surface
+            })
+        };
+        icon.paint(
+            ui.painter(),
+            rect.left_center() + egui::vec2(16.0, 0.0),
+            ink,
+        );
+        ui.painter().text(
+            rect.left_center() + egui::vec2(36.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font(
+                ui.ctx(),
+                t.typography.ui_size + if main_menu { 1.0 } else { 0.0 },
+            ),
+            ink,
+        );
+        if let Some(text) = trailing {
+            ui.painter().text(
+                rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                text,
+                font(ui.ctx(), t.typography.ui_small),
+                if main_menu {
+                    MENU_SECONDARY
+                } else {
+                    color(t.palette.text_muted)
+                },
+            );
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                if interactive {
+                    egui::WidgetType::Button
+                } else {
+                    egui::WidgetType::Label
+                },
+                ui.is_enabled(),
+                label,
+            )
+        });
+        response
+    })
+    .inner
+}
+pub(crate) fn icon_button(
+    ui: &mut egui::Ui,
+    id: &str,
+    icon: crate::ui_icons::Icon,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
+        let response = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
+        let t = Theme::light();
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .rect_filled(rect, 6.0, color(t.palette.surface_high));
+        }
+        icon.paint(
+            ui.painter(),
+            rect.center(),
+            color(if ui.is_enabled() {
+                t.palette.on_surface
+            } else {
+                t.palette.text_muted
+            }),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        response.on_hover_text(label)
+    })
+    .inner
+}

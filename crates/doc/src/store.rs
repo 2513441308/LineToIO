@@ -69,82 +69,16 @@ impl ElementStore {
 
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
-        let mut bounds = self.items.iter().map(|element| match &element.kind {
+        let mut bounds = self.items.iter().filter_map(|element| match &element.kind {
             crate::ElementKind::Shape { bounds, .. } | crate::ElementKind::Text { bounds, .. } => {
-                *bounds
+                Some(*bounds)
             }
-            crate::ElementKind::Arrow {
-                from,
-                to,
-                from_anchor,
-                to_anchor,
-                ..
-            } => {
-                let (start, end) = self.resolve_arrow(*from, *to, *from_anchor, *to_anchor);
-                lineto_geom::Rect::from_points(start, end)
-            }
+            crate::ElementKind::Arrow { start, end, .. } => self
+                .arrow_points(*start, *end)
+                .map(|(a, b)| lineto_geom::Rect::from_points(a, b)),
         });
         let first = bounds.next()?;
         Some(bounds.fold(first, |acc, rect| acc.union(rect)))
-    }
-
-    /// 正式连接与临时预览共用的轮廓端点；目标缺省时使用光标。
-    /// 两轮廓重叠导致端点次序反向时折叠为中点，避免画出反向穿越箭头。
-    pub fn connection_points(
-        &self,
-        from: ElementId,
-        to: Option<ElementId>,
-        pointer: lineto_geom::Point,
-    ) -> Option<(lineto_geom::Point, lineto_geom::Point)> {
-        use crate::ElementKind;
-        let source = self.get(from)?;
-        let ElementKind::Shape { kind, bounds, .. } = &source.kind else {
-            return None;
-        };
-        let c = bounds.center();
-        let target = to.and_then(|id| self.get(id));
-        let end_center = match target.map(|e| &e.kind) {
-            Some(ElementKind::Shape { bounds, .. }) => bounds.center(),
-            Some(_) => return None,
-            None => pointer,
-        };
-        if ![end_center.x, end_center.y].iter().all(|v| v.is_finite()) {
-            return Some((c, c));
-        }
-        let start = crate::boundary_point(
-            *kind,
-            *bounds,
-            f64::from(source.style.corner_radius),
-            end_center,
-        );
-        let end = match target {
-            Some(Element {
-                kind: ElementKind::Shape { kind, bounds, .. },
-                style,
-                ..
-            }) => crate::boundary_point(*kind, *bounds, f64::from(style.corner_radius), c),
-            _ => end_center,
-        };
-        let direction = (end_center.x - c.x, end_center.y - c.y);
-        if (end.x - start.x) * direction.0 + (end.y - start.y) * direction.1 <= 1e-9 {
-            let midpoint =
-                lineto_geom::Point::new((c.x + end_center.x) / 2.0, (c.y + end_center.y) / 2.0);
-            Some((midpoint, midpoint))
-        } else {
-            Some((start, end))
-        }
-    }
-
-    /// 解析箭头两端当前的实际坐标（形状锚点会随形状移动）。
-    pub fn resolve_arrow(
-        &self,
-        from: ElementId,
-        to: ElementId,
-        from_anchor: lineto_geom::Point,
-        to_anchor: lineto_geom::Point,
-    ) -> (lineto_geom::Point, lineto_geom::Point) {
-        self.connection_points(from, Some(to), to_anchor)
-            .unwrap_or((from_anchor, to_anchor))
     }
 }
 
@@ -176,10 +110,8 @@ mod tests {
             doc.add(Element {
                 id: arrow,
                 kind: ElementKind::Arrow {
-                    from: a,
-                    to: b,
-                    from_anchor: Point::new(1.0, 0.5),
-                    to_anchor: Point::new(0.0, 0.5),
+                    start: crate::ArrowEndpoint::Bound(a),
+                    end: crate::ArrowEndpoint::Bound(b),
                     label: String::new(),
                 },
                 style: Style::default(),
@@ -230,13 +162,23 @@ mod tests {
                 z: 0,
             });
         }
-        let anchors = (Point::new(1.0, 0.5), Point::new(0.0, 0.5));
+        let resolved = |store: &ElementStore, a, b| {
+            store
+                .arrow_points(
+                    crate::ArrowEndpoint::Bound(a),
+                    crate::ArrowEndpoint::Bound(b),
+                )
+                .unwrap_or((
+                    Point::new(f64::NAN, f64::NAN),
+                    Point::new(f64::NAN, f64::NAN),
+                ))
+        };
         assert_eq!(
-            d.elements().resolve_arrow(a, b, anchors.0, anchors.1),
+            resolved(d.elements(), a, b),
             (Point::new(172.0, 204.0), Point::new(172.0, 350.0))
         );
         assert_eq!(
-            d.elements().resolve_arrow(b, a, anchors.0, anchors.1),
+            resolved(d.elements(), b, a),
             (Point::new(172.0, 350.0), Point::new(172.0, 204.0))
         );
         if let Some(Element {
@@ -247,7 +189,7 @@ mod tests {
             *bounds = Rect::new(100.0, 100.0, 244.0, 300.0);
         }
         assert_eq!(
-            d.elements().resolve_arrow(a, b, anchors.0, anchors.1),
+            resolved(d.elements(), a, b),
             (Point::new(172.0, 300.0), Point::new(172.0, 350.0))
         );
         if let Some(Element {
@@ -257,7 +199,7 @@ mod tests {
         {
             *bounds = Rect::new(102.0, 140.0, 242.0, 260.0);
         }
-        let (start, end) = d.elements().resolve_arrow(a, b, anchors.0, anchors.1);
+        let (start, end) = resolved(d.elements(), a, b);
         assert_eq!(start, end);
         assert!(start.x.is_finite() && start.y.is_finite());
     }

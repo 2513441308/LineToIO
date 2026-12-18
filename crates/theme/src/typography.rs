@@ -1,7 +1,7 @@
 //! 字体阶梯。
 //!
 //! 界面字体参考 Excalidraw：优先 `Assistant`，回退到系统 UI 字体。
-//! 本项目在 Windows 上回退到微软雅黑，因为系统自带且覆盖中文。
+//! Windows 中文回退由 UI 选择单份可用系统字体，模型不关心字体文件。
 //! 画布元素字体单独一组，默认用系统 UI 字体，保留后续接入手绘字体的位置。
 
 /// 字重。
@@ -42,9 +42,9 @@ pub struct Typography {
 impl Typography {
     pub const fn default_ui() -> Self {
         Typography {
-            ui_size: 13.0,
-            ui_small: 11.0,
-            ui_large: 16.0,
+            ui_size: 15.0,
+            ui_small: 13.0,
+            ui_large: 17.0,
             canvas_size: 16.0,
             ui_weight: FontWeight::Regular,
             line_height: 1.4,

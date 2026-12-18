@@ -6,17 +6,21 @@
 //! - 左下角缩放胶囊
 //! - 空画布时居中显示品牌与操作提示
 
-#[path = "fonts.rs"]
-mod fonts;
+use crate::fonts;
 
-use egui::{Color32, CornerRadius, Margin, Rect, Response, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Rect, Response, Sense, Stroke, Vec2};
 
 use lineto_doc::ShapeKind;
 use lineto_engine::Session;
 use lineto_theme::Theme;
 
 use crate::canvas::CanvasView;
-use crate::toolbar::{Tool, Toolbar};
+use crate::toolbar::{Tool, ToolStyles, Toolbar};
+#[path = "main_menu.rs"]
+mod main_menu;
+#[path = "workspace_dialogs.rs"]
+mod workspace_dialogs;
+use workspace_dialogs::{Action, Dialog, WorkspaceDialogs};
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
@@ -28,9 +32,16 @@ pub struct LineToIoApp {
     session: Session,
     canvas: CanvasView,
     toolbar: Toolbar,
+    tool_styles: ToolStyles,
+    main_menu: main_menu::MainMenu,
+    dialogs: WorkspaceDialogs,
+    more_response: Option<Response>,
     theme: Theme,
     style_editor: crate::style_editor::StyleEditor,
     fonts_installed: bool,
+    font_choices: Vec<lineto_doc::FontFamily>,
+    font_warning: Option<String>,
+    font_loader: Option<fonts::FontLoader>,
     /// 窗口标题栏是否已按主题重着色。
     titlebar_tinted: bool,
 }
@@ -50,9 +61,16 @@ impl LineToIoApp {
             session: Session::new(),
             canvas,
             toolbar: Toolbar::new(),
+            tool_styles: ToolStyles::default(),
+            main_menu: main_menu::MainMenu,
+            dialogs: WorkspaceDialogs::default(),
+            more_response: None,
             theme,
             style_editor: Default::default(),
             fonts_installed: false,
+            font_choices: vec![lineto_doc::FontFamily::Sans],
+            font_warning: None,
+            font_loader: None,
             titlebar_tinted: false,
         }
     }
@@ -61,19 +79,15 @@ impl LineToIoApp {
         Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
     }
 
-    /// egui 默认字体不含中文，加载 Windows 系统字体作为补充。
-    ///
-    /// 内存注意：`msyh.ttc` 是字体集合，含多个字重，整包加载会让 epaint 解析出
-    /// 数倍的字形数据（实测约 37 MB 私有内存）。这里只取 index 0（常规体），
-    /// 并且只挂到 `Proportional`，不重复挂到 `Monospace`——重复挂载会让两边
-    /// 各维护一份字形缓存。
+    /// 从实际系统目录安装 CJK 字体，并只公开可读取的字体选项。
     fn ensure_fonts(&mut self, ctx: &egui::Context) {
         if self.fonts_installed {
             return;
         }
-        if let Err(error) = fonts::install(ctx) {
-            eprintln!("{error}");
-        }
+        let loader = fonts::FontLoader::install(ctx);
+        self.font_choices = loader.choices();
+        self.font_warning = loader.warning.clone();
+        self.font_loader = Some(loader);
         self.fonts_installed = true;
     }
 
@@ -104,30 +118,13 @@ impl LineToIoApp {
 
     /// 同上，可指定内边距。菜单只有一个按钮，用更小的边距收窄白框。
     fn island_frame_with(&self, margin: i8) -> egui::Frame {
-        egui::Frame::NONE
-            .fill(self.color(self.theme.palette.island))
-            .stroke(Stroke::new(
-                1.0,
-                Color32::from_rgba_unmultiplied(
-                    self.theme.palette.border[0],
-                    self.theme.palette.border[1],
-                    self.theme.palette.border[2],
-                    140,
-                ),
-            ))
-            .corner_radius(CornerRadius::same(self.theme.radius.lg as u8))
-            .inner_margin(Margin::symmetric(margin, margin))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 2],
-                blur: 8,
-                spread: 0,
-                color: Color32::from_black_alpha(16),
-            })
+        crate::ui_style::frame().inner_margin(egui::Margin::same(margin))
     }
 
     /// 顶部居中工具栏。
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
+        let mut more_response = None;
         egui::Area::new(egui::Id::new("top_tools"))
             .fixed_pos(screen.center_top() + Vec2::new(0.0, 12.0))
             .pivot(egui::Align2::CENTER_TOP)
@@ -136,68 +133,105 @@ impl LineToIoApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        if tool_button(
-                            ui,
-                            &theme,
-                            "V",
-                            "选择 (V)",
-                            matches!(self.toolbar.active, Tool::Select),
-                        )
-                        .clicked()
-                        {
-                            self.toolbar.active = Tool::Select;
-                        }
-                        ui.add_space(2.0);
-                        ui.separator();
-                        ui.add_space(2.0);
-                        for (kind, glyph, label) in [
-                            (ShapeKind::Rect, "□", "矩形"),
-                            (ShapeKind::RoundedRect, "▢", "圆角矩形"),
-                            (ShapeKind::Terminator, "▱", "起止框"),
-                            (ShapeKind::Diamond, "◇", "菱形"),
-                            (ShapeKind::Ellipse, "○", "椭圆"),
-                        ] {
-                            let active = matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-                            if tool_button(ui, &theme, glyph, label, active).clicked() {
-                                self.toolbar.active = Tool::Place(kind);
+                        ui.add_enabled_ui(!self.canvas.text_editor.is_open(), |ui| {
+                            if tool_button(
+                                ui,
+                                &theme,
+                                "V",
+                                "选择 (V)",
+                                matches!(self.toolbar.active, Tool::Select),
+                            )
+                            .clicked()
+                            {
+                                self.toolbar.active = Tool::Select;
                             }
-                        }
-                        let connect_active = matches!(self.toolbar.active, Tool::Connect);
-                        if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
-                            self.toolbar.active = Tool::Connect;
-                        }
-                        ui.add_space(2.0);
+                            ui.add_space(2.0);
+                            ui.separator();
+                            ui.add_space(2.0);
+                            for (kind, label) in [
+                                (ShapeKind::Rect, "矩形"),
+                                (ShapeKind::RoundedRect, "圆角矩形"),
+                                (ShapeKind::Terminator, "起止框"),
+                                (ShapeKind::Diamond, "菱形"),
+                                (ShapeKind::Ellipse, "椭圆"),
+                            ] {
+                                let active =
+                                    matches!(self.toolbar.active, Tool::Place(k) if k == kind);
+                                if tool_button_content(ui, &theme, "", label, active, Some(kind))
+                                    .clicked()
+                                {
+                                    self.toolbar.active = Tool::Place(kind);
+                                }
+                            }
+                            let connect_active = matches!(self.toolbar.active, Tool::Connect);
+                            if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
+                                self.toolbar.active = Tool::Connect;
+                            }
+                            ui.add_space(2.0);
+                            ui.separator();
+                            ui.add_space(2.0);
+                            if tool_button(
+                                ui,
+                                &theme,
+                                "T",
+                                "文字 (T)",
+                                matches!(self.toolbar.active, Tool::Text),
+                            )
+                            .clicked()
+                            {
+                                self.toolbar.active = Tool::Text;
+                            }
+                        });
                         ui.separator();
-                        ui.add_space(2.0);
-                        if tool_button(
-                            ui,
-                            &theme,
-                            "T",
-                            "文字 (T)",
-                            matches!(self.toolbar.active, Tool::Text),
-                        )
-                        .clicked()
-                        {
-                            self.toolbar.active = Tool::Text;
-                        }
+                        more_response = Some(tool_button(ui, &theme, "…", "更多工具与字体", false));
                     });
                 });
             });
+        self.more_response = more_response;
     }
 
     /// 左上角菜单按钮。
     fn menu_button(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
+        let mut response = None;
         egui::Area::new(egui::Id::new("menu"))
             .fixed_pos(screen.left_top() + Vec2::new(12.0, 12.0))
             .show(ctx, |ui| {
                 self.island_frame_with(2).show(ui, |ui| {
-                    if tool_button(ui, &theme, "☰", "样式设置", self.style_editor.open).clicked()
-                    {
-                        self.style_editor.open = !self.style_editor.open;
-                    }
+                    response = Some(tool_button(ui, &theme, "☰", "主菜单", false));
                 });
             });
+        if let Some(response) = response
+            && let Some(action) = self
+                .main_menu
+                .show(&response, self.canvas.text_editor.is_open())
+        {
+            self.execute_action(ctx, action);
+        }
+    }
+
+    fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
+        if !action.enabled(&self.session, self.canvas.text_editor.is_open()) {
+            return;
+        }
+        let return_focus = self
+            .canvas
+            .text_editor
+            .is_open()
+            .then_some(egui::Id::new("document_text_draft"));
+        match action {
+            Action::Tool(tool) => self.toolbar.active = tool,
+            Action::Undo => self.session.undo(),
+            Action::Redo => self.session.redo(),
+            Action::Delete => self.session.execute(lineto_engine::Command::Delete {
+                ids: self.session.selection().ids().to_vec(),
+            }),
+            Action::ZoomIn => self.canvas.nudge_zoom(1.25),
+            Action::ZoomOut => self.canvas.nudge_zoom(0.8),
+            Action::ResetView => self.canvas.reset_view(),
+            Action::Commands => self.dialogs.open(ctx, Dialog::Commands, return_focus),
+            Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
+        }
     }
 
     /// 左下角缩放胶囊。这里是缩放百分比唯一的显示位置。
@@ -209,6 +243,9 @@ impl LineToIoApp {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 self.island_frame().show(ui, |ui| {
+                    if self.canvas.text_editor.is_open() || self.dialogs.is_open() {
+                        ui.disable();
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if flat_button(ui, &theme, "−", "缩小").clicked() {
@@ -253,9 +290,54 @@ impl LineToIoApp {
             });
     }
 
+    fn history_controls(&mut self, ctx: &egui::Context, screen: Rect) {
+        use crate::ui_icons::Icon;
+        let mut action = None;
+        let enabled = !self.dialogs.is_open();
+        egui::Area::new(egui::Id::new("history_controls"))
+            .fixed_pos(screen.left_bottom() + Vec2::new(200.0, -12.0))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .show(ctx, |ui| {
+                self.island_frame().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.horizontal(|ui| {
+                        for (id, icon, label, value) in [
+                            ("workspace_undo", Icon::Undo, "撤销 · Ctrl+Z", Action::Undo),
+                            (
+                                "workspace_redo",
+                                Icon::Redo,
+                                "重做 · Ctrl+Shift+Z",
+                                Action::Redo,
+                            ),
+                        ] {
+                            if crate::ui_style::icon_button(
+                                ui,
+                                id,
+                                icon,
+                                label,
+                                enabled
+                                    && value
+                                        .enabled(&self.session, self.canvas.text_editor.is_open()),
+                            )
+                            .clicked()
+                            {
+                                action = Some(value);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(action) = action {
+            self.execute_action(ctx, action);
+        }
+    }
+
     /// 空画布的居中提示。
     fn empty_hint(&self, painter: &egui::Painter, screen: Rect) {
-        if !self.session.doc().is_empty() {
+        if !self.session.doc().is_empty()
+            || self.canvas.text_editor.is_open()
+            || self.canvas.has_creation_preview()
+        {
             return;
         }
         let center = screen.center();
@@ -270,15 +352,15 @@ impl LineToIoApp {
             center,
             egui::Align2::CENTER_CENTER,
             "从上方工具栏选一个形状，点击画布开始绘制",
-            egui::FontId::proportional(13.0),
+            crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size),
             self.color(self.theme.palette.text_muted),
         );
         painter.text(
             center + Vec2::new(0.0, 24.0),
             egui::Align2::CENTER_CENTER,
             "滚轮缩放 · 中键或空格拖拽平移 · 选择工具拖动移动",
-            egui::FontId::proportional(12.0),
-            self.color([0xB8, 0xB8, 0xB8, 255]),
+            crate::ui_style::font(painter.ctx(), self.theme.typography.ui_small),
+            self.color(self.theme.palette.text_muted),
         );
     }
 }
@@ -290,6 +372,17 @@ impl LineToIoApp {
 /// 尺寸以逻辑像素给出，系统缩放（125%、150%）由 egui 自动折算，
 /// 因此高 DPI 屏上按钮会同步变大。
 fn tool_button(ui: &mut egui::Ui, theme: &Theme, glyph: &str, tip: &str, active: bool) -> Response {
+    tool_button_content(ui, theme, glyph, tip, active, None)
+}
+
+fn tool_button_content(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    glyph: &str,
+    tip: &str,
+    active: bool,
+    kind: Option<ShapeKind>,
+) -> Response {
     let size = TOOL_BUTTON_SIZE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
 
@@ -312,13 +405,91 @@ fn tool_button(ui: &mut egui::Ui, theme: &Theme, glyph: &str, tip: &str, active:
     if fill != Color32::TRANSPARENT {
         painter.rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
     }
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        glyph,
-        egui::FontId::proportional(size * TOOL_GLYPH_RATIO),
-        color,
-    );
+    if let Some(kind) = kind {
+        let (w, h) = match kind {
+            // 折线轮廓比矩形边短；圆角与胶囊加宽补偿被切掉的角。
+            ShapeKind::Rect => (21.0, 19.0),
+            ShapeKind::RoundedRect => (22.0, 20.0),
+            ShapeKind::Terminator => (25.0, 18.0),
+            ShapeKind::Diamond => (23.0, 22.0),
+            ShapeKind::Ellipse => (21.0, 19.0),
+        };
+        let icon = Rect::from_center_size(rect.center(), Vec2::new(w, h));
+        crate::shape_paint::paint(
+            painter,
+            kind,
+            icon,
+            // 小图标采用可辨识的光学校正半径，不把 8 文档单位缩成约 1 像素。
+            if kind == ShapeKind::RoundedRect {
+                4.0
+            } else {
+                8.0
+            },
+            Color32::TRANSPARENT,
+            Stroke::new(1.5, color),
+        );
+    } else {
+        let c = rect.center();
+        let stroke = Stroke::new(1.5, color);
+        match glyph {
+            "…" => {
+                for dx in [-6.0, 0.0, 6.0] {
+                    painter.circle_filled(c + Vec2::new(dx, 0.0), 1.75, color);
+                }
+            }
+            "V" => {
+                let points = vec![
+                    c + Vec2::new(-8.0, -10.0),
+                    c + Vec2::new(-6.0, 8.0),
+                    c + Vec2::new(-1.0, 3.0),
+                    c + Vec2::new(4.0, 10.0),
+                    c + Vec2::new(7.0, 8.0),
+                    c + Vec2::new(2.0, 1.0),
+                    c + Vec2::new(8.0, -1.0),
+                ];
+                painter.add(egui::Shape::closed_line(points, stroke));
+            }
+            "→" => {
+                let tip = c + Vec2::new(10.5, 0.0);
+                painter.line_segment([c - Vec2::new(10.5, 0.0), tip], stroke);
+                painter.add(egui::Shape::line(
+                    vec![c + Vec2::new(3.5, -6.0), tip, c + Vec2::new(3.5, 6.0)],
+                    stroke,
+                ));
+            }
+            "T" => {
+                painter.line_segment(
+                    [c + Vec2::new(-10.0, -10.0), c + Vec2::new(10.0, -10.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [c + Vec2::new(0.0, -10.0), c + Vec2::new(0.0, 10.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [c + Vec2::new(-5.0, 10.0), c + Vec2::new(5.0, 10.0)],
+                    stroke,
+                );
+            }
+            "☰" => {
+                for dy in [-5.0, 0.0, 5.0] {
+                    painter.line_segment([c + Vec2::new(-7.0, dy), c + Vec2::new(7.0, dy)], stroke);
+                }
+            }
+            _ => {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::proportional(size * TOOL_GLYPH_RATIO),
+                    color,
+                );
+            }
+        }
+    }
+
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)
@@ -348,12 +519,38 @@ fn color32(rgba: [u8; 4]) -> Color32 {
 
 impl eframe::App for LineToIoApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.ensure_fonts(&ctx);
+        self.ensure_fonts(ui.ctx());
         self.tint_titlebar(frame);
-        ctx.set_visuals(egui::Visuals::light());
+        self.show_contents(ui);
+    }
+}
 
-        if !self.canvas.text_editor.is_open() && !ctx.egui_wants_keyboard_input() {
+impl LineToIoApp {
+    /// 实际窗口与输入回归共用完整工作区入口。
+    fn show_contents(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        crate::ui_style::install(&ctx);
+        if let Some(loader) = &mut self.font_loader {
+            loader.poll(&ctx);
+            for e in self.session.doc().elements().iter() {
+                if matches!(&e.kind, lineto_doc::ElementKind::Shape{text,..}|lineto_doc::ElementKind::Text{text,..} if !text.is_empty())
+                {
+                    loader.request(e.style.font_family, &ctx);
+                }
+            }
+            self.font_warning = loader.warning.clone();
+        }
+        self.dialogs
+            .restore_focus(&ctx, self.canvas.text_editor.is_open());
+        if !self.dialogs.is_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
+        {
+            self.execute_action(&ctx, Action::Commands);
+        }
+        if !self.dialogs.is_open()
+            && !self.canvas.text_editor.is_open()
+            && !ctx.egui_wants_keyboard_input()
+        {
             ctx.input(|i| {
                 if i.key_pressed(egui::Key::T) {
                     self.toolbar.active = Tool::Text;
@@ -380,23 +577,72 @@ impl eframe::App for LineToIoApp {
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
 
-        let editing = self.canvas.text_editor.is_open();
-        self.canvas.text_editor.show(&ctx, &mut self.session);
-        self.canvas.text_input_blocked = editing;
+        self.top_toolbar(&ctx, screen);
+        self.menu_button(&ctx, screen);
+        let property_tool = self.toolbar.active;
+        self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
-            .show(&ctx, &mut self.session, &mut self.canvas.new_style);
+            .sync_context(&self.session, self.canvas.new_style, property_tool);
+        let editing = self.canvas.text_editor.is_open();
+        self.canvas.text_input_blocked = editing;
+        self.canvas.overlay_input_blocked = self.dialogs.is_open();
+        let loading = self
+            .font_loader
+            .as_ref()
+            .and_then(|f| f.pending())
+            .map(|f| format!("{} 加载中…", fonts::label(f)));
+        let action = self.style_editor.show(
+            &ctx,
+            &mut self.session,
+            &mut self.canvas.new_style,
+            &self.font_choices,
+            self.canvas.text_editor.properties_mut(),
+            self.font_warning.as_deref().or(loading.as_deref()),
+        );
+        self.canvas.text_editor.request(action);
+        if let Some(response) = self.more_response.take() {
+            let action = self.style_editor.show_more(
+                &response,
+                &mut self.session,
+                &mut self.canvas.new_style,
+                self.canvas.text_editor.properties_mut(),
+                &self.font_choices,
+            );
+            self.canvas.text_editor.request(action);
+        }
+        self.tool_styles.set(property_tool, self.canvas.new_style);
         self.canvas.style_preview = self.style_editor.preview();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {
-                self.canvas.show(ui, &mut self.session, &self.toolbar);
+                self.canvas.show(ui, &mut self.session, &mut self.toolbar);
             });
 
         self.empty_hint(ui.painter(), screen);
-        if !editing {
-            self.top_toolbar(&ctx, screen);
-        }
-        self.menu_button(&ctx, screen);
         self.zoom_pill(&ctx, screen);
+        self.history_controls(&ctx, screen);
+        if let Some(action) =
+            self.dialogs
+                .show(&ctx, &self.session, self.canvas.text_editor.is_open())
+        {
+            self.execute_action(&ctx, action);
+        }
+        if let Some(loader) = &mut self.font_loader {
+            if let Some(family) = self.style_editor.take_font_request() {
+                loader.request(family, &ctx);
+            }
+            if let Some(family) = self.style_editor.draft_font()
+                && family != lineto_doc::FontFamily::Sans
+            {
+                loader.request(family, &ctx);
+            }
+            if let Some((_, style)) = self.canvas.text_editor.properties_mut() {
+                loader.request(style.font_family, &ctx);
+            }
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;

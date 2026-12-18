@@ -42,8 +42,9 @@ fn frame(
     events: Vec<egui::Event>,
 ) {
     ctx.run_ui(raw_input(events), |ui| {
-        egui::CentralPanel::no_frame()
-            .show(ui, |ui| view.show(ui, session, &Toolbar { active: tool }));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            view.show(ui, session, &mut Toolbar { active: tool })
+        });
     })
     .drop_without_applying_deltas();
 }
@@ -593,7 +594,7 @@ fn connection_drag_has_full_preview_matching_final_endpoints_and_color() {
             v.show(
                 ui,
                 &mut s,
-                &Toolbar {
+                &mut Toolbar {
                     active: Tool::Connect,
                 },
             )
@@ -728,4 +729,406 @@ fn escape_connection_drops_preview_and_keeps_redo() {
     assert_eq!(s.doc().elements().len(), 2);
     assert!(s.history().can_redo());
     assert!(s.doc().elements().get(b).is_some());
+}
+
+#[test]
+fn drag_creation_previews_in_both_directions_then_selects_eight_handles() {
+    for zoom in [0.5, 1.0, 2.0] {
+        for kind in [
+            ShapeKind::Rect,
+            ShapeKind::RoundedRect,
+            ShapeKind::Terminator,
+            ShapeKind::Diamond,
+            ShapeKind::Ellipse,
+        ] {
+            for reverse in [false, true] {
+                let ctx = egui::Context::default();
+                let mut v = CanvasView::new();
+                v.zoom = zoom;
+                v.zoom_target = zoom;
+                let mut s = Session::new();
+                let (a, b) = if reverse {
+                    (egui::pos2(360.0, 280.0), egui::pos2(160.0, 160.0))
+                } else {
+                    (egui::pos2(160.0, 160.0), egui::pos2(360.0, 280.0))
+                };
+                frame(&ctx, &mut v, &mut s, Tool::Place(kind), vec![]);
+                frame(
+                    &ctx,
+                    &mut v,
+                    &mut s,
+                    Tool::Place(kind),
+                    vec![egui::Event::PointerMoved(a), button(a, true)],
+                );
+                frame(
+                    &ctx,
+                    &mut v,
+                    &mut s,
+                    Tool::Place(kind),
+                    vec![egui::Event::PointerMoved(b)],
+                );
+                assert!(s.doc().is_empty(), "拖动预览不得写文档");
+                let mut preview = ctx.run_ui(raw_input(vec![]), |ui| {
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        v.show(
+                            ui,
+                            &mut s,
+                            &mut Toolbar {
+                                active: Tool::Place(kind),
+                            },
+                        )
+                    });
+                });
+                preview.textures_delta.clear();
+                let rect = ERect::from_min_max(egui::pos2(160.0, 160.0), egui::pos2(360.0, 280.0));
+                assert!(
+                    preview.shapes.iter().any(|c| match &c.shape {
+                        egui::Shape::Rect(r) => r.rect == rect,
+                        egui::Shape::Ellipse(e) =>
+                            e.center == rect.center() && e.radius == rect.size() / 2.0,
+                        egui::Shape::Path(p) =>
+                            p.points.contains(&rect.center_top())
+                                && p.points.contains(&rect.right_center()),
+                        _ => false,
+                    }),
+                    "应有 {kind:?} 临时轮廓"
+                );
+                preview.drop_without_applying_deltas();
+                let mut toolbar = Toolbar {
+                    active: Tool::Place(kind),
+                };
+                ctx.run_ui(raw_input(vec![button(b, false)]), |ui| {
+                    egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
+                })
+                .drop_without_applying_deltas();
+                assert_eq!(
+                    toolbar.active,
+                    Tool::Select,
+                    "释放后真实工具状态必须切到选择"
+                );
+                let expected = Rect::new(160.0 / zoom, 160.0 / zoom, 360.0 / zoom, 280.0 / zoom);
+                assert_eq!(s.doc().elements().bounds(), Some(expected));
+                let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
+                    egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
+                });
+                out.textures_delta.clear();
+                let handles=out.shapes.iter().filter(|c|matches!(&c.shape,egui::Shape::Rect(r) if r.rect.size()==egui::Vec2::splat(8.0) && r.stroke.width>0.0)).count();
+                assert_eq!(handles, 8, "创建后立即进入选择状态并显示八点");
+                out.drop_without_applying_deltas();
+                s.undo();
+                assert!(s.doc().is_empty());
+                s.redo();
+                assert_eq!(s.doc().elements().bounds(), Some(expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn creation_cancellation_focus_tool_change_and_pan_do_not_commit() {
+    for interruption in 0..4 {
+        let ctx = egui::Context::default();
+        let mut v = CanvasView::new();
+        let mut s = Session::new();
+        let old = add_shape(&mut s, ShapeKind::Rect, 600.0);
+        s.execute(Command::SetText {
+            id: old,
+            text: "redo must survive".into(),
+        });
+        s.undo();
+        let a = egui::pos2(150.0, 260.0);
+        let b = egui::pos2(350.0, 390.0);
+        let mut tool = Toolbar {
+            active: Tool::Place(ShapeKind::Diamond),
+        };
+        let run = |v: &mut CanvasView, s: &mut Session, t: &mut Toolbar, input| {
+            ctx.run_ui(input, |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, s, t));
+            })
+            .drop_without_applying_deltas();
+        };
+        run(&mut v, &mut s, &mut tool, raw_input(vec![]));
+        run(
+            &mut v,
+            &mut s,
+            &mut tool,
+            raw_input(vec![egui::Event::PointerMoved(a), button(a, true)]),
+        );
+        run(
+            &mut v,
+            &mut s,
+            &mut tool,
+            raw_input(vec![egui::Event::PointerMoved(b)]),
+        );
+        let mut input = raw_input(vec![]);
+        match interruption {
+            0 => input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }),
+            1 => input.focused = false,
+            2 => tool.active = Tool::Select,
+            _ => input.events.push(egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }),
+        }
+        run(&mut v, &mut s, &mut tool, input);
+        run(&mut v, &mut s, &mut tool, raw_input(vec![button(b, false)]));
+        assert!(v.placement.is_none());
+        assert_eq!(s.doc().elements().len(), 1);
+        assert!(s.history().can_redo());
+        assert_eq!(
+            s.doc().elements().get(old).map(|e| e.bounds()),
+            Some(Rect::new(600.0, 100.0, 740.0, 164.0))
+        );
+    }
+}
+
+#[test]
+fn long_creation_is_one_history_step_and_small_drag_has_minimum_size() {
+    for small in [false, true] {
+        let ctx = egui::Context::default();
+        let mut v = CanvasView::new();
+        let mut s = Session::new();
+        let mut tool = Toolbar {
+            active: Tool::Place(ShapeKind::Ellipse),
+        };
+        let run = |v: &mut CanvasView, s: &mut Session, t: &mut Toolbar, events| {
+            ctx.run_ui(raw_input(events), |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, s, t));
+            })
+            .drop_without_applying_deltas();
+        };
+        let a = egui::pos2(250.0, 250.0);
+        run(&mut v, &mut s, &mut tool, vec![]);
+        run(
+            &mut v,
+            &mut s,
+            &mut tool,
+            vec![egui::Event::PointerMoved(a), button(a, true)],
+        );
+        let n = if small { 1 } else { 205 };
+        for i in 1..=n {
+            run(
+                &mut v,
+                &mut s,
+                &mut tool,
+                vec![egui::Event::PointerMoved(
+                    a + egui::vec2(i as f32 * 10.0 / 205.0, 10.0),
+                )],
+            );
+            assert!(s.doc().is_empty());
+        }
+        run(
+            &mut v,
+            &mut s,
+            &mut tool,
+            vec![button(a + egui::vec2(10.0, 10.0), false)],
+        );
+        assert_eq!(
+            s.doc().elements().bounds(),
+            Some(Rect::new(250.0, 250.0, 282.0, 282.0))
+        );
+        assert_eq!(tool.active, Tool::Select);
+        s.undo();
+        assert!(s.doc().is_empty());
+    }
+}
+
+#[test]
+fn arrow_can_be_drawn_on_empty_canvas_and_moved_as_one_history_step() {
+    let ctx = egui::Context::default();
+    let mut v = CanvasView::new();
+    let mut s = Session::new();
+    let a = egui::pos2(300.0, 200.0);
+    let b = egui::pos2(550.0, 350.0);
+    frame(&ctx, &mut v, &mut s, Tool::Connect, vec![]);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(a), button(a, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(b)],
+    );
+    assert!(s.doc().is_empty(), "拖动预览不写文档");
+    frame(&ctx, &mut v, &mut s, Tool::Connect, vec![button(b, false)]);
+    let arrow = s
+        .doc()
+        .elements()
+        .iter()
+        .find(|e| e.is_arrow())
+        .map(|e| e.id);
+    assert!(arrow.is_some(), "空白处必须能独立画箭头");
+    let display = lineto_render::build(s.doc(), &[]);
+    assert!(display.items.iter().any(|i|matches!(i,DisplayItem::Arrow(a) if a.start==lineto_geom::Point::new(300.0,200.0)&&a.end==lineto_geom::Point::new(550.0,350.0))));
+    let mid = egui::pos2(425.0, 275.0);
+    let end = mid + egui::vec2(40.0, 20.0);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(mid), button(mid, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    frame(&ctx, &mut v, &mut s, Tool::Select, vec![button(end, false)]);
+    assert!(lineto_render::build(s.doc(),&[]).items.iter().any(|i|matches!(i,DisplayItem::Arrow(a) if a.start==lineto_geom::Point::new(340.0,220.0)&&a.end==lineto_geom::Point::new(590.0,370.0))));
+    s.undo();
+    assert_eq!(lineto_render::build(s.doc(), &[]), display);
+    s.undo();
+    assert!(s.doc().is_empty());
+    s.redo();
+    assert_eq!(lineto_render::build(s.doc(), &[]), display);
+}
+
+#[test]
+fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
+    let ctx = egui::Context::default();
+    let mut v = CanvasView::new();
+    let mut s = Session::new();
+    let shape = add_shape(&mut s, ShapeKind::Rect, 100.0);
+    let a = egui::pos2(420.0, 132.0);
+    let b = egui::pos2(170.0, 132.0);
+    let drag = |v: &mut CanvasView, s: &mut Session, tool, a, b| {
+        frame(
+            &ctx,
+            v,
+            s,
+            tool,
+            vec![egui::Event::PointerMoved(a), button(a, true)],
+        );
+        frame(&ctx, v, s, tool, vec![egui::Event::PointerMoved(b)]);
+        frame(&ctx, v, s, tool, vec![button(b, false)]);
+    };
+    frame(&ctx, &mut v, &mut s, Tool::Connect, vec![]);
+    v.new_style = Style {
+        stroke: [1, 90, 180, 255],
+        stroke_width: 3.0,
+        ..Style::default()
+    };
+    drag(&mut v, &mut s, Tool::Connect, a, b);
+    let id = s.selection().ids()[0];
+    let visible = |s: &Session| {
+        lineto_render::build(s.doc(), &[])
+            .items
+            .into_iter()
+            .find_map(|i| match i {
+                DisplayItem::Arrow(a) => Some((a.start, a.end, a.style)),
+                _ => None,
+            })
+    };
+    let p = lineto_geom::Point::new;
+    assert_eq!(
+        visible(&s),
+        Some((p(420.0, 132.0), p(240.0, 132.0), v.new_style))
+    );
+    assert_eq!(v.hit_test(&s, 330.0, 132.0), Some(id));
+    assert_eq!(
+        s.doc().elements().bounds(),
+        Some(Rect::new(100.0, 100.0, 420.0, 164.0))
+    );
+    let end = egui::pos2(240.0, 132.0);
+    let free = egui::pos2(290.0, 240.0);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end), button(end, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(free)],
+    );
+    assert!(v.arrow_edit.as_ref().is_some_and(|d| d.valid));
+    assert_eq!(
+        visible(&s).map(|v| v.1),
+        Some(p(240.0, 132.0)),
+        "端点预览不写文档"
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![button(free, false)],
+    );
+    assert_eq!(visible(&s).map(|v| v.1), Some(p(290.0, 240.0)));
+    s.undo();
+    assert_eq!(visible(&s).map(|v| v.1), Some(p(240.0, 132.0)));
+    s.redo();
+    assert_eq!(visible(&s).map(|v| v.1), Some(p(290.0, 240.0)));
+    s.selection_mut().set(vec![id]);
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(free), button(free, true)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(b)],
+    );
+    frame(
+        &ctx,
+        &mut v,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    frame(&ctx, &mut v, &mut s, Tool::Select, vec![button(b, false)]);
+    assert!(v.arrow_edit.is_none());
+    assert_eq!(
+        visible(&s).map(|v| v.1),
+        Some(p(290.0, 240.0)),
+        "取消端点草稿不改变正式端点"
+    );
+    s.selection_mut().set(vec![id]);
+    drag(&mut v, &mut s, Tool::Select, free, b);
+    s.execute(Command::Translate {
+        ids: vec![shape],
+        dx: 30.0,
+        dy: 0.0,
+    });
+    assert_eq!(visible(&s).map(|v| v.1), Some(p(270.0, 132.0)));
+    assert!(
+        matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Arrow{end:ArrowEndpoint::Bound(target),..}) if *target==shape)
+    );
+    s.execute(Command::Delete { ids: vec![shape] });
+    assert!(s.doc().is_empty());
+    s.undo();
+    assert_eq!(visible(&s).map(|v| v.1), Some(p(270.0, 132.0)));
 }

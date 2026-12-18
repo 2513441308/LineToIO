@@ -7,13 +7,14 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+mod arrow;
 mod document;
 mod element;
 mod id;
 mod store;
 
 pub use document::Document;
-pub use element::{Element, ElementKind, ShapeKind, Style, TextAlign};
+pub use element::{ArrowEndpoint, Element, ElementKind, FontFamily, ShapeKind, Style, TextAlign};
 pub use id::{ElementId, IdGen};
 pub use store::ElementStore;
 

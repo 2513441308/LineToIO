@@ -1,6 +1,6 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
-use lineto_doc::{Document, ElementId};
+use lineto_doc::{ArrowEndpoint, Document, ElementId};
 
 use crate::{Command, History};
 
@@ -85,7 +85,16 @@ impl Session {
             .filter(|e| {
                 matches!(
                     e.kind,
-                    lineto_doc::ElementKind::Shape { .. } | lineto_doc::ElementKind::Text { .. }
+                    lineto_doc::ElementKind::Shape { .. }
+                        | lineto_doc::ElementKind::Text { .. }
+                        | lineto_doc::ElementKind::Arrow {
+                            start: ArrowEndpoint::Free(_),
+                            ..
+                        }
+                        | lineto_doc::ElementKind::Arrow {
+                            end: ArrowEndpoint::Free(_),
+                            ..
+                        }
                 )
             })
             .map(|_| Translation {
@@ -167,6 +176,15 @@ impl Session {
                     element.style = style;
                 }
             }
+            Command::EditText { id, text, style } => {
+                if let Some(element) = self.doc.elements_mut().get_mut(id)
+                    && let lineto_doc::ElementKind::Shape { text: existing, .. }
+                    | lineto_doc::ElementKind::Text { text: existing, .. } = &mut element.kind
+                {
+                    *existing = text;
+                    element.style = style;
+                }
+            }
             Command::SetText { id, text } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Shape { text: existing, .. }
@@ -175,21 +193,22 @@ impl Session {
                     *existing = text;
                 }
             }
-            Command::Connect { from, to, style } => {
-                let id = self.doc.alloc_id();
-                let element = lineto_doc::Element {
-                    id,
-                    kind: lineto_doc::ElementKind::Arrow {
-                        from,
-                        to,
-                        from_anchor: lineto_geom::Point::new(1.0, 0.5),
-                        to_anchor: lineto_geom::Point::new(0.0, 0.5),
-                        label: String::new(),
-                    },
-                    style,
-                    z: 0,
-                };
-                self.doc.add(element);
+            Command::Connect { from, to, style } => self.add_arrow(
+                ArrowEndpoint::Bound(from),
+                ArrowEndpoint::Bound(to),
+                style,
+                false,
+            ),
+            Command::AddArrow { start, end, style } => self.add_arrow(start, end, style, true),
+            Command::SetArrowEndpoints { id, start, end } => {
+                if let Some(element) = self.doc.elements_mut().get_mut(id)
+                    && let lineto_doc::ElementKind::Arrow {
+                        start: a, end: b, ..
+                    } = &mut element.kind
+                {
+                    *a = start;
+                    *b = end;
+                }
             }
             Command::Delete { ids } => {
                 for id in ids {
@@ -199,17 +218,45 @@ impl Session {
             }
             Command::Translate { ids, dx, dy } => {
                 for id in ids {
-                    if let Some(element) = self.doc.elements_mut().get_mut(id)
-                        && let lineto_doc::ElementKind::Shape { bounds, .. }
-                        | lineto_doc::ElementKind::Text { bounds, .. } = &mut element.kind
-                    {
-                        bounds.min_x += dx;
-                        bounds.max_x += dx;
-                        bounds.min_y += dy;
-                        bounds.max_y += dy;
+                    if let Some(element) = self.doc.elements_mut().get_mut(id) {
+                        match &mut element.kind {
+                            lineto_doc::ElementKind::Shape { bounds, .. }
+                            | lineto_doc::ElementKind::Text { bounds, .. } => {
+                                bounds.min_x += dx;
+                                bounds.max_x += dx;
+                                bounds.min_y += dy;
+                                bounds.max_y += dy;
+                            }
+                            lineto_doc::ElementKind::Arrow { start, end, .. } => {
+                                *start = start.translated(dx, dy);
+                                *end = end.translated(dx, dy);
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+    fn add_arrow(
+        &mut self,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+        style: lineto_doc::Style,
+        select: bool,
+    ) {
+        let id = self.doc.alloc_id();
+        self.doc.add(lineto_doc::Element {
+            id,
+            kind: lineto_doc::ElementKind::Arrow {
+                start,
+                end,
+                label: String::new(),
+            },
+            style,
+            z: 0,
+        });
+        if select {
+            self.selection.set(vec![id]);
         }
     }
 
@@ -239,22 +286,27 @@ impl Session {
                 .elements()
                 .get(*id)
                 .is_some_and(|e| e.style != *style),
+            Command::AddArrow{start,end,..}=>self.doc.elements().valid_arrow(*start,*end),
+            Command::SetArrowEndpoints{id,start,end}=>self.doc.elements().valid_arrow(*start,*end)&&matches!(self.doc.elements().get(*id).map(|e|&e.kind),Some(ElementKind::Arrow{start:a,end:b,..}) if a!=start||b!=end),
             Command::Connect { from, to, .. } => {
                 from != to
                     && [from, to]
                         .into_iter()
                         .all(|id| self.doc.elements().get(*id).is_some_and(|e| e.is_shape()))
             }
+            Command::EditText {id,text,style} => self.doc.elements().get(*id).is_some_and(|e|
+                matches!(&e.kind,ElementKind::Shape{text:existing,..}|ElementKind::Text{text:existing,..} if existing != text || e.style != *style)),
             Command::SetText { id, text } => matches!(
                 self.doc.elements().get(*id).map(|e| &e.kind),
                 Some(ElementKind::Shape { text: existing, .. } | ElementKind::Text {text:existing,..}) if existing != text
             ),
             Command::Delete { ids } => ids.iter().any(|id| self.doc.elements().get(*id).is_some()),
-            Command::Translate { ids, dx, dy } => ids.iter().any(|id| {
-                matches!(self.doc.elements().get(*id).map(|e| &e.kind),
-                    Some(ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. }) if
-                        bounds.min_x + dx != bounds.min_x || bounds.min_y + dy != bounds.min_y ||
-                        bounds.max_x + dx != bounds.max_x || bounds.max_y + dy != bounds.max_y)
+            Command::Translate{ids,dx,dy}=>dx.is_finite()&&dy.is_finite()&&ids.iter().any(|id|{
+                match self.doc.elements().get(*id).map(|e|&e.kind){
+                    Some(ElementKind::Shape{bounds,..}|ElementKind::Text{bounds,..})=>bounds.min_x+dx!=bounds.min_x||bounds.min_y+dy!=bounds.min_y||bounds.max_x+dx!=bounds.max_x||bounds.max_y+dy!=bounds.max_y,
+                    Some(ElementKind::Arrow{start,end,..})=>start.translated(*dx,*dy)!=*start||end.translated(*dx,*dy)!=*end,
+                    None=>false,
+                }
             }),
         }
     }
@@ -590,6 +642,87 @@ mod tests {
         assert_eq!(
             s.doc().elements().get(shape).map(|e| e.bounds()),
             Some(Rect::new(400.0, 100.0, 540.0, 164.0))
+        );
+    }
+    #[test]
+    fn inline_edit_commits_text_and_font_style_as_one_undo_step() {
+        use lineto_doc::FontFamily;
+        let mut s = Session::new();
+        let id = add_shape(&mut s, 100.0);
+        let other = add_shape(&mut s, 400.0);
+        let before = s.doc().elements().get(id).cloned();
+        let style = Style {
+            font_family: FontFamily::Song,
+            font_size: 28.0,
+            text_color: [160, 20, 40, 255],
+            ..Default::default()
+        };
+        s.execute(Command::EditText {
+            id,
+            text: "中文\ncentered".into(),
+            style,
+        });
+        assert_eq!(s.doc().elements().get(id).map(|e| e.style), Some(style));
+        assert_eq!(
+            s.doc().elements().get(other).map(|e| e.style),
+            Some(Style::default())
+        );
+        s.undo();
+        assert_eq!(s.doc().elements().get(id).cloned(), before);
+        s.execute(Command::EditText {
+            id,
+            text: String::new(),
+            style: Style::default(),
+        });
+        assert!(s.history().can_redo());
+        s.redo();
+        assert!(
+            matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Shape{text,..}) if text=="中文\ncentered")
+        );
+    }
+    #[test]
+    fn invalid_arrow_edits_do_not_replace_endpoints_or_discard_redo() {
+        use lineto_geom::Point;
+        let mut session = Session::new();
+        let shape = add_shape(&mut session, 100.0);
+        let start = ArrowEndpoint::Free(Point::new(300.0, 130.0));
+        let end = ArrowEndpoint::Bound(shape);
+        let style = Style::default();
+        session.execute(Command::AddArrow { start, end, style });
+        let arrow = session.selection().ids()[0];
+        let detached = ArrowEndpoint::Free(Point::new(450.0, 200.0));
+        session.execute(Command::SetArrowEndpoints {
+            id: arrow,
+            start,
+            end: detached,
+        });
+        session.undo();
+        for (a, b) in [
+            (start, start),
+            (end, end),
+            (start, ArrowEndpoint::Bound(arrow)),
+            (start, ArrowEndpoint::Bound(ElementId(999))),
+            (start, ArrowEndpoint::Free(Point::new(f64::NAN, 1.0))),
+        ] {
+            session.execute(Command::AddArrow {
+                start: a,
+                end: b,
+                style,
+            });
+            session.execute(Command::SetArrowEndpoints {
+                id: arrow,
+                start: a,
+                end: b,
+            });
+            assert!(session.history().can_redo());
+            assert_eq!(session.doc().elements().len(), 2);
+            assert!(
+                matches!(session.doc().elements().get(arrow).map(|e|&e.kind),Some(ElementKind::Arrow{start:a,end:b,..}) if *a==start&&*b==end)
+            );
+        }
+        session.redo();
+        assert!(
+            matches!(session.doc().elements().get(arrow).map(|e|&e.kind),Some(ElementKind::Arrow{end,..}) if *end==detached)
         );
     }
 }

@@ -36,6 +36,14 @@ pub enum TextAlign {
     Right,
 }
 
+/// 文档字体选择；系统字体文件和实际加载由 UI 层负责。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontFamily {
+    Sans,
+    Hei,
+    Song,
+}
+
 /// 元素样式。颜色使用 RGBA8，线宽单位为文档单位。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
@@ -45,6 +53,7 @@ pub struct Style {
     pub stroke_width: f32,
     pub corner_radius: f32,
     pub font_size: f32,
+    pub font_family: FontFamily,
     pub text_align: TextAlign,
 }
 
@@ -57,12 +66,34 @@ impl Default for Style {
             stroke_width: 1.5,
             corner_radius: 8.0,
             font_size: 14.0,
+            font_family: FontFamily::Sans,
             text_align: TextAlign::Center,
         }
     }
 }
 
-/// 元素类别。形状与箭头分开，因为箭头需要引用两端元素。
+/// 箭头端点：自由坐标或绑定形状。绑定端随轮廓移动，不缓存过时像素。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ArrowEndpoint {
+    Free(Point),
+    Bound(ElementId),
+}
+impl ArrowEndpoint {
+    pub fn binding(self) -> Option<ElementId> {
+        match self {
+            Self::Bound(id) => Some(id),
+            Self::Free(_) => None,
+        }
+    }
+    pub fn translated(self, dx: f64, dy: f64) -> Self {
+        match self {
+            Self::Free(p) => Self::Free(Point::new(p.x + dx, p.y + dy)),
+            bound => bound,
+        }
+    }
+}
+
+/// 一套端点模型同时覆盖自由、单端绑定与双端绑定箭头。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementKind {
     Shape {
@@ -75,11 +106,8 @@ pub enum ElementKind {
         text: String,
     },
     Arrow {
-        from: ElementId,
-        to: ElementId,
-        /// 两端连接点在形状上的相对位置（0..1），用于跟随形状移动。
-        from_anchor: Point,
-        to_anchor: Point,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
         label: String,
     },
 }
@@ -95,16 +123,17 @@ pub struct Element {
 }
 
 impl Element {
-    /// 元素局部包围盒。形状使用文档坐标；箭头仅包含相对锚点，
-    /// 不能作为文档边界，需由 ElementStore 解析端点后再汇总。
+    /// 局部包围盒；绑定箭头须由 ElementStore 解析实际轮廓后再汇总。
     pub fn bounds(&self) -> Rect {
         match &self.kind {
             ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => *bounds,
-            ElementKind::Arrow {
-                from_anchor,
-                to_anchor,
-                ..
-            } => Rect::from_points(*from_anchor, *to_anchor),
+            ElementKind::Arrow { start, end, .. } => {
+                let point = |e: &ArrowEndpoint| match e {
+                    ArrowEndpoint::Free(p) => *p,
+                    ArrowEndpoint::Bound(_) => Point::ORIGIN,
+                };
+                Rect::from_points(point(start), point(end))
+            }
         }
     }
 

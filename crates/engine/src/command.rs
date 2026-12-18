@@ -1,6 +1,6 @@
 //! 命令定义。
 
-use lineto_doc::{ElementId, ShapeKind, Style};
+use lineto_doc::{ArrowEndpoint, ElementId, ShapeKind, Style};
 use lineto_geom::Rect;
 
 /// 一条可执行、可记录的命令。
@@ -24,11 +24,29 @@ pub enum Command {
     SetStyle { id: ElementId, style: Style },
     /// 修改形状文字。
     SetText { id: ElementId, text: String },
+    /// 原位编辑文字与整对象文字样式，确认时只记一次历史。
+    EditText {
+        id: ElementId,
+        text: String,
+        style: Style,
+    },
     /// 连接两个形状。
     Connect {
         from: ElementId,
         to: ElementId,
         style: Style,
+    },
+    /// 自由/单端/双端绑定箭头，共用同一端点模型。
+    AddArrow {
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+        style: Style,
+    },
+    /// 显式拖端点后一次提交；预览不写历史。
+    SetArrowEndpoints {
+        id: ElementId,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
     },
     /// 删除元素（连带引用它的箭头）。
     Delete { ids: Vec<ElementId> },

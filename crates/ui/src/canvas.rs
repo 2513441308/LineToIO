@@ -2,13 +2,21 @@
 
 use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 
-use lineto_doc::{ElementId, ElementKind, ShapeKind, Style};
+#[cfg(test)]
+use lineto_doc::ShapeKind;
+use lineto_doc::{ArrowEndpoint, ElementId, ElementKind, Style};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
 
 use crate::toolbar::{Tool, Toolbar};
+#[path = "arrow_canvas.rs"]
+mod arrow_canvas;
+#[path = "arrow_edit.rs"]
+mod arrow_edit;
+#[path = "placement.rs"]
+mod placement;
 #[path = "resize.rs"]
 mod resize;
 #[path = "text_editor.rs"]
@@ -43,10 +51,14 @@ pub struct CanvasView {
     pub(crate) new_style: Style,
     pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
-    connecting_from: Option<ElementId>,
+    connecting_from: Option<ArrowEndpoint>,
+    arrow_edit: Option<arrow_edit::EndpointDraft>,
     resizing: Option<resize::ResizeDraft>,
+    placement: Option<placement::Placement>,
+    cancel_placement_until_release: bool,
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
+    pub(crate) overlay_input_blocked: bool,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
     /// 按住空白处拖动时，整块画布平移。
@@ -77,9 +89,13 @@ impl CanvasView {
             new_style: Style::default(),
             style_preview: None,
             connecting_from: None,
+            arrow_edit: None,
             resizing: None,
+            placement: None,
+            cancel_placement_until_release: false,
             text_editor: Default::default(),
             text_input_blocked: false,
+            overlay_input_blocked: false,
             dragging: None,
             blank_drag: false,
             panning: false,
@@ -174,17 +190,41 @@ impl CanvasView {
     }
 
     /// 绘制一帧并处理输入。
-    pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session, toolbar: &Toolbar) {
+    pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session, toolbar: &mut Toolbar) {
         let viewport = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
 
+        if self.overlay_input_blocked {
+            self.placement = None;
+            self.resizing = None;
+            self.arrow_edit = None;
+            self.connecting_from = None;
+            self.dragging = None;
+            self.blank_drag = false;
+            self.panning = false;
+            self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
+            session.end_translation();
+            let painter = ui.painter_at(viewport);
+            painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
+            self.draw_grid(&painter, viewport, origin);
+            self.draw_elements(&painter, origin, session);
+            if let Some(bounds) = self.text_editor.bounds() {
+                self.text_editor.paint_suspended(
+                    &painter,
+                    self.screen_rect(origin, bounds),
+                    self.zoom as f32,
+                );
+            }
+            return;
+        }
         if self.text_input_blocked || self.text_editor.is_open() {
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
             self.draw_elements(&painter, origin, session);
+            self.show_text_editor(ui.ctx(), session, origin);
             return;
         }
         let mut repaint =
@@ -231,8 +271,28 @@ impl CanvasView {
         let want_pan = middle_down || (space_down && primary_down);
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
             self.resizing = None;
+            self.arrow_edit = None;
+            self.placement = None;
+            self.cancel_placement_until_release = primary_down;
             self.connecting_from = None;
             self.suppress_click = true;
+        }
+        if want_pan
+            || !ui.ctx().input(|i| i.focused)
+            || self
+                .placement
+                .as_ref()
+                .is_some_and(|draft| toolbar.active != Tool::Place(draft.kind))
+        {
+            self.placement = None;
+            self.cancel_placement_until_release |= primary_down;
+        }
+        let focused = ui.input(|i| i.focused);
+        if want_pan || !focused {
+            self.connecting_from = None;
+        }
+        if want_pan || !matches!(toolbar.active, Tool::Select) || !focused {
+            self.arrow_edit = None;
         }
         if self.resizing.is_some()
             && (want_pan
@@ -274,7 +334,8 @@ impl CanvasView {
             self.connecting_from = None;
         }
 
-        if !self.panning
+        if focused
+            && !self.panning
             && let Some(pointer) = pointer_pos
         {
             let local = pointer - origin;
@@ -300,6 +361,10 @@ impl CanvasView {
                                 handle,
                                 start: (start_x, start_y),
                             });
+                        } else if let Some(draft) =
+                            self.arrow_endpoint_hit(session, origin, origin + press)
+                        {
+                            self.arrow_edit = Some(draft);
                         } else {
                             match self.hit_test(session, start_x, start_y) {
                                 Some(id) => {
@@ -314,15 +379,32 @@ impl CanvasView {
                             }
                         }
                     }
-                    Tool::Connect => {
-                        self.connecting_from = self.hit_shape(session, start_x, start_y);
+                    Tool::Connect if focused && !self.cancel_placement_until_release => {
+                        self.connecting_from =
+                            self.arrow_endpoint_at(session, start_x, start_y, None);
                     }
-                    Tool::Place(_) | Tool::Text => {}
+                    Tool::Place(kind) if !self.cancel_placement_until_release => {
+                        self.placement = Some(placement::Placement::new(kind, start_x, start_y));
+                    }
+                    Tool::Place(_) | Tool::Text | Tool::Connect => {}
                 }
             }
 
             if response.dragged_by(egui::PointerButton::Primary) {
-                if let Some(draft) = &mut self.resizing {
+                if let Some(draft) = &self.arrow_edit {
+                    let endpoint = self.arrow_endpoint_at(session, doc_x, doc_y, Some(draft.id));
+                    if let Some(draft) = &mut self.arrow_edit {
+                        draft.update(endpoint);
+                        draft.valid &= session
+                            .doc()
+                            .elements()
+                            .valid_arrow(draft.endpoints.0, draft.endpoints.1);
+                    }
+                    repaint = true;
+                } else if let Some(draft) = &mut self.placement {
+                    draft.update(doc_x, doc_y);
+                    repaint = true;
+                } else if let Some(draft) = &mut self.resizing {
                     draft.update(doc_x, doc_y);
                     repaint = true;
                 } else if self.blank_drag {
@@ -346,20 +428,44 @@ impl CanvasView {
             }
 
             if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(mut draft) = self.placement.take() {
+                    draft.update(doc_x, doc_y);
+                    session.execute(Command::AddShape {
+                        kind: draft.kind,
+                        bounds: draft.bounds,
+                        style: self.new_style,
+                    });
+                    toolbar.active = Tool::Select;
+                }
                 if let Some(draft) = &mut self.resizing {
                     draft.update(doc_x, doc_y);
                 }
                 self.finish_resize(session);
+                if let Some(mut draft) = self.arrow_edit.take() {
+                    draft.update(self.arrow_endpoint_at(session, doc_x, doc_y, Some(draft.id)));
+                    if draft.valid
+                        && matches!(session.doc().elements().get(draft.id).map(|e|&e.kind),Some(ElementKind::Arrow{start,end,..}) if (*start,*end)==draft.original)
+                    {
+                        session.execute(Command::SetArrowEndpoints {
+                            id: draft.id,
+                            start: draft.endpoints.0,
+                            end: draft.endpoints.1,
+                        });
+                    }
+                }
                 if matches!(toolbar.active, Tool::Connect)
-                    && let Some(from) = self.connecting_from
-                    && let Some(to) = self.hit_shape(session, doc_x, doc_y)
-                    && from != to
+                    && let Some(start) = self.connecting_from
+                    && let Some(end) = self.arrow_endpoint_at(session, doc_x, doc_y, None)
                 {
-                    session.execute(Command::Connect {
-                        from,
-                        to,
+                    let count = session.doc().elements().len();
+                    session.execute(Command::AddArrow {
+                        start,
+                        end,
                         style: self.new_style,
                     });
+                    if session.doc().elements().len() > count {
+                        toolbar.active = Tool::Select;
+                    }
                 }
                 self.connecting_from = None;
                 self.dragging = None;
@@ -369,7 +475,10 @@ impl CanvasView {
 
             // 单击：选择工具选中/取消选中；放置工具生成默认大小的形状。
             // 只响应左键，避免中键平移松手时误触。
-            if response.clicked_by(egui::PointerButton::Primary) && !self.suppress_click {
+            if response.clicked_by(egui::PointerButton::Primary)
+                && !self.suppress_click
+                && !self.cancel_placement_until_release
+            {
                 match toolbar.active {
                     Tool::Select => match self.hit_test(session, doc_x, doc_y) {
                         Some(id) => session.selection_mut().set(vec![id]),
@@ -388,6 +497,7 @@ impl CanvasView {
                             bounds,
                             style: self.new_style,
                         });
+                        toolbar.active = Tool::Select;
                     }
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
@@ -412,11 +522,15 @@ impl CanvasView {
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !ui.ctx().input(|i| i.focused) {
+            self.arrow_edit = None;
             self.finish_resize(session);
             self.connecting_from = None;
             self.dragging = None;
             self.blank_drag = false;
             session.end_translation();
+        }
+        if !primary_down {
+            self.cancel_placement_until_release = false;
         }
         self.suppress_click = false;
 
@@ -424,27 +538,59 @@ impl CanvasView {
         painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
         self.draw_grid(&painter, viewport, origin);
         self.draw_elements(&painter, origin, session);
+        if let Some(draft) = &self.placement {
+            crate::shape_paint::paint(
+                &painter,
+                draft.kind,
+                self.screen_rect(origin, draft.bounds),
+                self.new_style.corner_radius * self.zoom as f32,
+                color32(self.new_style.fill),
+                Stroke::new(
+                    (self.new_style.stroke_width * self.zoom as f32).max(1.0),
+                    color32(self.new_style.stroke),
+                ),
+            );
+        }
         if matches!(toolbar.active, Tool::Select) {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
+            self.draw_arrow_handles(&painter, origin, session);
         }
         self.draw_connection_preview(&painter, origin, session, pointer_hover);
+        self.show_text_editor(ui.ctx(), session, origin);
         if repaint {
             ui.ctx().request_repaint();
         }
     }
 
-    fn begin_text(&mut self, session: &Session, x: f64, y: f64) {
-        if let Some(e) = self
+    pub(crate) fn has_creation_preview(&self) -> bool {
+        self.placement.is_some()
+    }
+    fn show_text_editor(&mut self, ctx: &egui::Context, session: &mut Session, origin: Pos2) {
+        if let Some(bounds) = self.text_editor.bounds() {
+            self.text_editor.show_at(
+                ctx,
+                session,
+                self.screen_rect(origin, bounds),
+                self.zoom as f32,
+            );
+        }
+    }
+
+    fn begin_text(&mut self, session: &mut Session, x: f64, y: f64) {
+        let existing = self
             .hit_test(session, x, y)
             .and_then(|id| session.doc().elements().get(id))
-        {
-            if let ElementKind::Shape { bounds, text, .. } | ElementKind::Text { bounds, text } =
-                &e.kind
-            {
-                self.text_editor
-                    .begin(Some(e.id), *bounds, text.clone(), e.style);
-            }
-        } else {
+            .and_then(|e| match &e.kind {
+                ElementKind::Shape { bounds, text, .. } | ElementKind::Text { bounds, text } => {
+                    Some((e.id, *bounds, text.clone(), e.style))
+                }
+                _ => None,
+            });
+        if let Some((id, bounds, text, style)) = existing {
+            session.selection_mut().set(vec![id]);
+            self.text_editor.begin(Some(id), bounds, text, style);
+        } else if self.hit_test(session, x, y).is_none() {
+            session.selection_mut().clear();
             self.text_editor.begin(
                 None,
                 Rect::new(x, y, x + 160.0, y + 80.0),
@@ -535,16 +681,12 @@ impl CanvasView {
                         return Some(element.id);
                     }
                 }
-                ElementKind::Arrow {
-                    from,
-                    to,
-                    from_anchor,
-                    to_anchor,
-                    ..
-                } => {
-                    let (start, end) = elements.resolve_arrow(*from, *to, *from_anchor, *to_anchor);
+                ElementKind::Arrow { start, end, .. } => {
+                    let Some((start, end)) = elements.arrow_points(*start, *end) else {
+                        continue;
+                    };
                     let segment = lineto_geom::Segment::new(start, end);
-                    if segment.distance_to_point(lineto_geom::Point::new(x, y)) < 6.0 {
+                    if segment.distance_to_point(lineto_geom::Point::new(x, y)) < 6.0 / self.zoom {
                         return Some(element.id);
                     }
                 }
@@ -632,7 +774,11 @@ impl CanvasView {
 
     fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
         let mut preview;
-        let doc = if self.style_preview.is_some() || self.resizing.is_some() {
+        let doc = if self.style_preview.is_some()
+            || self.resizing.is_some()
+            || self.arrow_edit.is_some()
+            || self.text_editor.is_open()
+        {
             preview = session.doc().clone();
             if let Some((id, style)) = self.style_preview
                 && let Some(e) = preview.elements_mut().get_mut(id)
@@ -644,6 +790,23 @@ impl CanvasView {
                 && let ElementKind::Shape { bounds, .. } = &mut e.kind
             {
                 *bounds = draft.bounds;
+            }
+            if let Some(draft) = &self.arrow_edit
+                && draft.valid
+                && let Some(e) = preview.elements_mut().get_mut(draft.id)
+                && let ElementKind::Arrow { start, end, .. } = &mut e.kind
+            {
+                (*start, *end) = draft.endpoints;
+            }
+            if let Some((id, style)) = self.text_editor.preview()
+                && let Some(e) = preview.elements_mut().get_mut(id)
+            {
+                e.style = style;
+                if let ElementKind::Shape { text, .. } | ElementKind::Text { text, .. } =
+                    &mut e.kind
+                {
+                    text.clear();
+                }
             }
             &preview
         } else {
@@ -671,36 +834,14 @@ impl CanvasView {
                             StrokeKind::Outside,
                         );
                     }
-                    match shape.kind {
-                        ShapeKind::Ellipse => {
-                            let radii = rect.size() / 2.0;
-                            painter.add(egui::Shape::ellipse_filled(rect.center(), radii, fill));
-                            painter.add(egui::Shape::ellipse_stroke(rect.center(), radii, stroke));
-                        }
-                        ShapeKind::Diamond => {
-                            let points = vec![
-                                Pos2::new(rect.center().x, rect.min.y),
-                                Pos2::new(rect.max.x, rect.center().y),
-                                Pos2::new(rect.center().x, rect.max.y),
-                                Pos2::new(rect.min.x, rect.center().y),
-                            ];
-                            painter.add(egui::Shape::convex_polygon(points, fill, stroke));
-                        }
-                        ShapeKind::Rect => {
-                            painter.rect_filled(rect, 0.0, fill);
-                            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
-                        }
-                        ShapeKind::RoundedRect => {
-                            let radius = shape.style.corner_radius * self.zoom as f32;
-                            painter.rect_filled(rect, radius, fill);
-                            painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
-                        }
-                        ShapeKind::Terminator => {
-                            let radius = rect.height() / 2.0;
-                            painter.rect_filled(rect, radius, fill);
-                            painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
-                        }
-                    }
+                    crate::shape_paint::paint(
+                        painter,
+                        shape.kind,
+                        rect,
+                        shape.style.corner_radius * self.zoom as f32,
+                        fill,
+                        stroke,
+                    );
 
                     text_editor::paint(painter, rect, &shape.text, shape.style, self.zoom as f32);
                 }
@@ -779,16 +920,19 @@ impl CanvasView {
         };
         let local = pointer - origin;
         let (x, y) = self.to_doc(local.x as f64, local.y as f64);
-        let target = self.hit_shape(session, x, y).filter(|id| *id != from);
-        let Some((start, end)) =
-            session
-                .doc()
-                .elements()
-                .connection_points(from, target, lineto_geom::Point::new(x, y))
-        else {
+        let Some(target) = self.arrow_endpoint_at(session, x, y, None) else {
             return;
         };
-        if let Some(e) = target.and_then(|id| session.doc().elements().get(id)) {
+        if !session.doc().elements().valid_arrow(from, target) {
+            return;
+        }
+        let Some((start, end)) = session.doc().elements().arrow_points(from, target) else {
+            return;
+        };
+        if let Some(e) = target
+            .binding()
+            .and_then(|id| session.doc().elements().get(id))
+        {
             painter.rect_stroke(
                 self.screen_rect(origin, e.bounds()).expand(4.0),
                 0.0,

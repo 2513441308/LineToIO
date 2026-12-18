@@ -7,10 +7,15 @@
 
 mod app;
 mod canvas;
+mod color_picker;
+mod fonts;
+mod shape_paint;
 mod style_editor;
 #[cfg(target_os = "windows")]
 mod titlebar;
 mod toolbar;
+mod ui_icons;
+mod ui_style;
 
 pub use app::LineToIoApp;
 pub use canvas::CanvasView;

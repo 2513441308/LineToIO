@@ -98,16 +98,10 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                     selected,
                 });
             }
-            ElementKind::Arrow {
-                from,
-                to,
-                from_anchor,
-                to_anchor,
-                label,
-            } => {
-                let (start, end) =
-                    doc.elements()
-                        .resolve_arrow(*from, *to, *from_anchor, *to_anchor);
+            ElementKind::Arrow { start, end, label } => {
+                let Some((start, end)) = doc.elements().arrow_points(*start, *end) else {
+                    continue;
+                };
                 items.push(DisplayItem::Arrow(ArrowDisplay {
                     start,
                     end,

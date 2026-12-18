@@ -36,7 +36,9 @@ impl Document {
             .elements
             .iter()
             .filter_map(|e| match &e.kind {
-                crate::ElementKind::Arrow { from, to, .. } if *from == id || *to == id => {
+                crate::ElementKind::Arrow { start, end, .. }
+                    if start.binding() == Some(id) || end.binding() == Some(id) =>
+                {
                     Some(e.id)
                 }
                 _ => None,
