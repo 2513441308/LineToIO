@@ -7,3 +7,9 @@
 - 当前文件：
   - `2026-12-16-initial-vision.md` 初创设想草案（部分确认）
   - `2026-12-17-intent-confirmation.md` 需求确认单（D1–D6 待答）
+  - `2026-12-18-drawing-capabilities.md` 模块地图（已确认）
+  - `2026-12-18-shape-style.md` 模块规格（草稿）
+  - `2026-12-18-shape-transform.md` 模块规格（草稿）
+  - `2026-12-18-text-editing.md` 模块规格（草稿）
+  - `2026-12-18-connectors.md` 模块规格（草稿）
+  - `2026-12-18-desktop-verification.md` 模块规格（草稿）

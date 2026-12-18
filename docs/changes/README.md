@@ -15,3 +15,4 @@
   - `2026-12-17-foundation-theme-grid.md` 地基：主题、网格、缩放、内存
   - `2026-12-17-ui-polish-round2.md` 界面打磨第二轮
   - `2026-12-18-audit-eight-defects.md` 八项审查缺陷修复与验证边界
+  - `2026-12-18-version-policy.md` 归档规则、禁用 Orca 与绘图规格基线

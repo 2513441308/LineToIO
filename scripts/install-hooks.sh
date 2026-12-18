@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# 安装 Git 钩子。克隆仓库后运行一次即可。
-set -u
-cd "$(dirname "$0")/.." || exit 1
-
-if [ ! -d .git ]; then
-  echo "这不是 Git 仓库，无法安装钩子。"
-  exit 1
-fi
-
-cp scripts/pre-commit .git/hooks/pre-commit || exit 1
-chmod +x .git/hooks/pre-commit 2>/dev/null
-echo "已安装 .git/hooks/pre-commit"
-echo "跳过检查：git commit --no-verify"
+# 安全安装仓库自带的钩子，遇到不同内容的已有钩子则拒绝覆盖。
+set -eu
+cd "$(dirname "$0")/.."
+hooks=$(git rev-parse --git-path hooks)
+mkdir -p "$hooks"
+for name in pre-commit post-commit; do
+  if [ -f "$hooks/$name" ] && ! cmp -s "scripts/$name" "$hooks/$name"; then
+    echo "拒绝覆盖已有钩子：$hooks/$name；请先人工核对并合并。" >&2
+    exit 1
+  fi
+done
+for name in pre-commit post-commit; do
+  cp "scripts/$name" "$hooks/$name"
+  chmod +x "$hooks/$name"
+done
+python -I scripts/auto-version.py init
+echo "已安装提交门禁与每两次提交推送钩子；未改变其他 Git 配置。"

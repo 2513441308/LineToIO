@@ -21,3 +21,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Python 缓存与本地代理设置
+__pycache__/
+*.pyc
+.claude/settings.local.json

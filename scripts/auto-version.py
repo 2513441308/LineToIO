@@ -1,0 +1,176 @@
+"""显式验收清单自动提交；每两次成功提交推送当前功能分支。仅使用标准库。"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+TRAILER = 'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>'
+
+
+class Automation:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.branch = self.git('symbolic-ref', '--quiet', '--short', 'HEAD').strip()
+        if self.branch in ('main', 'master'):
+            raise RuntimeError('自动归档必须在功能分支执行，不直接提交主分支')
+        gitdir = Path(self.git('rev-parse', '--git-path', 'lineto-version').strip())
+        self.folder = gitdir if gitdir.is_absolute() else self.root / gitdir
+        self.folder.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(self.branch.encode()).hexdigest()[:16]
+        self.state = self.folder / (key + '.json')
+        self.ready = self.folder / (key + '-ready.json')
+
+    def git(self, *args):
+        p = subprocess.run(['git', *args], cwd=self.root, capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if p.returncode:
+            raise RuntimeError(p.stderr.strip() or p.stdout.strip() or 'git command failed')
+        return p.stdout
+
+    @staticmethod
+    def save(path, data):
+        temp = path.with_suffix('.new')
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(temp, path)
+
+    def initialize(self):
+        if not self.state.exists():
+            self.save(self.state, {'base': self.git('rev-parse', 'HEAD').strip(),
+                                   'remote': self.git('remote', 'get-url', '--push', 'origin').strip()})
+
+    def pending(self):
+        state = json.loads(self.state.read_text(encoding='utf-8'))
+        self.git('merge-base', '--is-ancestor', state['base'], 'HEAD')
+        return int(self.git('rev-list', '--count', state['base'] + '..HEAD').strip())
+
+    def after_commit(self):
+        if not self.state.exists():
+            raise RuntimeError('先运行 auto-version.py init，不能推测历史计数起点')
+        count = self.pending()
+        if count < 2:
+            print(f'自动同步：当前累计 {count}/2 次提交，暂不推送')
+            return
+        state = json.loads(self.state.read_text(encoding='utf-8'))
+        actual = self.git('remote', 'get-url', '--push', 'origin').strip()
+        if actual != state['remote']:
+            raise RuntimeError('origin 推送地址已变化，暂停自动推送；计数未清零')
+        head = self.git('rev-parse', 'HEAD').strip()
+        ref = 'refs/heads/' + self.branch
+        self.git('push', '--set-upstream', 'origin', 'HEAD:' + ref)
+        remote = self.git('ls-remote', 'origin', ref).split()
+        if not remote or remote[0] != head:
+            raise RuntimeError('推送后远端提交号不一致，计数未清零')
+        state['base'] = head
+        self.save(self.state, state)
+        print(f'自动同步：已核实 origin/{self.branch} = {head}，计数清零')
+
+    def ensure_index_empty(self):
+        if self.git('diff', '--cached', '--name-only', '-z'):
+            raise RuntimeError('暂存区已有内容，拒绝混入或覆盖，请先核对归属')
+
+    def validate_path(self, name):
+        p = Path(name)
+        parts = p.as_posix().lower().split('/')
+        forbidden = any(x.startswith(('.env', 'tmp_', 'test_', 'debug_')) or x in
+                        ('.git', 'target', 'exports', 'credentials.json', 'settings.local.json') for x in parts)
+        if p.is_absolute() or '..' in parts or forbidden or p.suffix.lower() in ('.exe', '.pdb', '.log', '.pem', '.key'):
+            raise RuntimeError('拒绝自动提交私有、临时或非明确相对路径：' + name)
+        resolved = (self.root / p).resolve()
+        if not resolved.is_relative_to(self.root) or (self.root / p).is_symlink():
+            raise RuntimeError('拒绝仓库外路径或符号链接：' + name)
+        return p.as_posix()
+
+    def fingerprint(self, name):
+        if not (self.root / name).exists():
+            self.git('ls-files', '--error-unmatch', '--', name)
+            return None
+        return self.git('hash-object', '--path=' + name, '--', name).strip()
+
+    def prepare(self, message, files):
+        self.ensure_index_empty()
+        if not message.strip() or not files:
+            raise RuntimeError('需要提交说明和明确文件清单')
+        self.initialize()
+        names = [self.validate_path(name) for name in files]
+        self.save(self.ready, {'head': self.git('rev-parse', 'HEAD').strip(), 'message': message,
+                               'files': {name: self.fingerprint(name) for name in names}})
+
+    def complete(self):
+        if not self.ready.exists():
+            return
+        ready = json.loads(self.ready.read_text(encoding='utf-8'))
+        def validate():
+            self.ensure_index_empty()
+            if self.git('rev-parse', 'HEAD').strip() != ready['head']:
+                raise RuntimeError('HEAD 已变化，需要重新审查完成清单')
+            for name, oid in ready['files'].items():
+                self.validate_path(name)
+                if self.fingerprint(name) != oid:
+                    raise RuntimeError('验收清单建立后文件已变化：' + name)
+        validate()
+        try:
+            subprocess.run(['bash', 'scripts/check-all.sh'], cwd=self.root, check=True)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('项目门禁失败，未提交') from error
+        validate()
+        self.git('add', '--', *ready['files'])
+        staged = self.git('diff', '--cached', '--name-only', '-z').strip('\0').split('\0')
+        if staged == ['']:
+            self.ready.unlink()
+            return
+        if not set(staged).issubset(ready['files']):
+            raise RuntimeError('暂存区出现清单外文件，停止提交')
+        for name in staged:
+            if ready['files'][name] is not None and self.git('rev-parse', ':' + name).strip() != ready['files'][name]:
+                raise RuntimeError('暂存内容与已验收内容不同：' + name)
+        message = ready['message'].rstrip() + '\n\n' + TRAILER
+        print(self.git('commit', '-m', message))
+        self.ready.unlink()
+        # Git 不传播 post-commit 的失败状态，必须独立核对尚待推送的数量。
+        if self.pending() >= 2:
+            raise RuntimeError('本地提交已成功，但推送未确认；计数保留，执行 after-commit 重试')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'hook'])
+    parser.add_argument('--message', default='')
+    parser.add_argument('files', nargs='*')
+    args = parser.parse_intermixed_args()
+    payload = json.load(sys.stdin) if args.action == 'hook' else {}
+    if args.action == 'hook':
+        result = subprocess.run([sys.executable, __file__, 'complete'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        output = {}
+        if result.returncode:
+            reason = (result.stderr or result.stdout)[-1600:]
+            output = {'systemMessage': reason}
+            if not payload.get('stop_hook_active'):
+                output.update(decision='block', reason=reason)
+        print(json.dumps(output, ensure_ascii=False))
+        return 0
+    try:
+        root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], check=True, capture_output=True, text=True).stdout.strip()
+        auto = Automation(root)
+        if args.action == 'init':
+            auto.initialize()
+        elif args.action in ('prepare', 'finish'):
+            auto.prepare(args.message, args.files)
+            if args.action == 'finish':
+                auto.complete()
+        elif args.action == 'after-commit':
+            auto.after_commit()
+        else:
+            # 没有明确完成清单时绝不自动打包工作区。
+            auto.complete()
+            if auto.state.exists():
+                auto.after_commit()
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        print('自动归档失败：' + str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

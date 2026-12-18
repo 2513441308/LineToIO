@@ -1,0 +1,5 @@
+#!/bin/sh
+# 只同步已提交内容；不暂存文件、不绕过门禁、不强制推送。
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+exec python -I scripts/auto-version.py after-commit

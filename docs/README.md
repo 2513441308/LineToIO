@@ -25,6 +25,12 @@
 |---|---|---|
 | `proposals/` | `2026-12-16-initial-vision.md` 初创设想草案 | 部分确认 |
 | `proposals/` | `2026-12-17-intent-confirmation.md` 需求确认单 | 部分确认，D1–D6 待答 |
+| `proposals/` | `2026-12-18-drawing-capabilities.md` | 模块地图已确认 |
+| `proposals/` | `2026-12-18-shape-style.md` | 规格草稿，待审 |
+| `proposals/` | `2026-12-18-shape-transform.md` | 规格草稿，待审 |
+| `proposals/` | `2026-12-18-text-editing.md` | 规格草稿，待审 |
+| `proposals/` | `2026-12-18-connectors.md` | 规格草稿，待审 |
+| `proposals/` | `2026-12-18-desktop-verification.md` | 规格草稿，待审 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
@@ -36,6 +42,7 @@
 | `changes/` | `2026-12-17-foundation-theme-grid.md` 地基：主题、网格、缩放、内存 | 已完成 |
 | `changes/` | `2026-12-17-ui-polish-round2.md` 界面打磨第二轮 | 已完成，视觉项待确认 |
 | `changes/` | `2026-12-18-audit-eight-defects.md` 八项审查缺陷修复 | 六项门禁通过，桌面验收受阻 |
+| `changes/` | `2026-12-18-version-policy.md` 归档规则与规格基线 | 脚本验证通过，钩子安装受阻 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 当前状态交接 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |
