@@ -1,27 +1,27 @@
 # 绘图体验 V1 · 实施任务与全局总账
 
-- 状态：待计划批准，所有产品任务未开始。
+- 状态：计划已批准，按下列任务持续实施。
 - 来源：[计划](plan.md)、[已确认能力地图](../docs/proposals/2026-12-18-drawing-capabilities.md)。
 - 文件清单为实现源文件上界，现有文件内测试随对应文件维护；模块就近测试优先。若实际需要跨出边界，先重拆，不偷偷扩大任务。
 - 各任务统一执行红灯 → 修复 → 绿灯；提交前审查并跑 `CARGO_NET_OFFLINE=true bash scripts/check-all.sh`，构建 `cargo build --locked -p lineto`。缺证不标完成，原有 15 个 Rust 测试和 4 个分层场景继续保留。
 
 ## P01 · 新形状默认透明并独立显示文字色
 
-- [ ] 未完成；依赖：无；规格 S1/S3。
+- [x] 实现与定向自动验证完成；依赖：无；规格 S1/S3。
 - 验收：默认 fill alpha=0；透明图形仍可选择和移动；文字色不再跟随描边变色，普通绘制样式不因选择高亮永久丢失。
 - 验证：`cargo test --locked -p lineto-doc -p lineto-render`；`cargo test --locked -p lineto-ui --lib`，检查实际绘制指令及透明命中对照。
 - 文件（≤5）：doc `element.rs`；UI `canvas.rs`、`canvas_tests.rs`；必要 render `display.rs`。
 
 ## P02 · 通过命令修改指定元素样式
 
-- [ ] 未完成；依赖 P01；规格 S2/S3/S4/S6。
+- [x] 实现与定向自动验证完成；依赖 P01；规格 S2/S3/S4/S6。
 - 验收：明确目标的 SetStyle 命令保留内容/位置/尺寸和未选对象；撤销/重做恢复样式；相同样式或缺失目标不改历史。
 - 验证：`cargo test --locked -p lineto-engine`，形状与箭头分别取反例。
 - 文件：engine `command.rs`、`session.rs`（测试就近）。
 
 ## P03 · 可选填充与颜色面板接通
 
-- [ ] 未完成；依赖 P02；规格 S1–S6。
+- [x] 实现与定向自动验证完成；依赖 P02；规格 S1–S6。
 - 验收：“新建样式”与“已选对象”明确区分；描边/填充/文字独立、支持无填充和自定义颜色；一次确认才写一次历史，取消不变。
 - 验证：`cargo test --locked -p lineto-ui --lib`；输入帧验证控件、对象和历史，最小 640×400 界面截图另验。
 - 文件：UI `app.rs`、`canvas.rs`、`lib.rs`；新增 `style_editor.rs` 及就近测试文件。

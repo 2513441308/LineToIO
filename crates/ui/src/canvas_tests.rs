@@ -341,3 +341,30 @@ fn drag_interruptions_finish_history_group_without_losing_position() {
         assert_eq!(shape_x(&session, id), 100.0);
     }
 }
+
+#[test]
+fn transparent_selected_shape_preserves_its_stroke_and_hit_area() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let view = CanvasView::new();
+    assert_eq!(view.hit_test(&session, 170.0, 132.0), Some(id));
+    let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session)
+    });
+    output.textures_delta.clear();
+    let strokes: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.width() == 140.0 => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        strokes
+            .iter()
+            .any(|r| r.stroke.color == color32(Style::default().stroke))
+    );
+    assert!(strokes.iter().all(|r| r.fill.a() == 0));
+}

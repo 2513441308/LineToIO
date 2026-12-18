@@ -29,6 +29,7 @@ pub enum TextAlign {
 pub struct Style {
     pub fill: [u8; 4],
     pub stroke: [u8; 4],
+    pub text_color: [u8; 4],
     pub stroke_width: f32,
     pub corner_radius: f32,
     pub font_size: f32,
@@ -38,8 +39,9 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Style {
-            fill: [255, 255, 255, 255],
+            fill: [255, 255, 255, 0],
             stroke: [60, 60, 60, 255],
+            text_color: [30, 30, 30, 255],
             stroke_width: 1.5,
             corner_radius: 8.0,
             font_size: 14.0,
@@ -96,5 +98,14 @@ impl Element {
 
     pub fn is_arrow(&self) -> bool {
         matches!(self.kind, ElementKind::Arrow { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_shapes_have_no_fill() {
+        assert_eq!(Style::default().fill[3], 0);
     }
 }

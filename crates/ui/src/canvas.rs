@@ -36,6 +36,8 @@ pub struct CanvasView {
     viewport_size: (f64, f64),
     /// 当前主题，供网格与状态绘制取色。
     theme: Theme,
+    pub(crate) new_style: Style,
+    pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ElementId>,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
@@ -65,6 +67,8 @@ impl CanvasView {
             zoom_anchor_screen: (0.0, 0.0),
             viewport_size: (0.0, 0.0),
             theme: Theme::light(),
+            new_style: Style::default(),
+            style_preview: None,
             connecting_from: None,
             dragging: None,
             blank_drag: false,
@@ -329,7 +333,7 @@ impl CanvasView {
                         session.execute(Command::AddShape {
                             kind,
                             bounds,
-                            style: Style::default(),
+                            style: self.new_style,
                         });
                     }
                     Tool::Connect => {}
@@ -461,7 +465,17 @@ impl CanvasView {
     }
 
     fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
-        let display = lineto_render::build(session.doc(), session.selection().ids());
+        let mut preview;
+        let doc = if let Some((id, style)) = self.style_preview {
+            preview = session.doc().clone();
+            if let Some(e) = preview.elements_mut().get_mut(id) {
+                e.style = style;
+            }
+            &preview
+        } else {
+            session.doc()
+        };
+        let display = lineto_render::build(doc, session.selection().ids());
         let accent = color32(self.theme.palette.selection);
 
         for item in &display.items {
@@ -469,16 +483,20 @@ impl CanvasView {
                 DisplayItem::Shape(shape) => {
                     let rect = self.screen_rect(origin, shape.bounds);
                     let fill = color32(shape.style.fill);
-                    let stroke_color = if shape.selected {
-                        accent
-                    } else {
-                        color32(shape.style.stroke)
-                    };
+                    let stroke_color = color32(shape.style.stroke);
                     let stroke = Stroke::new(
                         (shape.style.stroke_width * self.zoom as f32).max(1.0),
                         stroke_color,
                     );
 
+                    if shape.selected {
+                        painter.rect_stroke(
+                            rect.expand(4.0),
+                            0.0,
+                            Stroke::new(1.0, accent),
+                            StrokeKind::Outside,
+                        );
+                    }
                     match shape.kind {
                         ShapeKind::Ellipse => {
                             let radii = rect.size() / 2.0;
@@ -516,7 +534,7 @@ impl CanvasView {
                             egui::Align2::CENTER_CENTER,
                             &shape.text,
                             egui::FontId::proportional(shape.style.font_size * self.zoom as f32),
-                            color32(shape.style.stroke),
+                            color32(shape.style.text_color),
                         );
                     }
                 }
@@ -525,15 +543,17 @@ impl CanvasView {
                     let (ex, ey) = self.to_screen(arrow.end.x, arrow.end.y);
                     let start_pos = origin + egui::vec2(sx as f32, sy as f32);
                     let end_pos = origin + egui::vec2(ex as f32, ey as f32);
-                    let color = if arrow.selected {
-                        accent
-                    } else {
-                        color32(arrow.style.stroke)
-                    };
+                    let color = color32(arrow.style.stroke);
                     let stroke = Stroke::new(
                         (arrow.style.stroke_width * self.zoom as f32).max(1.0),
                         color,
                     );
+                    if arrow.selected {
+                        painter.line_segment(
+                            [start_pos, end_pos],
+                            Stroke::new(stroke.width + 4.0, accent.gamma_multiply(0.25)),
+                        );
+                    }
                     painter.line_segment([start_pos, end_pos], stroke);
                     if arrow.arrowhead {
                         self.draw_arrow_head(painter, start_pos, end_pos, color);

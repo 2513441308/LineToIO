@@ -12,6 +12,8 @@ pub enum Command {
         bounds: Rect,
         style: Style,
     },
+    /// 修改指定元素的完整样式。
+    SetStyle { id: ElementId, style: Style },
     /// 修改形状文字。
     SetText { id: ElementId, text: String },
     /// 连接两个形状。

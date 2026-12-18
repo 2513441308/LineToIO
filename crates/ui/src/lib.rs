@@ -7,6 +7,7 @@
 
 mod app;
 mod canvas;
+mod style_editor;
 #[cfg(target_os = "windows")]
 mod titlebar;
 mod toolbar;

@@ -28,6 +28,7 @@ pub struct LineToIoApp {
     canvas: CanvasView,
     toolbar: Toolbar,
     theme: Theme,
+    style_editor: crate::style_editor::StyleEditor,
     fonts_installed: bool,
     /// 窗口标题栏是否已按主题重着色。
     titlebar_tinted: bool,
@@ -49,6 +50,7 @@ impl LineToIoApp {
             canvas,
             toolbar: Toolbar::new(),
             theme,
+            style_editor: Default::default(),
             fonts_installed: false,
             titlebar_tinted: false,
         }
@@ -199,7 +201,10 @@ impl LineToIoApp {
             .fixed_pos(screen.left_top() + Vec2::new(12.0, 12.0))
             .show(ctx, |ui| {
                 self.island_frame_with(2).show(ui, |ui| {
-                    let _ = tool_button(ui, &theme, "☰", "菜单", false);
+                    if tool_button(ui, &theme, "☰", "样式设置", self.style_editor.open).clicked()
+                    {
+                        self.style_editor.open = !self.style_editor.open;
+                    }
                 });
             });
     }
@@ -360,6 +365,9 @@ impl eframe::App for LineToIoApp {
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
 
+        self.style_editor
+            .show(&ctx, &mut self.session, &mut self.canvas.new_style);
+        self.canvas.style_preview = self.style_editor.preview();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {

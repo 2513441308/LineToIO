@@ -134,6 +134,11 @@ impl Session {
                 self.doc.add(element);
                 self.selection.set(vec![id]);
             }
+            Command::SetStyle { id, style } => {
+                if let Some(element) = self.doc.elements_mut().get_mut(id) {
+                    element.style = style;
+                }
+            }
             Command::SetText { id, text } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Shape { text: existing, .. } = &mut element.kind
@@ -183,6 +188,11 @@ impl Session {
         use lineto_doc::ElementKind;
         match command {
             Command::AddShape { .. } => true,
+            Command::SetStyle { id, style } => self
+                .doc
+                .elements()
+                .get(*id)
+                .is_some_and(|e| e.style != *style),
             Command::Connect { from, to } => {
                 from != to
                     && [from, to]
@@ -394,5 +404,39 @@ mod tests {
         });
         session.end_translation();
         assert!(session.history().can_redo());
+    }
+    #[test]
+    fn style_change_is_targeted_undoable_and_no_op_preserves_redo() {
+        let mut s = Session::new();
+        let a = add_shape(&mut s, 100.0);
+        let b = add_shape(&mut s, 400.0);
+        let original = s.doc().elements().get(a).cloned();
+        let style = lineto_doc::Style {
+            fill: [200, 100, 50, 128],
+            text_color: [0, 120, 20, 255],
+            ..Default::default()
+        };
+        s.execute(Command::SetStyle { id: a, style });
+        assert_eq!(s.doc().elements().get(a).map(|e| e.style), Some(style));
+        assert_eq!(
+            s.doc().elements().get(b).map(|e| e.style),
+            Some(Default::default())
+        );
+        assert_eq!(
+            s.doc().elements().get(a).map(|e| &e.kind),
+            original.as_ref().map(|e| &e.kind)
+        );
+        s.undo();
+        s.execute(Command::SetStyle {
+            id: a,
+            style: Default::default(),
+        });
+        s.execute(Command::SetStyle {
+            id: ElementId(999),
+            style,
+        });
+        assert!(s.history().can_redo());
+        s.redo();
+        assert_eq!(s.doc().elements().get(a).map(|e| e.style), Some(style));
     }
 }
