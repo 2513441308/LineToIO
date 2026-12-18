@@ -14,3 +14,4 @@
   - `2026-12-17-stage0-egui-canvas.md` 阶段 0：egui 画布
   - `2026-12-17-foundation-theme-grid.md` 地基：主题、网格、缩放、内存
   - `2026-12-17-ui-polish-round2.md` 界面打磨第二轮
+  - `2026-12-18-audit-eight-defects.md` 八项审查缺陷修复与验证边界

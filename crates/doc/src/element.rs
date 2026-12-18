@@ -77,7 +77,8 @@ pub struct Element {
 }
 
 impl Element {
-    /// 元素包围盒。箭头取两端锚点的包围盒。
+    /// 元素局部包围盒。形状使用文档坐标；箭头仅包含相对锚点，
+    /// 不能作为文档边界，需由 ElementStore 解析端点后再汇总。
     pub fn bounds(&self) -> Rect {
         match &self.kind {
             ElementKind::Shape { bounds, .. } => *bounds,

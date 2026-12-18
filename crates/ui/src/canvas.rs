@@ -91,41 +91,16 @@ impl CanvasView {
         (x / self.zoom + self.offset_x, y / self.zoom + self.offset_y)
     }
 
-    /// 平滑归位到 100%，以视口中心为锚点。
-    ///
-    /// 若缩放动画尚未结束，先按动画结束后应有的视图计算锚点，
-    /// 否则点按当帧会以旧视图取锚点，造成内容轻微漂移。
+    /// 平滑归位到 100%，保持当前可见视口中心的文档点不动。
     pub fn reset_zoom(&mut self) {
         let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
-        let (doc_x, doc_y) = match self.zoom_at_target(cx, cy) {
-            Some(doc) => doc,
-            None => self.to_doc(cx, cy),
-        };
-        self.zoom_anchor_doc = (doc_x, doc_y);
-        self.zoom_anchor_screen = (cx, cy);
-        self.zoom_target = 1.0;
+        self.set_zoom_target_at(cx, cy, 1.0 / self.zoom_target);
     }
 
-    /// 以视口中心为锚点做一次缩放，供胶囊的 +/− 按钮使用。
+    /// 以当前可见视口中心为锚点，累加目标缩放，供胶囊 +/− 按钮使用。
     pub fn nudge_zoom(&mut self, factor: f64) {
         let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
-        let (doc_x, doc_y) = match self.zoom_at_target(cx, cy) {
-            Some(doc) => doc,
-            None => self.to_doc(cx, cy),
-        };
-        self.zoom_anchor_doc = (doc_x, doc_y);
-        self.zoom_anchor_screen = (cx, cy);
-        self.zoom_target = (self.zoom_target * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-    }
-
-    /// 若缩放动画正在进行，返回"目标缩放 + 当前锚点"下该屏幕点对应的文档坐标。
-    fn zoom_at_target(&self, screen_x: f64, screen_y: f64) -> Option<(f64, f64)> {
-        ((self.zoom_target - self.zoom).abs() > 1e-4).then(|| {
-            (
-                self.zoom_anchor_doc.0 + (screen_x - self.zoom_anchor_screen.0) / self.zoom_target,
-                self.zoom_anchor_doc.1 + (screen_y - self.zoom_anchor_screen.1) / self.zoom_target,
-            )
-        })
+        self.set_zoom_target_at(cx, cy, factor);
     }
 
     /// 立即回到原点并重置为 100%。
@@ -244,7 +219,9 @@ impl CanvasView {
         } else if want_pan && response.contains_pointer() {
             self.panning = true;
             self.dragging = None;
+            self.connecting_from = None;
             self.blank_drag = false;
+            session.end_translation();
             self.pan(pointer_delta);
             repaint = true;
         }
@@ -255,17 +232,34 @@ impl CanvasView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
+        if !matches!(toolbar.active, Tool::Select) {
+            self.dragging = None;
+            self.blank_drag = false;
+            session.end_translation();
+        }
+        if !matches!(toolbar.active, Tool::Connect) {
+            self.connecting_from = None;
+        }
+
         if !self.panning
             && let Some(pointer) = pointer_pos
         {
             let local = pointer - origin;
             let (doc_x, doc_y) = self.to_doc(f64::from(local.x), f64::from(local.y));
 
-            if response.drag_started() {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                // egui 的拖动判定晚于按下；起点必须来自按下位置，不能命中越过阈值后的对象。
+                let press = ui
+                    .ctx()
+                    .input(|i| i.pointer.press_origin())
+                    .unwrap_or(pointer)
+                    - origin;
+                let (start_x, start_y) = self.to_doc(f64::from(press.x), f64::from(press.y));
                 match toolbar.active {
-                    Tool::Select => match self.hit_test(session, doc_x, doc_y) {
+                    Tool::Select => match self.hit_test(session, start_x, start_y) {
                         Some(id) => {
-                            self.dragging = Some((id, doc_x, doc_y));
+                            self.dragging = Some((id, start_x, start_y));
+                            session.begin_translation(id);
                             session.selection_mut().set(vec![id]);
                         }
                         None => {
@@ -274,13 +268,13 @@ impl CanvasView {
                         }
                     },
                     Tool::Connect => {
-                        self.connecting_from = self.hit_test(session, doc_x, doc_y);
+                        self.connecting_from = self.hit_shape(session, start_x, start_y);
                     }
                     Tool::Place(_) => {}
                 }
             }
 
-            if response.dragged() {
+            if response.dragged_by(egui::PointerButton::Primary) {
                 if self.blank_drag {
                     let delta = response.drag_delta();
                     self.pan(delta);
@@ -301,10 +295,10 @@ impl CanvasView {
                 }
             }
 
-            if response.drag_stopped() {
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
                 if matches!(toolbar.active, Tool::Connect)
                     && let Some(from) = self.connecting_from
-                    && let Some(to) = self.hit_test(session, doc_x, doc_y)
+                    && let Some(to) = self.hit_shape(session, doc_x, doc_y)
                     && from != to
                 {
                     session.execute(Command::Connect { from, to });
@@ -312,6 +306,7 @@ impl CanvasView {
                 self.connecting_from = None;
                 self.dragging = None;
                 self.blank_drag = false;
+                session.end_translation();
             }
 
             // 单击：选择工具选中/取消选中；放置工具生成默认大小的形状。
@@ -340,6 +335,13 @@ impl CanvasView {
                     Tool::Connect => {}
                 }
             }
+        }
+        // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
+        if !primary_down || !ui.ctx().input(|i| i.focused) {
+            self.connecting_from = None;
+            self.dragging = None;
+            self.blank_drag = false;
+            session.end_translation();
         }
         self.suppress_click = false;
 
@@ -379,6 +381,22 @@ impl CanvasView {
             }
         }
         None
+    }
+
+    /// 连线两端仅允许形状；跳过箭头但保留从顶层向下的形状顺序。
+    fn hit_shape(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
+        session
+            .doc()
+            .elements()
+            .iter_rev()
+            .find_map(|element| match &element.kind {
+                ElementKind::Shape { bounds, .. }
+                    if bounds.contains(lineto_geom::Point::new(x, y)) =>
+                {
+                    Some(element.id)
+                }
+                _ => None,
+            })
     }
 
     /// 网格。参照 Excalidraw 的 `strokeGrid`：
@@ -463,9 +481,9 @@ impl CanvasView {
 
                     match shape.kind {
                         ShapeKind::Ellipse => {
-                            let radius = rect.width().min(rect.height()) / 2.0;
-                            painter.circle_filled(rect.center(), radius, fill);
-                            painter.circle_stroke(rect.center(), radius, stroke);
+                            let radii = rect.size() / 2.0;
+                            painter.add(egui::Shape::ellipse_filled(rect.center(), radii, fill));
+                            painter.add(egui::Shape::ellipse_stroke(rect.center(), radii, stroke));
                         }
                         ShapeKind::Diamond => {
                             let points = vec![
@@ -572,3 +590,7 @@ fn align_to_pixel(value: f32, pixels_per_point: f64) -> f32 {
     }
     (value * ppp).round() / ppp
 }
+
+#[cfg(test)]
+#[path = "canvas_tests.rs"]
+mod tests;

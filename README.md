@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-骨架阶段：目录结构和技术栈已确定，功能尚未实现。
+阶段 0 技术验证：已有桌面画布、形状放置、选择移动、连线、缩放和平移。保存/打开、文字编辑、撤销界面接线尚未实现；桌面交互验收状态见[最新修复记录](docs/changes/2026-12-18-audit-eight-defects.md)。
 
 - 技术路线：egui 优先（见 `docs/proposals/2026-12-16-initial-vision.md`）
 - 目标平台：Windows 优先，保留跨平台能力
@@ -37,7 +37,7 @@ Workspace 多 crate，分层参照 [CADCraft](refs/rust/cadcraft)。**只有 `li
 
 ## 开发
 
-需要 Rust stable（MSVC 工具链）和 Python 3.12+（流程脚本）。
+需要 Rust 1.95+（Windows 使用 MSVC 工具链）和 Python 3.12+（流程脚本）。
 
 ```bash
 bash scripts/check-all.sh                # 提交前门禁：格式化、clippy、测试、分层、docs、流程文档

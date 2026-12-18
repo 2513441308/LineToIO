@@ -17,8 +17,12 @@ allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-th
 allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto-theme"
 
 for crate in "${!allowed[@]}"; do
-  deps=$(cargo tree -p "$crate" --depth 1 --prefix none 2>/dev/null \
-         | grep -oE '^lineto-[a-z]+|^lineto v' | sed 's/ v$//' | sort -u)
+  if ! tree=$(cargo tree --locked -p "$crate" --depth 1 --prefix none); then
+    echo "FAIL  $crate 无法解析依赖，分层检查未完成"
+    fail=$((fail+1))
+    continue
+  fi
+  deps=$(printf '%s\n' "$tree" | grep -oE '^lineto-[a-z]+|^lineto v' | sed 's/ v$//' | sort -u)
   for dep in $deps; do
     [ "$dep" = "$crate" ] && continue
     case " ${allowed[$crate]} " in
@@ -32,8 +36,13 @@ for crate in "${!allowed[@]}"; do
 done
 
 # 除 ui 和 apps/lineto 外，任何 crate 都不应引入 egui。
-for crate in lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
-  if cargo tree -p "$crate" 2>/dev/null | grep -qE '^\W*egui v'; then
+for crate in lineto-theme lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
+  if ! tree=$(cargo tree --locked -p "$crate"); then
+    echo "FAIL  $crate 无法解析依赖，egui 隔离检查未完成"
+    fail=$((fail+1))
+    continue
+  fi
+  if printf '%s\n' "$tree" | grep -qE '^\W*egui v'; then
     echo "FAIL  $crate 引入了 egui，只有 lineto-ui 可以使用"
     fail=$((fail+1))
   fi

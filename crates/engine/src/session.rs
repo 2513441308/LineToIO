@@ -34,6 +34,13 @@ pub struct Session {
     doc: Document,
     history: History,
     selection: Selection,
+    translation: Option<Translation>,
+}
+
+#[derive(Debug)]
+struct Translation {
+    id: ElementId,
+    recorded: bool,
 }
 
 impl Default for Session {
@@ -48,6 +55,7 @@ impl Session {
             doc: Document::new(),
             history: History::new(crate::history::DEFAULT_LIMIT),
             selection: Selection::default(),
+            translation: None,
         }
     }
 
@@ -67,9 +75,45 @@ impl Session {
         &self.history
     }
 
-    /// 执行命令。修改文档前自动记录快照。
+    /// 开始单个形状的拖动。首次有效位移才记录快照；未移动不影响重做。
+    /// 随后的同一形状 Translate 合并为一步，其他命令自动结束合并。
+    pub fn begin_translation(&mut self, id: ElementId) {
+        self.translation = self
+            .doc
+            .elements()
+            .get(id)
+            .filter(|e| e.is_shape())
+            .map(|_| Translation {
+                id,
+                recorded: false,
+            });
+    }
+
+    /// 结束拖动，保留当前位置；后续位移作为独立操作记录。
+    pub fn end_translation(&mut self) {
+        self.translation = None;
+    }
+
+    /// 执行命令。有效修改前自动记录快照；拖动中的位移共享首次快照。
     pub fn execute(&mut self, command: Command) {
-        self.history.record(self.doc.clone());
+        let grouped = matches!((&self.translation, &command),
+            (Some(translation), Command::Translate { ids, .. }) if ids.as_slice() == [translation.id]);
+        if !grouped {
+            self.end_translation();
+        }
+        if !self.changes_document(&command) {
+            return;
+        }
+        if !self
+            .translation
+            .as_ref()
+            .is_some_and(|translation| translation.recorded)
+        {
+            self.history.record(self.doc.clone());
+            if let Some(translation) = &mut self.translation {
+                translation.recorded = true;
+            }
+        }
         match command {
             Command::AddShape {
                 kind,
@@ -134,7 +178,33 @@ impl Session {
         }
     }
 
+    /// 只有真正改变文档的命令才能消耗历史、使重做失效。
+    fn changes_document(&self, command: &Command) -> bool {
+        use lineto_doc::ElementKind;
+        match command {
+            Command::AddShape { .. } => true,
+            Command::Connect { from, to } => {
+                from != to
+                    && [from, to]
+                        .into_iter()
+                        .all(|id| self.doc.elements().get(*id).is_some_and(|e| e.is_shape()))
+            }
+            Command::SetText { id, text } => matches!(
+                self.doc.elements().get(*id).map(|e| &e.kind),
+                Some(ElementKind::Shape { text: existing, .. }) if existing != text
+            ),
+            Command::Delete { ids } => ids.iter().any(|id| self.doc.elements().get(*id).is_some()),
+            Command::Translate { ids, dx, dy } => ids.iter().any(|id| {
+                matches!(self.doc.elements().get(*id).map(|e| &e.kind),
+                    Some(ElementKind::Shape { bounds, .. }) if
+                        bounds.min_x + dx != bounds.min_x || bounds.min_y + dy != bounds.min_y ||
+                        bounds.max_x + dx != bounds.max_x || bounds.max_y + dy != bounds.max_y)
+            }),
+        }
+    }
+
     pub fn undo(&mut self) {
+        self.end_translation();
         if let Some(previous) = self.history.undo(&self.doc) {
             self.doc = previous;
             self.selection.clear();
@@ -142,9 +212,187 @@ impl Session {
     }
 
     pub fn redo(&mut self) {
+        self.end_translation();
         if let Some(next) = self.history.redo(&self.doc) {
             self.doc = next;
             self.selection.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lineto_doc::{ElementKind, ShapeKind, Style};
+    use lineto_geom::Rect;
+
+    fn add_shape(session: &mut Session, x: f64) -> ElementId {
+        session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds: Rect::new(x, 100.0, x + 140.0, 164.0),
+            style: Style::default(),
+        });
+        session.selection().ids()[0]
+    }
+
+    #[test]
+    fn connect_rejects_missing_self_and_arrow_endpoints_without_history() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        let b = add_shape(&mut session, 400.0);
+        session.execute(Command::Connect { from: a, to: b });
+        let arrow = session.doc().elements().iter().last().map(|e| e.id);
+        assert!(arrow.is_some());
+        for (from, to) in [(a, a), (a, ElementId(999)), (ElementId(999), b)]
+            .into_iter()
+            .chain(arrow.into_iter().flat_map(|id| [(id, b), (a, id)]))
+        {
+            session.execute(Command::Connect { from, to });
+            assert_eq!(session.doc().elements().len(), 3);
+        }
+        session.undo();
+        assert_eq!(session.doc().elements().len(), 2);
+        assert!(session.history().can_redo());
+        session.execute(Command::Connect { from: a, to: a });
+        assert!(session.history().can_redo());
+        session.redo();
+        assert_eq!(session.doc().elements().len(), 3);
+        session.execute(Command::Delete { ids: vec![a] });
+        assert_eq!(session.doc().elements().len(), 1);
+        assert!(session.doc().elements().iter().all(|e| e.is_shape()));
+    }
+
+    #[test]
+    fn no_op_commands_preserve_redo_and_do_not_add_undo_steps() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 10.0,
+            dy: 0.0,
+        });
+        session.undo();
+        for command in [
+            Command::Translate {
+                ids: vec![a],
+                dx: 0.0,
+                dy: 0.0,
+            },
+            Command::Translate {
+                ids: vec![ElementId(999)],
+                dx: 10.0,
+                dy: 0.0,
+            },
+            Command::Translate {
+                ids: vec![],
+                dx: 10.0,
+                dy: 0.0,
+            },
+            Command::SetText {
+                id: a,
+                text: String::new(),
+            },
+            Command::SetText {
+                id: ElementId(999),
+                text: "missing".into(),
+            },
+            Command::Delete {
+                ids: vec![ElementId(999)],
+            },
+            Command::Delete { ids: vec![] },
+        ] {
+            session.execute(command);
+            assert!(session.history().can_redo());
+        }
+        session.redo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, .. }) if bounds.min_x == 110.0));
+        session.undo();
+        session.undo();
+        assert!(session.doc().is_empty());
+        assert!(!session.history().can_undo());
+    }
+
+    #[test]
+    fn translation_gesture_is_one_undo_step_even_after_205_frames() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        session.begin_translation(a);
+        for _ in 0..205 {
+            session.execute(Command::Translate {
+                ids: vec![a],
+                dx: 1.0,
+                dy: 0.0,
+            });
+        }
+        session.end_translation();
+        session.undo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, .. }) if bounds.min_x == 100.0));
+        session.redo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, .. }) if bounds.min_x == 305.0));
+        session.undo();
+        session.undo();
+        assert!(session.doc().is_empty());
+    }
+
+    #[test]
+    fn separate_gestures_and_commands_have_separate_history() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        session.begin_translation(a);
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 10.0,
+            dy: 0.0,
+        });
+        session.end_translation();
+        session.begin_translation(a);
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 20.0,
+            dy: 0.0,
+        });
+        // A different command must close an unfinished gesture too.
+        session.execute(Command::SetText {
+            id: a,
+            text: "kept separate".into(),
+        });
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 30.0,
+            dy: 0.0,
+        });
+        session.undo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, text, .. }) if bounds.min_x == 130.0 && text == "kept separate"));
+        session.undo();
+        session.undo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, text, .. }) if bounds.min_x == 110.0 && text.is_empty()));
+        session.undo();
+        assert!(matches!(session.doc().elements().get(a).map(|e| &e.kind),
+            Some(ElementKind::Shape { bounds, .. }) if bounds.min_x == 100.0));
+    }
+
+    #[test]
+    fn empty_translation_gesture_preserves_redo() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 10.0,
+            dy: 0.0,
+        });
+        session.undo();
+        session.begin_translation(a);
+        session.execute(Command::Translate {
+            ids: vec![a],
+            dx: 0.0,
+            dy: 0.0,
+        });
+        session.end_translation();
+        assert!(session.history().can_redo());
     }
 }

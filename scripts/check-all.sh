@@ -22,7 +22,7 @@ run() {
 run "cargo fmt"        cargo fmt --all --check
 run "cargo clippy"     cargo clippy --quiet --all-targets
 run "cargo test"       cargo test --quiet
-run "crate 分层"       bash scripts/check-layers.sh
+run "crate 分层"       bash -c 'bash scripts/check-layers-test.sh && bash scripts/check-layers.sh'
 run "docs 文档"        python scripts/check-docs.py
 run "流程文档"         python project-development/scripts/check_skill.py
 

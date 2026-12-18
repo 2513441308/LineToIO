@@ -35,6 +35,7 @@
 | `changes/` | `2026-12-17-stage0-egui-canvas.md` 阶段 0：egui 画布 | 部分完成 |
 | `changes/` | `2026-12-17-foundation-theme-grid.md` 地基：主题、网格、缩放、内存 | 已完成 |
 | `changes/` | `2026-12-17-ui-polish-round2.md` 界面打磨第二轮 | 已完成，视觉项待确认 |
+| `changes/` | `2026-12-18-audit-eight-defects.md` 八项审查缺陷修复 | 六项门禁通过，桌面验收受阻 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 当前状态交接 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |

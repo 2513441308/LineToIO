@@ -1,0 +1,343 @@
+use super::*;
+
+fn add_shape(session: &mut Session, kind: ShapeKind, x: f64) -> ElementId {
+    session.execute(Command::AddShape {
+        kind,
+        bounds: Rect::new(x, 100.0, x + 140.0, 164.0),
+        style: Style::default(),
+    });
+    session.selection().ids()[0]
+}
+
+fn shape_x(session: &Session, id: ElementId) -> f64 {
+    session
+        .doc()
+        .elements()
+        .get(id)
+        .map_or(f64::NAN, |e| e.bounds().min_x)
+}
+
+fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(ERect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+        events,
+        ..Default::default()
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn frame(
+    ctx: &egui::Context,
+    view: &mut CanvasView,
+    session: &mut Session,
+    tool: Tool,
+    events: Vec<egui::Event>,
+) {
+    ctx.run_ui(raw_input(events), |ui| {
+        egui::CentralPanel::no_frame()
+            .show(ui, |ui| view.show(ui, session, &Toolbar { active: tool }));
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn switching_zoom_controls_during_animation_preserves_visible_center() {
+    for action in [0, 1, 2] {
+        let mut view = CanvasView::new();
+        view.viewport_size = (1000.0, 700.0);
+        view.set_zoom_target_at(900.0, 200.0, 2.0);
+        view.tick_zoom(1.0 / 60.0);
+        let before = view.to_doc(500.0, 350.0);
+        match action {
+            0 => view.nudge_zoom(1.25),
+            1 => view.nudge_zoom(0.8),
+            _ => view.reset_zoom(),
+        }
+        for _ in 0..90 {
+            view.tick_zoom(1.0 / 60.0);
+            let after = view.to_doc(500.0, 350.0);
+            assert!((before.0 - after.0).abs() < 1e-8);
+            assert!((before.1 - after.1).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn wheel_pan_and_zoom_limits_preserve_their_anchor() {
+    let mut view = CanvasView::new();
+    view.set_zoom_target_at(730.0, 220.0, 2.0);
+    let before = view.to_doc(730.0, 220.0);
+    view.tick_zoom(0.02);
+    view.pan(egui::vec2(20.0, 10.0));
+    let after_pan = view.to_doc(730.0, 220.0);
+    for _ in 0..90 {
+        view.tick_zoom(0.02);
+    }
+    let after = view.to_doc(730.0, 220.0);
+    assert!((after_pan.0 - after.0).abs() < 1e-8);
+    assert!((after_pan.1 - after.1).abs() < 1e-8);
+    assert!(after.0 < before.0);
+    for factor in [1e9, 1e-9] {
+        let anchor = view.to_doc(730.0, 220.0);
+        view.set_zoom_target_at(730.0, 220.0, factor);
+        for _ in 0..90 {
+            view.tick_zoom(0.02);
+        }
+        let after = view.to_doc(730.0, 220.0);
+        assert!((anchor.0 - after.0).abs() < 1e-8);
+        assert!((anchor.1 - after.1).abs() < 1e-8);
+        assert!((MIN_ZOOM..=MAX_ZOOM).contains(&view.zoom));
+    }
+}
+
+#[test]
+fn ellipse_paint_uses_both_radii_and_meets_connector() {
+    for zoom in [0.5, 1.0, 2.0] {
+        let ctx = egui::Context::default();
+        let mut session = Session::new();
+        let a = add_shape(&mut session, ShapeKind::Ellipse, 100.0);
+        let b = add_shape(&mut session, ShapeKind::Rect, 400.0);
+        session.execute(Command::Connect { from: a, to: b });
+        let mut view = CanvasView::new();
+        view.zoom = zoom;
+        let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
+            view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+        });
+        // No GPU in this test: acknowledge texture deltas before assertions can unwind.
+        output.textures_delta.clear();
+        let ellipses: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Ellipse(shape) => Some(shape),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ellipses.len(), 2, "ellipse fill and stroke must be present");
+        for ellipse in ellipses {
+            assert_eq!(
+                ellipse.radius,
+                egui::vec2(70.0 * zoom as f32, 32.0 * zoom as f32)
+            );
+            assert_eq!(ellipse.center.x + ellipse.radius.x, (240.0 * zoom) as f32);
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn canvas_drag_is_one_history_step_and_updates_arrow_display() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
+    session.execute(Command::Connect { from: a, to: b });
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    for i in 0..206 {
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(egui::pos2(
+                180.0 + i as f32,
+                132.0,
+            ))],
+        );
+    }
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(egui::pos2(385.0, 132.0), false)],
+    );
+    let moved_x = shape_x(&session, a);
+    assert!(moved_x > 250.0);
+    assert_eq!(shape_x(&session, b), 600.0);
+    let display = lineto_render::build(session.doc(), &[]);
+    assert!(display.items.iter().any(|item| matches!(item,
+        DisplayItem::Arrow(arrow) if arrow.start.x == moved_x + 140.0 && arrow.end.x == 600.0)));
+    session.undo();
+    assert_eq!(shape_x(&session, a), 100.0);
+    session.redo();
+    assert_eq!(shape_x(&session, a), moved_x);
+    // A subsequent ordinary command must not be merged into the released drag.
+    session.execute(Command::Translate {
+        ids: vec![a],
+        dx: 1.0,
+        dy: 0.0,
+    });
+    session.undo();
+    assert_eq!(shape_x(&session, a), moved_x);
+}
+
+#[test]
+fn connect_tool_ignores_arrow_but_select_tool_can_select_it() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
+    session.execute(Command::Connect { from: a, to: b });
+    let on_arrow = egui::pos2(400.0, 132.0);
+    assert!(
+        view.hit_test(&session, on_arrow.x as f64, on_arrow.y as f64)
+            .and_then(|id| session.doc().elements().get(id))
+            .is_some_and(|e| e.is_arrow())
+    );
+    frame(&ctx, &mut view, &mut session, Tool::Connect, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(on_arrow), button(on_arrow, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(egui::pos2(410.0, 132.0))],
+    );
+    assert_eq!(view.connecting_from, None);
+    let end = egui::pos2(670.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(end), button(end, false)],
+    );
+    assert_eq!(session.doc().elements().len(), 3);
+}
+
+#[test]
+fn valid_fast_connection_uses_press_origin_and_follows_move_and_delete() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
+    frame(&ctx, &mut view, &mut session, Tool::Connect, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(670.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![button(end, false)],
+    );
+    assert_eq!(session.doc().elements().len(), 3);
+    session.execute(Command::Translate {
+        ids: vec![a],
+        dx: 10.0,
+        dy: 0.0,
+    });
+    let display = lineto_render::build(session.doc(), &[]);
+    assert!(display.items.iter().any(|item| matches!(item,
+        DisplayItem::Arrow(arrow) if arrow.start.x == 250.0 && arrow.end.x == 600.0)));
+    session.execute(Command::Delete { ids: vec![b] });
+    assert_eq!(session.doc().elements().len(), 1);
+    assert_eq!(view.connecting_from, None);
+}
+
+#[test]
+fn drag_interruptions_finish_history_group_without_losing_position() {
+    for interruption in [0, 1, 2] {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut session = Session::new();
+        let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+        let start = egui::pos2(170.0, 132.0);
+        let end = egui::pos2(210.0, 132.0);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        let moved_x = shape_x(&session, id);
+        assert!(moved_x > 100.0);
+        match interruption {
+            0 => frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                Tool::Select,
+                vec![button(end, false), egui::Event::PointerGone],
+            ),
+            1 => frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                Tool::Place(ShapeKind::Rect),
+                vec![],
+            ),
+            _ => frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                Tool::Select,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+        }
+        assert_eq!(view.dragging, None);
+        session.execute(Command::Translate {
+            ids: vec![id],
+            dx: 1.0,
+            dy: 0.0,
+        });
+        session.undo();
+        assert_eq!(shape_x(&session, id), moved_x);
+        session.undo();
+        assert_eq!(shape_x(&session, id), 100.0);
+    }
+}

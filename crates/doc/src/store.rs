@@ -69,9 +69,21 @@ impl ElementStore {
 
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
-        let mut iter = self.items.iter();
-        let first = iter.next()?.bounds();
-        Some(iter.fold(first, |acc, e| acc.union(e.bounds())))
+        let mut bounds = self.items.iter().map(|element| match &element.kind {
+            crate::ElementKind::Shape { bounds, .. } => *bounds,
+            crate::ElementKind::Arrow {
+                from,
+                to,
+                from_anchor,
+                to_anchor,
+                ..
+            } => {
+                let (start, end) = self.resolve_arrow(*from, *to, *from_anchor, *to_anchor);
+                lineto_geom::Rect::from_points(start, end)
+            }
+        });
+        let first = bounds.next()?;
+        Some(bounds.fold(first, |acc, rect| acc.union(rect)))
     }
 
     /// 解析箭头两端当前的实际坐标（形状锚点会随形状移动）。
@@ -100,4 +112,68 @@ fn anchor_point(bounds: lineto_geom::Rect, anchor: lineto_geom::Point) -> lineto
         bounds.min_x + bounds.width() * anchor.x,
         bounds.min_y + bounds.height() * anchor.y,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Document, ElementKind, ShapeKind, Style};
+    use lineto_geom::{Point, Rect};
+
+    #[test]
+    fn connected_bounds_use_resolved_endpoints_and_follow_shapes() {
+        for x in [100.0, -1000.0] {
+            let mut doc = Document::new();
+            let a = doc.alloc_id();
+            let b = doc.alloc_id();
+            for (id, x) in [(a, x), (b, x + 300.0)] {
+                doc.add(Element {
+                    id,
+                    kind: ElementKind::Shape {
+                        kind: ShapeKind::Rect,
+                        bounds: Rect::new(x, 100.0, x + 140.0, 164.0),
+                        text: String::new(),
+                    },
+                    style: Style::default(),
+                    z: 0,
+                });
+            }
+            let arrow = doc.alloc_id();
+            doc.add(Element {
+                id: arrow,
+                kind: ElementKind::Arrow {
+                    from: a,
+                    to: b,
+                    from_anchor: Point::new(1.0, 0.5),
+                    to_anchor: Point::new(0.0, 0.5),
+                    label: String::new(),
+                },
+                style: Style::default(),
+                z: 0,
+            });
+            assert_eq!(
+                doc.elements().bounds(),
+                Some(Rect::new(x, 100.0, x + 440.0, 164.0))
+            );
+            if let Some(Element {
+                kind: ElementKind::Shape { bounds, .. },
+                ..
+            }) = doc.elements_mut().get_mut(a)
+            {
+                bounds.min_y += 200.0;
+                bounds.max_y += 200.0;
+            }
+            assert_eq!(
+                doc.elements().bounds(),
+                Some(Rect::new(x, 100.0, x + 440.0, 364.0))
+            );
+            doc.delete(a);
+            assert_eq!(
+                doc.elements().bounds(),
+                Some(Rect::new(x + 300.0, 100.0, x + 440.0, 164.0))
+            );
+            doc.delete(b);
+            assert_eq!(doc.elements().bounds(), None);
+        }
+    }
 }
