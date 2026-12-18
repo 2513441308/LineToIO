@@ -26,11 +26,11 @@
 | `proposals/` | `2026-12-16-initial-vision.md` 初创设想草案 | 部分确认 |
 | `proposals/` | `2026-12-17-intent-confirmation.md` 需求确认单 | 部分确认，D1–D6 待答 |
 | `proposals/` | `2026-12-18-drawing-capabilities.md` | 模块地图已确认 |
-| `proposals/` | `2026-12-18-shape-style.md` | 规格草稿，待审 |
-| `proposals/` | `2026-12-18-shape-transform.md` | 规格草稿，待审 |
-| `proposals/` | `2026-12-18-text-editing.md` | 规格草稿，待审 |
-| `proposals/` | `2026-12-18-connectors.md` | 规格草稿，待审 |
-| `proposals/` | `2026-12-18-desktop-verification.md` | 规格草稿，待审 |
+| `proposals/` | `2026-12-18-shape-style.md` | 规格已确认，实施计划待审 |
+| `proposals/` | `2026-12-18-shape-transform.md` | 规格已确认，实施计划待审 |
+| `proposals/` | `2026-12-18-text-editing.md` | 规格已确认，实施计划待审 |
+| `proposals/` | `2026-12-18-connectors.md` | 规格已确认，实施计划待审 |
+| `proposals/` | `2026-12-18-desktop-verification.md` | 规格已确认，实施计划待审 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |

@@ -1,6 +1,6 @@
 # 规格增量 · text-editing · V1
 
-- 状态：草稿（能力范围已确认，输入提交约定待审）
+- 状态：已确认（2026-12-18 用户确认具体规格）；尚未实施。
 - 日期：2026-12-18
 - 依赖：[shape-style](2026-12-18-shape-style.md)、[shape-transform](2026-12-18-shape-transform.md)、[共用约束](2026-12-18-drawing-capabilities.md)
 
