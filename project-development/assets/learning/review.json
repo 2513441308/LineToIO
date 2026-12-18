@@ -1,0 +1,14 @@
+{
+  "candidate_sha256": "替换为候选的 sha256",
+  "authorization": "D8",
+  "reviewer": "reviewer-b",
+  "conclusion": "复查当次预期和独立读取结果后，同意用于当前模块和版本。",
+  "evidence": [
+    {
+      "kind": "independent-check",
+      "producer": "runner",
+      "file": "outcome.json",
+      "sha256": "替换为证据文件的 SHA-256"
+    }
+  ]
+}

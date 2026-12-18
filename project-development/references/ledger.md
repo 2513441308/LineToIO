@@ -44,7 +44,15 @@ python scripts/ledger.py scope.json mark work.db A1.empty VERIFIED "运行编号
 
 每次 mark 后跟进 next 指定编号。任务未做完就继续，受阻时登记 BLOCKED 并选其他可行项。解除后显式重开。重开前置会连带重开已通过的依赖项。没有可执行项时检查剩余阻塞与外部决定，不能据空队列判定完成。由调用方持续调度，脚本本身只返回下一项。
 
+## 中断与权限恢复
+
+执行 `python scripts/ledger.py scope.json resume work.db`。原件尚未读完时返回下一页，按原流程 ack。读完后核对 approval、pending、corrections、next；有 next_offset 就带 `--offset 数字` 继续，分页时 review 变化需从头重读。pending 是当前未验项，corrections 是最近优先的重开和阻塞历史。对照最新用户原话、在途动作和真实产物，核实原授权是否适用。
+
+受阻时 mark 为 BLOCKED，备注写明原因、欠验步骤、负责人和解除条件。新反馈追加到历史且保留阻塞，解除后用 mark 显式设为 REOPENED 并写明依据。禁止跳过重开直接标为 VERIFIED。状态与历史或页码不一致时先恢复可信记录。
+
 ## 全局结案检查
+
+计划在 start 前按[原操作验收](execution.md#按原操作验收)填写 outcomes，包含所有普通编号和 GLOBAL。普通观察须绑定当前 review，修复编号的每个 after 也须带相同 review。全局检查独立采集跨项结果，与各项使用不同的观察文件和输出内容。
 
 全部局部项处于 VERIFIED 时返回 GLOBAL_REVIEW。按[执行检查](execution.md)从可信运行器取得实际候选的 SHA-256 标识，单独运行跨项验收。使用与执行检查相同的证据结构，在报告顶层加上最新返回的 baseline 和 review。results 必须恰好包含所有任务、子项及额外的 GLOBAL，整体验收证据须独立。示意结构如下，省略的编号必须按实际补齐。
 
@@ -54,8 +62,8 @@ python scripts/ledger.py scope.json mark work.db A1.empty VERIFIED "运行编号
   "baseline": "总账返回的范围摘要",
   "review": "总账返回的审阅摘要",
   "results": {
-    "A1": {"passed":true,"exit_code":0,"checked":1,"artifact":"a1.txt","sha256":"实际文件摘要"},
-    "GLOBAL": {"passed":true,"exit_code":0,"checked":1,"artifact":"all.txt","sha256":"整体实测摘要"}
+    "A1": {"passed":true,"exit_code":0,"checked":1,"artifact":"a1.json","sha256":"观察文件摘要"},
+    "GLOBAL": {"passed":true,"exit_code":0,"checked":1,"artifact":"all.json","sha256":"整体观察摘要"}
   }
 }
 ```

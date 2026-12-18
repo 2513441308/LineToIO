@@ -1,0 +1,16 @@
+{
+  "id": "export-readback",
+  "kind": "outcome",
+  "task": "export-v1",
+  "source": "run-17",
+  "authorization": "D7",
+  "submitted_by": "developer-a",
+  "observation": "导出回执报告成功，仍需核对本次文件的实际内容和行数。",
+  "proposal": {
+    "scope": "export",
+    "version": "v2",
+    "lesson": "由独立观察者核对本次文件内容和可读行数。",
+    "applies_when": "任务要求生成内容已知的非空数据文件。",
+    "counterexample": "允许只有表头的空查询，无需强制最少一行。"
+  }
+}

@@ -130,7 +130,7 @@ def compare_effect(root, mode, path, expected, label):
             f"{label}: effect mismatch")
 
 
-def check_repair(root, key, spec, observation, build):
+def check_repair(root, key, spec, observation, build, review=None):
     cases = spec["cases"]
     require(isinstance(cases, dict) and cases and isinstance(observation, dict)
             and cases.keys() == observation.keys(), f"{key}: replay cases differ")
@@ -151,6 +151,9 @@ def check_repair(root, key, spec, observation, build):
         pair = observation[case_id]
         for phase, runtime in (("before", old), ("after", new)):
             run = pair[phase]
+            if review is not None and phase == "after":
+                require(run.get("review") == review, f"{label}: stale repair observation")
+            require(run.get("status", "observed") == "observed", f"{label}: run not observed")
             for field in ("entry", "environment", "input_sha256"):
                 require(filled(case[field]) and run[field] == case[field],
                         f"{label}: {phase} {field} differs")
@@ -164,6 +167,22 @@ def check_repair(root, key, spec, observation, build):
             target = case["before"] if phase == "before" else case["expected"]
             compare_effect(root, case["mode"], run["output"], target, f"{label} {phase}")
     require(roles == {"defect", "control"}, f"{key}: require defect and normal control")
+
+
+def check_outcome(root, artifact, key, spec, candidate, review):
+    require(isinstance(spec, dict) and isinstance(spec.get("steps"), list)
+            and spec["steps"] and all(map(filled, spec["steps"]))
+            and filled(spec.get("environment")), f"{key}: missing original scenario")
+    observed = read_json(artifact)
+    require(observed.get("id") == key and observed.get("candidate") == candidate
+            and observed.get("review") == review, f"{key}: stale observation")
+    require(observed.get("status") == "observed" and observed.get("steps") == spec["steps"]
+            and observed.get("environment") == spec["environment"], f"{key}: scenario not exercised")
+    output = evidence_path(root, observed["output"])
+    require(output != artifact and file_digest(output) == observed["output_sha256"],
+            f"{key}: changed observation")
+    compare_effect(root, spec["mode"], observed["output"], spec["expected"], key)
+    return observed["output_sha256"]
 
 
 def check_report(path, candidate, rules, plan=None, manifest=None, report=None):
@@ -182,19 +201,31 @@ def check_report(path, candidate, rules, plan=None, manifest=None, report=None):
         build = read_json(manifest)
         require(build["candidate"] == candidate, "wrong build candidate")
     require(report["candidate"] == candidate, "verify: stale candidate")
+    outcomes = (plan or {}).get("outcomes", {})
+    require(isinstance(outcomes, dict) and outcomes.keys() == rules.keys() - repairs.keys(),
+            "verify: define outcomes for every non-repair criterion, including GLOBAL")
+    observed_hashes = {}
     results = report["results"]
     require(isinstance(results, dict) and results.keys() == rules.keys(),
             "verify: evidence IDs differ")
     for key, result in results.items():
         require(isinstance(result, dict) and type(result["exit_code"]) is int
                 and result["exit_code"] == 0 and type(result["checked"]) is int
-                and result["checked"] > 0 and result["passed"] is True,
+                and result["checked"] > 0 and result["passed"] is True
+                and result.get("status", "passed") == "passed",
                 f"verify: failed or empty check {key}")
         artifact = evidence_path(report_root, result["artifact"])
         require(artifact.stat().st_size > 0 and file_digest(artifact) == result["sha256"],
                 f"verify: evidence changed {key}")
         if key in repairs:
-            check_repair(report_root, key, repairs[key], read_json(artifact), build)
+            require(result["checked"] >= len(repairs[key]["cases"]), f"{key}: partial repair checks")
+            check_repair(report_root, key, repairs[key], read_json(artifact), build, report.get("review"))
+        else:
+            observed_hashes[key] = check_outcome(report_root, artifact, key, outcomes[key],
+                                                 candidate, report.get("review"))
+    if "GLOBAL" in observed_hashes:
+        overall = observed_hashes.pop("GLOBAL")
+        require(overall not in observed_hashes.values(), "use independent global output")
 
 
 def main():
@@ -213,6 +244,7 @@ def main():
         parser.error("finish requires --report")
     try:
         plan = read_json(args.baseline)
+        require("scope_sha256" not in plan, "scope: use host_gate.py to check the linked ledger")
         check_plan(plan, read_json(args.state), args.action)
         candidate = snapshot(args.repo, plan, args.target)
         if args.action == "finish":

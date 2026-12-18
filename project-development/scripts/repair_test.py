@@ -39,12 +39,12 @@ def exercise(root):
     spec = {"basis": "preserve input bytes", "old_runtime": file_digest(root / "old"), "cases": cases}
     plan = {"kind": "repair", "repairs": {"R1": spec}}
 
-    def verify():
+    def verify(review=None):
         evidence = root / "pair.json"
         write(evidence, observations)
         result = {"exit_code": 0, "passed": True, "checked": 2,
                   "artifact": evidence.name, "sha256": file_digest(evidence)}
-        write(report, {"candidate": candidate, "results": {"R1": result}})
+        write(report, {"candidate": candidate, "results": {"R1": result}, "review": review})
         check_report(report, candidate, {"R1": "preserve"}, plan, build)
 
     def reject(reason):
@@ -98,6 +98,17 @@ def exercise(root):
     reject("effect mismatch")
     write(root / "defect-after", {"visible": True})
     verify()
+    for pair in observations.values():
+        pair["after"]["review"] = "old"
+    try:
+        verify("new")
+    except Gap as error:
+        assert "stale repair observation" in str(error)
+    else:
+        raise AssertionError("accepted pre-feedback repair evidence")
+    for pair in observations.values():
+        pair["after"]["review"] = "new"
+    verify("new")
     print("repair checks passed")
 
 

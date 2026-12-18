@@ -29,14 +29,30 @@ python scripts/execution_check.py verify ../audit/baseline.json ../audit/state.j
 python scripts/execution_check.py finish ../audit/baseline.json ../audit/state.json --repo ../repo --report ../audit/report.json
 ```
 
-报告由独立运行器按真实结果生成。示意值需替换，artifact 相对报告目录，sha256 为证据文件字节的 SHA-256 十六进制摘要。测试框架须提供实际执行数量和判定；跳过或未采集到结果时保留未验。
+## 按原操作验收
+
+实施前在基准 outcomes 中给每个普通编号固定 steps、environment、mode、expected。每个独立状态单列编号。下例用切换工具说明，实际使用时与 requirements 同步。涉及总账时把判据放在 scope.json，另加 GLOBAL 的跨项场景；带 scope_sha256 的基准统一经[宿主入口](host.md)检查。修复编号仍用[前后对照](repair.md)。
+
+```json
+{"outcomes":{"R1":{"steps":["选中椭圆","切换箭头","查看侧栏"],"environment":"桌面窗口 100%","mode":"json","expected":{"panel":"arrow","fill_visible":false}}}}
+```
+
+独立运行器从实际入口记录操作和原始输出。每个普通编号的 artifact 指向一份观察 JSON。output 相对报告目录，记录原始输出文件；output_sha256 是其字节摘要。总账观察还须在顶层写入当前 review。先完成逐项核验，取得最新总账摘要后，以该轮为准采集结案证据。发生重开时复核受影响项，禁止给旧证据直接改号。
+
+```json
+{"id":"R1","candidate":"当前候选摘要","status":"observed","steps":["选中椭圆","切换箭头","查看侧栏"],"environment":"桌面窗口 100%","output":"sidebar.json","output_sha256":"原始输出摘要"}
+```
+
+json 模式逐字段比对非空对象并区分类型。sha256 模式的 expected 填写预先独立取得的目标文件摘要。权限受阻、仅看首屏或仅模拟输入时保留原欠验项。观察器应与待测实现独立，真实操作和视觉判断仍需人工或可信运行器复核。运行 `python -B scripts/outcome_test.py` 可在临时项目回放错误侧栏、遗漏步骤和受阻场景。
+
+报告由独立运行器生成。以下沿用导出示例，artifact 相对报告目录，sha256 为观察文件的 SHA-256 十六进制摘要。测试框架提供实际执行数量和判定，跳过或未采集时保留未验。
 
 ```json
 {
   "candidate": "验证前取得的摘要",
   "results": {
-    "R1": {"passed": true, "exit_code": 0, "checked": 1, "artifact": "readback.txt", "sha256": "读回记录摘要"},
-    "R2": {"passed": true, "exit_code": 0, "checked": 1, "artifact": "feedback.txt", "sha256": "提示记录摘要"}
+    "R1": {"passed": true, "exit_code": 0, "checked": 1, "artifact": "readback.json", "sha256": "读回记录摘要"},
+    "R2": {"passed": true, "exit_code": 0, "checked": 1, "artifact": "feedback.json", "sha256": "提示记录摘要"}
   }
 }
 ```
@@ -48,7 +64,7 @@ python scripts/execution_check.py finish ../audit/baseline.json ../audit/state.j
 - 工具执行前由宿主从真实操作提取全部写入目标，并使用受保护的脚本和规则版本。目标无法确定的任意命令需由宿主隔离、限制写权限或另行核查。对只读动作使用只读权限。阶段推进由调度方核验实际证据，不能让执行模型自行改写受保护的基准和报告。
 - 本地提交前可调用 verify 核对范围。提交会改变摘要，持续集成环境应在实际候选重新运行 verify、项目测试和 finish，由仓库设置要求检查成功才允许合入。保证基准提交可用，测试运行前后候选稳定，避免并发改写。用独立来源的脚本和只读基准，避免候选同时修改裁判。
 - 摘要覆盖基准内容、当前提交、Git 索引和差异文件。检查依赖 Git 可见变化，忽略文件、子模块内部、运行环境、外部副作用和检查后发生的改动需另外约束。脚本未监视每次工具调用，也无法鉴别虚构的确认、日志或被同时改写的报告与证据。用可信运行器留存原始结果，人工或独立判据核实业务语义。
-- 实际启用前试一次正常变更和一次越界操作，确认入口确实执行检查并拒绝失败结果。记录仍可绕过的工具与路径。当前 Skill 包仅提供模板与检查程序。
+- 实际启用前试一次正常变更和一次越界操作，确认入口确实执行检查并拒绝失败结果。记录仍可绕过的工具与路径。需要受控文件写入、Git 提交拦截或总账联动时，按[宿主接入手册](host.md)接线。
 
 ## 跨批交付
 

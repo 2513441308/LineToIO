@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+audit=$(git config --get workflow.audit)
+session=$(git config --get workflow.session)
+python_bin=$(git config --get workflow.python || echo python)
+exec "$python_bin" -B "$(dirname "$0")/../../scripts/host_gate.py" "$audit" commit --session "$session"

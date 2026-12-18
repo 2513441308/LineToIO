@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -26,6 +27,9 @@ def replay(path, folder):
                    "synthetic replay requires a general plan; run repair_test.py for repair checks")
     parts = ledger.source_pages(plan, path.parent)
     links, order = ledger.graph(plan, path.parent)
+    plan["outcomes"] = {key: {"steps": ["read " + key], "environment": "simulation",
+                              "mode": "sha256", "expected": hashlib.sha256(key.encode()).hexdigest()}
+                        for key in [*order, "GLOBAL"]}
     database = folder / "replay.db"
     db = sqlite3.connect(database)
     with db:
@@ -53,6 +57,13 @@ def replay(path, folder):
     if restored != original:
         raise AssertionError("source mismatch")
 
+    run("mark", id=order[0], state="BLOCKED", note="permission denied: repeat original action")
+    resumed = run("resume", offset=0)
+    assert resumed["corrections"][0][2] == "BLOCKED"
+    rejected(lambda: run("mark", id=order[0], state="VERIFIED", note="skip"), "reopen")
+    run("feedback", id=order[0], note="still fails")
+    assert run("resume", offset=0)["counts"]["BLOCKED"] == 1
+    run("mark", id=order[0], state="REOPENED", note="permission restored; replay original steps")
     for key in order:
         rejected(lambda: run("finish"), "open tasks")
         result = run("mark", id=key, state="VERIFIED", note="simulated local evidence")
@@ -62,8 +73,12 @@ def replay(path, folder):
     for i, key in enumerate([*order, "GLOBAL"]):
         artifact = folder / f"evidence-{i}.txt"
         artifact.write_bytes(key.encode())
-        results[key] = {"passed": True, "checked": 1, "exit_code": 0, "artifact": artifact.name,
-                        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
+        observation = folder / f"observation-{i}.json"
+        observation.write_text(json.dumps(dict(id=key, candidate=candidate, review=result["review"],
+            steps=["read " + key], environment="simulation", status="observed", output=artifact.name,
+            output_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())), encoding="utf8")
+        results[key] = {"passed": True, "checked": 1, "exit_code": 0, "artifact": observation.name,
+                        "sha256": hashlib.sha256(observation.read_bytes()).hexdigest()}
     data = {"baseline": result["baseline"], "review": result["review"],
             "candidate": candidate, "results": results}
     report.write_text(json.dumps(data), encoding="utf8")
@@ -73,8 +88,18 @@ def replay(path, folder):
 
     if finish()["status"] != "COMPLETED":
         raise AssertionError("complete report rejected")
+    with closing(sqlite3.connect(database)) as check, check:
+        check.execute("UPDATE readings SET page=? WHERE page=1", (len(parts) + 1,))
+    rejected(finish, "missing page records")
+    with closing(sqlite3.connect(database)) as check, check:
+        check.execute("UPDATE readings SET page=1 WHERE page=?", (len(parts) + 1,))
     run("feedback", id=order[-1], note="new observation")
     rejected(finish, "open tasks")
+    with closing(sqlite3.connect(database)) as check, check:
+        check.execute("UPDATE work SET state='VERIFIED' WHERE id=?", (order[-1],))
+    rejected(finish, "work differs from history")
+    with closing(sqlite3.connect(database)) as check, check:
+        check.execute("UPDATE work SET state='REOPENED' WHERE id=?", (order[-1],))
     run("mark", id=order[-1], state="VERIFIED", note="simulated recheck")
     rejected(finish, "stale scope")
     print(f"Simulation passed: {len(order)} tasks, {len(parts)} pages, {len(original)} bytes")

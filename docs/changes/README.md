@@ -17,3 +17,4 @@
   - `2026-12-18-audit-eight-defects.md` 八项审查缺陷修复与验证边界
   - `2026-12-18-version-policy.md` 归档规则、禁用 Orca 与绘图规格基线
   - `2026-12-18-drawing-v1.md` 绘图体验增量和逐批证据
+  - `2026-12-18-upstream-v16-sync.md` 合并远端分支并同步流程规范至 v16

@@ -54,13 +54,27 @@ entry,timer,trace,unknown,missing-request-id
 
 用 [执行治理手册](execution.md)检查阶段、实际改动、原始验收条件与证据版本。阶段卡和偏差单分别使用 document.py 的 stage-card 和 drift。
 
+[host_gate.py](../scripts/host_gate.py) 为受控写入、验证、结案和 Git 提交检查当前会话与独立证据。按[宿主接入手册](host.md)配置，在临时仓库用 [host_gate_test.py](../scripts/host_gate_test.py) 验证拦截和放行。
+
+[evaluate.py](../scripts/evaluate.py) 按[适配评估手册](evaluation.md)比较两组观察，记录项目暂停及恢复决定。用 [evaluation_test.py](../scripts/evaluation_test.py) 复测。
+
 ## 长期任务
 
 按[记忆工具手册](memory.md)组装任务包、检索与恢复。用[隔离演练](../examples/memory.md)验证历史增长和故障处理。
 
+按[协作手册](collaboration.md)用 [exchange.py](../scripts/exchange.py) 认领与交换，用 [recovery.py](../scripts/recovery.py) 备份并核验恢复结果。
+
 ## 跨批交付
 
 单条或整包超限时用[分页与全局总账](ledger.md)保留原件并续读。局部检查通过后核对完整来源、依赖与独立报告。
+
+## 项目与用户适配
+
+用 [adapt.py](../scripts/adapt.py) 从任务特征选择专项，并管理个人沟通设置。[参数、绑定与恢复](adaptation.md)
+
+## 反馈与经验
+
+[learning.py](../scripts/learning.py) 登记项目反馈、补交提案、审核发布可选经验，并记录依赖、复核、撤销、替换和恢复。[命令与证据要求](learning.md)
 
 ## 修复任务
 

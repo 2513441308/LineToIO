@@ -130,7 +130,15 @@ def advance(db, args, plan, parts, links, order):
     require(states.keys() == links.keys() and set(states.values()) <= set(STATES),
             "task population changed: restore ledger")
     require(0 <= cursor <= total, "invalid cursor")
-    require(db.execute("SELECT count(*) FROM readings").fetchone()[0] == cursor, "missing page records")
+    readings = db.execute("SELECT * FROM readings ORDER BY page").fetchall()
+    require(len(readings) == cursor and all(page == index and filled(note)
+            for index, (page, note) in enumerate(readings, 1)), "missing page records")
+    last = {key: ("NOT_STARTED", "") for key in states}
+    for key, state, note in db.execute("SELECT * FROM history ORDER BY rowid"):
+        require(key in last and state in STATES and filled(note), "invalid task history")
+        last[key] = (state, note)
+    require(last == {key: (state, note) for key, state, note in db.execute("SELECT * FROM work")},
+            "work differs from history: reconcile before resuming")
     if args.action == "page":
         require(1 <= args.number <= total, "page out of range")
         path, part = parts[args.number - 1]
@@ -144,7 +152,7 @@ def advance(db, args, plan, parts, links, order):
         cursor += 1
         db.execute("UPDATE meta SET cursor=?", (cursor,))
     if cursor < total:
-        require(args.action in {"start", "next", "ack"}, "unread source pages")
+        require(args.action in {"start", "next", "ack", "resume"}, "unread source pages")
         path, part = parts[cursor]
         return {"page": cursor+1, "total": total, "source": path, "text": part,
                 "token": fingerprint([stamp, cursor, parts[cursor]])}
@@ -154,6 +162,10 @@ def advance(db, args, plan, parts, links, order):
     if args.action in {"mark", "feedback"}:
         key = args.id
         require(key in states, "unknown task")
+        if states[key] == "BLOCKED":
+            if args.action == "feedback":
+                args.state = "BLOCKED"
+            require(args.state in ("REOPENED", "BLOCKED"), "reopen blocked work with the recovery reason first")
         if args.state == "VERIFIED":
             require(all(states[dep] == "VERIFIED" for dep in links[key]), "open prerequisites")
         update(db, key, args.state, args.note)
@@ -177,9 +189,20 @@ def advance(db, args, plan, parts, links, order):
     summary = {"review": review,"status": "INCOMPLETE" if len(done) < len(order) else "GLOBAL_REVIEW",
                "counts": dict(Counter(states.values())), "pages_read": cursor,
                "baseline": baseline, "next": ready[:1], "ready_count": len(ready)}
+    if args.action == "resume":
+        require(args.offset >= 0, "negative resume offset")
+        summary["approval"] = plan["approval"]
+        summary["pending"] = db.execute(
+            "SELECT * FROM work WHERE state != 'VERIFIED' ORDER BY rowid LIMIT 25 OFFSET ?",
+            (args.offset,)).fetchall()
+        summary["corrections"] = db.execute(
+            """SELECT rowid,id,state,note FROM history WHERE state IN ('REOPENED','BLOCKED')
+               ORDER BY rowid DESC LIMIT 25 OFFSET ?""", (args.offset,)).fetchall()
     if args.action == "list":
         summary["items"] = db.execute("SELECT * FROM work ORDER BY rowid LIMIT 25 OFFSET ?",
                                       (args.offset,)).fetchall()
+        summary["next_offset"] = args.offset + 25 if max(len(summary["pending"]),
+                                                        len(summary["corrections"])) == 25 else None
     if args.action == "finish":
         remaining = len(order) - len(done)
         require(not remaining, f"{remaining} open tasks; next: {ready[:1]}")
@@ -206,7 +229,7 @@ def main():
     draft.add_argument("--column", required=True, type=int)
     draft.add_argument("--dependency", type=int, default=0)
     draft.add_argument("--bytes", type=int, default=3000)
-    for name in ("start", "next", "page", "ack", "mark", "feedback", "list", "finish"):
+    for name in ("start", "next", "page", "ack", "mark", "feedback", "list", "resume", "finish"):
         command = actions.add_parser(name)
         command.add_argument("ledger", type=Path)
         if name == "ack":
@@ -221,7 +244,7 @@ def main():
             command.add_argument("id")
             command.add_argument("state", choices=STATES)
             command.add_argument("note")
-        elif name == "list":
+        elif name in ("list", "resume"):
             command.add_argument("--offset", type=int, default=0)
         elif name == "finish":
             command.add_argument("report", type=Path)
