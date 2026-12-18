@@ -16,6 +16,18 @@ pub enum ShapeKind {
     Terminator,
 }
 
+impl ShapeKind {
+    /// 仅用于新建，不重新塑形已有对象。
+    pub fn default_size(self) -> (f64, f64) {
+        match self {
+            Self::Rect | Self::RoundedRect => (160.0, 100.0),
+            Self::Diamond => (140.0, 120.0),
+            Self::Ellipse => (144.0, 104.0),
+            Self::Terminator => (160.0, 80.0),
+        }
+    }
+}
+
 /// 文本对齐方式（形状内文字）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAlign {

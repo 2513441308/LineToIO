@@ -57,10 +57,66 @@ impl Rect {
         }
     }
 
+    /// 移动指定边（-1/0/1 为左/不动/右或上/不动/下），对边固定且不翻转。
+    pub fn resized(self, handle: (i8, i8), dx: f64, dy: f64, minimum: f64) -> Self {
+        if !dx.is_finite() || !dy.is_finite() || !minimum.is_finite() || minimum <= 0.0 {
+            return self;
+        }
+        let mut r = self;
+        match handle.0 {
+            -1 => r.min_x = (self.min_x + dx).min(self.max_x - minimum),
+            1 => r.max_x = (self.max_x + dx).max(self.min_x + minimum),
+            _ => {}
+        }
+        match handle.1 {
+            -1 => r.min_y = (self.min_y + dy).min(self.max_y - minimum),
+            1 => r.max_y = (self.max_y + dy).max(self.min_y + minimum),
+            _ => {}
+        }
+        if [r.min_x, r.min_y, r.max_x, r.max_y]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            r
+        } else {
+            self
+        }
+    }
+
     pub fn intersects(self, other: Rect) -> bool {
         self.min_x <= other.max_x
             && other.min_x <= self.max_x
             && self.min_y <= other.max_y
             && other.min_y <= self.max_y
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn eight_handles_fix_opposite_edges_and_clamp_without_flipping() {
+        let r = Rect::new(100.0, 100.0, 240.0, 200.0);
+        for (h, expected) in [
+            ((-1, -1), Rect::new(80.0, 90.0, 240.0, 200.0)),
+            ((0, -1), Rect::new(100.0, 90.0, 240.0, 200.0)),
+            ((1, -1), Rect::new(100.0, 90.0, 220.0, 200.0)),
+            ((1, 0), Rect::new(100.0, 100.0, 220.0, 200.0)),
+            ((1, 1), Rect::new(100.0, 100.0, 220.0, 190.0)),
+            ((0, 1), Rect::new(100.0, 100.0, 240.0, 190.0)),
+            ((-1, 1), Rect::new(80.0, 100.0, 240.0, 190.0)),
+            ((-1, 0), Rect::new(80.0, 100.0, 240.0, 200.0)),
+        ] {
+            assert_eq!(r.resized(h, -20.0, -10.0, 32.0), expected);
+        }
+        assert_eq!(
+            r.resized((-1, -1), 1000.0, 1000.0, 32.0),
+            Rect::new(208.0, 168.0, 240.0, 200.0)
+        );
+        assert_eq!(
+            r.resized((1, 1), -1000.0, -1000.0, 32.0),
+            Rect::new(100.0, 100.0, 132.0, 132.0)
+        );
+        assert_eq!(r.resized((1, 1), f64::NAN, 5.0, 32.0), r);
     }
 }

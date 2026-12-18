@@ -9,6 +9,8 @@ use lineto_render::DisplayItem;
 use lineto_theme::Theme;
 
 use crate::toolbar::{Tool, Toolbar};
+#[path = "resize.rs"]
+mod resize;
 
 /// 缩放下限与上限。
 const MIN_ZOOM: f64 = 0.1;
@@ -40,6 +42,7 @@ pub struct CanvasView {
     pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ElementId>,
+    resizing: Option<resize::ResizeDraft>,
     /// 正在拖动形状时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
     /// 按住空白处拖动时，整块画布平移。
@@ -70,6 +73,7 @@ impl CanvasView {
             new_style: Style::default(),
             style_preview: None,
             connecting_from: None,
+            resizing: None,
             dragging: None,
             blank_drag: false,
             panning: false,
@@ -212,6 +216,17 @@ impl CanvasView {
                 )
             });
         let want_pan = middle_down || (space_down && primary_down);
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.resizing = None;
+            self.suppress_click = true;
+        }
+        if self.resizing.is_some()
+            && (want_pan
+                || !matches!(toolbar.active, Tool::Select)
+                || !ui.ctx().input(|i| i.focused))
+        {
+            self.finish_resize(session);
+        }
         if self.panning {
             if want_pan {
                 self.pan(pointer_delta);
@@ -260,17 +275,31 @@ impl CanvasView {
                     - origin;
                 let (start_x, start_y) = self.to_doc(f64::from(press.x), f64::from(press.y));
                 match toolbar.active {
-                    Tool::Select => match self.hit_test(session, start_x, start_y) {
-                        Some(id) => {
-                            self.dragging = Some((id, start_x, start_y));
-                            session.begin_translation(id);
-                            session.selection_mut().set(vec![id]);
+                    Tool::Select => {
+                        if let Some((id, bounds, handle)) =
+                            self.resize_hit(session, origin, origin + press)
+                        {
+                            self.resizing = Some(resize::ResizeDraft {
+                                id,
+                                original: bounds,
+                                bounds,
+                                handle,
+                                start: (start_x, start_y),
+                            });
+                        } else {
+                            match self.hit_test(session, start_x, start_y) {
+                                Some(id) => {
+                                    self.dragging = Some((id, start_x, start_y));
+                                    session.begin_translation(id);
+                                    session.selection_mut().set(vec![id]);
+                                }
+                                None => {
+                                    self.blank_drag = true;
+                                    session.selection_mut().clear();
+                                }
+                            }
                         }
-                        None => {
-                            self.blank_drag = true;
-                            session.selection_mut().clear();
-                        }
-                    },
+                    }
                     Tool::Connect => {
                         self.connecting_from = self.hit_shape(session, start_x, start_y);
                     }
@@ -279,7 +308,10 @@ impl CanvasView {
             }
 
             if response.dragged_by(egui::PointerButton::Primary) {
-                if self.blank_drag {
+                if let Some(draft) = &mut self.resizing {
+                    draft.update(doc_x, doc_y);
+                    repaint = true;
+                } else if self.blank_drag {
                     let delta = response.drag_delta();
                     self.pan(delta);
                     repaint = true;
@@ -300,6 +332,10 @@ impl CanvasView {
             }
 
             if response.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(draft) = &mut self.resizing {
+                    draft.update(doc_x, doc_y);
+                }
+                self.finish_resize(session);
                 if matches!(toolbar.active, Tool::Connect)
                     && let Some(from) = self.connecting_from
                     && let Some(to) = self.hit_shape(session, doc_x, doc_y)
@@ -322,8 +358,7 @@ impl CanvasView {
                         None => session.selection_mut().clear(),
                     },
                     Tool::Place(kind) => {
-                        let w = 140.0;
-                        let h = 64.0;
+                        let (w, h) = kind.default_size();
                         let bounds = Rect::new(
                             doc_x - w / 2.0,
                             doc_y - h / 2.0,
@@ -342,6 +377,7 @@ impl CanvasView {
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !ui.ctx().input(|i| i.focused) {
+            self.finish_resize(session);
             self.connecting_from = None;
             self.dragging = None;
             self.blank_drag = false;
@@ -353,9 +389,83 @@ impl CanvasView {
         painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
         self.draw_grid(&painter, viewport, origin);
         self.draw_elements(&painter, origin, session);
+        if matches!(toolbar.active, Tool::Select) {
+            self.draw_resize_handles(&painter, origin, session, pointer_hover);
+        }
         self.draw_status(&painter, pointer_hover);
         if repaint {
             ui.ctx().request_repaint();
+        }
+    }
+
+    fn finish_resize(&mut self, session: &mut Session) {
+        if let Some(draft) = self.resizing.take()
+            && session
+                .doc()
+                .elements()
+                .get(draft.id)
+                .is_some_and(|e| e.bounds() == draft.original)
+        {
+            session.execute(Command::Resize {
+                id: draft.id,
+                bounds: draft.bounds,
+            });
+        }
+    }
+
+    fn resize_hit(
+        &self,
+        session: &Session,
+        origin: Pos2,
+        pointer: Pos2,
+    ) -> Option<(ElementId, Rect, (i8, i8))> {
+        let id = *session.selection().ids().first()?;
+        let e = session.doc().elements().get(id)?;
+        if !e.is_shape() {
+            return None;
+        }
+        let bounds = e.bounds();
+        resize::hit(self.screen_rect(origin, bounds), pointer).map(|h| (id, bounds, h))
+    }
+
+    fn draw_resize_handles(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        session: &Session,
+        hover: Option<Pos2>,
+    ) {
+        let Some(e) = session
+            .selection()
+            .ids()
+            .first()
+            .and_then(|id| session.doc().elements().get(*id))
+            .filter(|e| e.is_shape())
+        else {
+            return;
+        };
+        let bounds = self
+            .resizing
+            .as_ref()
+            .filter(|d| d.id == e.id)
+            .map_or(e.bounds(), |d| d.bounds);
+        let rect = self.screen_rect(origin, bounds);
+        let color = color32(self.theme.palette.selection);
+        for h in resize::HANDLES {
+            let r = ERect::from_center_size(
+                resize::handle_position(rect, h),
+                Vec2::splat(resize::HANDLE_SIZE),
+            );
+            painter.rect_filled(r, 1.0, color32(self.theme.palette.background));
+            painter.rect_stroke(r, 1.0, Stroke::new(1.0, color), StrokeKind::Inside);
+        }
+        if let Some(h) = self
+            .resizing
+            .as_ref()
+            .map(|d| d.handle)
+            .or_else(|| hover.and_then(|p| resize::hit(rect, p)))
+        {
+            painter.ctx().set_cursor_icon(resize::cursor(h));
         }
     }
 
@@ -466,10 +576,18 @@ impl CanvasView {
 
     fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
         let mut preview;
-        let doc = if let Some((id, style)) = self.style_preview {
+        let doc = if self.style_preview.is_some() || self.resizing.is_some() {
             preview = session.doc().clone();
-            if let Some(e) = preview.elements_mut().get_mut(id) {
+            if let Some((id, style)) = self.style_preview
+                && let Some(e) = preview.elements_mut().get_mut(id)
+            {
                 e.style = style;
+            }
+            if let Some(draft) = &self.resizing
+                && let Some(e) = preview.elements_mut().get_mut(draft.id)
+                && let ElementKind::Shape { bounds, .. } = &mut e.kind
+            {
+                *bounds = draft.bounds;
             }
             &preview
         } else {

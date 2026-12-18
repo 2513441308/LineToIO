@@ -12,6 +12,8 @@ pub enum Command {
         bounds: Rect,
         style: Style,
     },
+    /// 提交形状尺寸（拖动预览不写入文档）。
+    Resize { id: ElementId, bounds: Rect },
     /// 修改指定元素的完整样式。
     SetStyle { id: ElementId, style: Style },
     /// 修改形状文字。

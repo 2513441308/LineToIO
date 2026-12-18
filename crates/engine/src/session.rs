@@ -134,6 +134,15 @@ impl Session {
                 self.doc.add(element);
                 self.selection.set(vec![id]);
             }
+            Command::Resize { id, bounds } => {
+                if let Some(element) = self.doc.elements_mut().get_mut(id)
+                    && let lineto_doc::ElementKind::Shape {
+                        bounds: existing, ..
+                    } = &mut element.kind
+                {
+                    *existing = bounds;
+                }
+            }
             Command::SetStyle { id, style } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id) {
                     element.style = style;
@@ -188,6 +197,14 @@ impl Session {
         use lineto_doc::ElementKind;
         match command {
             Command::AddShape { .. } => true,
+            Command::Resize { id, bounds } => {
+                [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    && bounds.width() >= 32.0
+                    && bounds.height() >= 32.0
+                    && matches!(self.doc.elements().get(*id).map(|e|&e.kind), Some(ElementKind::Shape{bounds:old,..}) if old != bounds)
+            }
             Command::SetStyle { id, style } => self
                 .doc
                 .elements()
@@ -438,5 +455,40 @@ mod tests {
         assert!(s.history().can_redo());
         s.redo();
         assert_eq!(s.doc().elements().get(a).map(|e| e.style), Some(style));
+    }
+    #[test]
+    fn resize_validates_target_preserves_content_and_undo_redo() {
+        let mut s = Session::new();
+        let a = add_shape(&mut s, 100.0);
+        let b = add_shape(&mut s, 400.0);
+        s.execute(Command::SetText {
+            id: a,
+            text: "中文\n文本".into(),
+        });
+        let before = s.doc().elements().get(a).cloned();
+        let other = s.doc().elements().get(b).cloned();
+        let r = Rect::new(100.0, 100.0, 300.0, 230.0);
+        s.execute(Command::Resize { id: a, bounds: r });
+        assert_eq!(s.doc().elements().get(a).map(|e| e.bounds()), Some(r));
+        assert_eq!(s.doc().elements().get(b).cloned(), other);
+        assert!(
+            matches!(s.doc().elements().get(a).map(|e| &e.kind),Some(ElementKind::Shape{text,..}) if text=="中文\n文本")
+        );
+        s.undo();
+        assert_eq!(s.doc().elements().get(a).cloned(), before);
+        for bounds in [
+            before.as_ref().map(|e| e.bounds()).unwrap_or_default(),
+            Rect::new(0.0, 0.0, f64::NAN, 50.0),
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+        ] {
+            s.execute(Command::Resize { id: a, bounds });
+        }
+        s.execute(Command::Resize {
+            id: ElementId(999),
+            bounds: r,
+        });
+        assert!(s.history().can_redo());
+        s.redo();
+        assert_eq!(s.doc().elements().get(a).map(|e| e.bounds()), Some(r));
     }
 }

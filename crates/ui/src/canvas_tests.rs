@@ -368,3 +368,185 @@ fn transparent_selected_shape_preserves_its_stroke_and_hit_area() {
     );
     assert!(strokes.iter().all(|r| r.fill.a() == 0));
 }
+
+#[test]
+fn placement_uses_shape_specific_proportions() {
+    for (kind, w, h) in [
+        (ShapeKind::Rect, 160.0, 100.0),
+        (ShapeKind::RoundedRect, 160.0, 100.0),
+        (ShapeKind::Diamond, 140.0, 120.0),
+        (ShapeKind::Ellipse, 144.0, 104.0),
+        (ShapeKind::Terminator, 160.0, 80.0),
+    ] {
+        let ctx = egui::Context::default();
+        let mut v = CanvasView::new();
+        let mut s = Session::new();
+        let pos = egui::pos2(400.0, 300.0);
+        frame(&ctx, &mut v, &mut s, Tool::Place(kind), vec![]);
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Place(kind),
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        );
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Place(kind),
+            vec![button(pos, false)],
+        );
+        let b = s
+            .doc()
+            .elements()
+            .iter()
+            .next()
+            .map(|e| e.bounds())
+            .unwrap_or_default();
+        assert_eq!((b.width(), b.height()), (w, h));
+    }
+}
+
+#[test]
+fn resize_gesture_previews_then_commits_once_or_cancels() {
+    for zoom in [0.5, 1.0, 2.0] {
+        let ctx = egui::Context::default();
+        let mut v = CanvasView::new();
+        v.zoom = zoom;
+        v.zoom_target = zoom;
+        let mut s = Session::new();
+        let id = add_shape(&mut s, ShapeKind::Rect, 100.0);
+        let old = s
+            .doc()
+            .elements()
+            .get(id)
+            .map(|e| e.bounds())
+            .unwrap_or_default();
+        let start = egui::pos2((240.0 * zoom) as f32, (164.0 * zoom) as f32);
+        frame(&ctx, &mut v, &mut s, Tool::Select, vec![]);
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for n in 1..=205 {
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Select,
+                vec![egui::Event::PointerMoved(
+                    start + egui::vec2(n as f32 * zoom as f32, 40.0 * zoom as f32),
+                )],
+            );
+            assert_eq!(s.doc().elements().get(id).map(|e| e.bounds()), Some(old));
+        }
+        let end = start + egui::vec2(205.0 * zoom as f32, 40.0 * zoom as f32);
+        frame(&ctx, &mut v, &mut s, Tool::Select, vec![button(end, false)]);
+        assert_eq!(
+            s.doc().elements().get(id).map(|e| e.bounds()),
+            Some(Rect::new(100.0, 100.0, 445.0, 204.0))
+        );
+        s.undo();
+        assert_eq!(s.doc().elements().get(id).map(|e| e.bounds()), Some(old));
+        s.redo();
+        s.selection_mut().set(vec![id]);
+        let new_start = end;
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Select,
+            vec![
+                egui::Event::PointerMoved(new_start),
+                button(new_start, true),
+            ],
+        );
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(
+                new_start + egui::vec2(30.0, 30.0),
+            )],
+        );
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Select,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(
+            &ctx,
+            &mut v,
+            &mut s,
+            Tool::Select,
+            vec![button(new_start, false)],
+        );
+        assert_eq!(
+            s.doc().elements().get(id).map(|e| e.bounds()),
+            Some(Rect::new(100.0, 100.0, 445.0, 204.0))
+        );
+    }
+}
+
+#[test]
+fn all_resize_handles_keep_screen_hit_size_and_interrupt_cleanly() {
+    for zoom in [0.5, 1.0, 2.0] {
+        for (h, expected) in [
+            ((-1, -1), Rect::new(80.0, 90.0, 240.0, 164.0)),
+            ((0, -1), Rect::new(100.0, 90.0, 240.0, 164.0)),
+            ((1, -1), Rect::new(100.0, 90.0, 220.0, 164.0)),
+            ((1, 0), Rect::new(100.0, 100.0, 220.0, 164.0)),
+            ((1, 1), Rect::new(100.0, 100.0, 220.0, 154.0)),
+            ((0, 1), Rect::new(100.0, 100.0, 240.0, 154.0)),
+            ((-1, 1), Rect::new(80.0, 100.0, 240.0, 154.0)),
+            ((-1, 0), Rect::new(80.0, 100.0, 240.0, 164.0)),
+        ] {
+            let ctx = egui::Context::default();
+            let mut v = CanvasView::new();
+            v.zoom = zoom;
+            v.zoom_target = zoom;
+            let mut s = Session::new();
+            let id = add_shape(&mut s, ShapeKind::Rect, 100.0);
+            let b = Rect::new(100.0, 100.0, 240.0, 164.0);
+            let p = resize::handle_position(v.screen_rect(Pos2::ZERO, b), h);
+            assert!(
+                v.resize_hit(&s, Pos2::ZERO, p + egui::vec2(3.0, 3.0))
+                    .is_some()
+            );
+            frame(&ctx, &mut v, &mut s, Tool::Select, vec![]);
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Select,
+                vec![egui::Event::PointerMoved(p), button(p, true)],
+            );
+            let end = p - egui::vec2(20.0 * zoom as f32, 10.0 * zoom as f32);
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Select,
+                vec![egui::Event::PointerMoved(end)],
+            );
+            frame(&ctx, &mut v, &mut s, Tool::Select, vec![button(end, false)]);
+            assert_eq!(
+                s.doc().elements().get(id).map(|e| e.bounds()),
+                Some(expected)
+            );
+        }
+    }
+}
