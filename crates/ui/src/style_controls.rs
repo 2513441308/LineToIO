@@ -212,7 +212,7 @@ fn font_picker(
         rect.left() + ROW_PAD,
         rect.center().y - galley.size().y / 2.0,
     );
-    crate::fonts::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
+    crate::fonts::TextRenderer::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
     let arrow = rect.right_center() - egui::vec2(12.0, 0.0);
     ui.painter().add(egui::Shape::line(
         vec![
@@ -280,14 +280,10 @@ fn truncate_to_width(
     color: egui::Color32,
     max_width: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let job = |text: &str| {
-        egui::text::LayoutJob::simple_singleline(
-            text.to_owned(),
-            crate::fonts::font_id(*style, 1.0),
-            color,
-        )
+    let layout = |text: &str| {
+        crate::fonts::TextRenderer::layout_colored(painter, text, *style, 1.0, f32::INFINITY, color)
     };
-    let galley = painter.layout_job(job(text));
+    let galley = layout(text);
     if galley.size().x <= max_width {
         return galley;
     }
@@ -295,12 +291,12 @@ fn truncate_to_width(
     while !chars.is_empty() {
         chars.pop();
         let candidate: String = chars.iter().collect::<String>() + "…";
-        let galley = painter.layout_job(job(&candidate));
+        let galley = layout(&candidate);
         if galley.size().x <= max_width {
             return galley;
         }
     }
-    painter.layout_job(job("…"))
+    layout("…")
 }
 
 /// 一行候选，名称本身用该字体绘制。
@@ -329,16 +325,19 @@ fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -
         font_weight: FontWeight::Normal,
         ..Style::default()
     };
-    let galley = ui.painter().layout_no_wrap(
-        crate::fonts::label(family).to_owned(),
-        crate::fonts::font_id(preview, 1.0),
+    let galley = crate::fonts::TextRenderer::layout_colored(
+        ui.painter(),
+        crate::fonts::label(family),
+        preview,
+        1.0,
+        f32::INFINITY,
         ink,
     );
     let pos = egui::pos2(
         rect.left() + ROW_PAD,
         rect.center().y - galley.size().y / 2.0,
     );
-    crate::fonts::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
+    crate::fonts::TextRenderer::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -360,18 +359,53 @@ fn font_weight_buttons(
             FontWeight::Normal => "常规",
             FontWeight::Bold => "粗体",
         };
-        if ui_style::button(
-            ui,
-            label,
-            selection_style
-                .as_deref()
-                .and_then(|s| s.font_weight)
-                .unwrap_or(style.font_weight)
-                == weight,
-            egui::vec2(66.0, 32.0),
-        )
-        .clicked()
-        {
+        let selected = selection_style
+            .as_deref()
+            .and_then(|s| s.font_weight)
+            .unwrap_or(style.font_weight)
+            == weight;
+        let t = lineto_theme::Theme::light();
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(66.0, 32.0), egui::Sense::click());
+        let scale = ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
+        let visual = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
+        ui.painter().rect_filled(
+            visual,
+            6.0,
+            ui_style::color(if selected {
+                t.palette.brand_light
+            } else if response.hovered() {
+                t.palette.surface_high
+            } else {
+                t.palette.surface_mid
+            }),
+        );
+        let preview = Style {
+            font_family: style.font_family,
+            font_size: t.typography.ui_size,
+            font_weight: weight,
+            ..Style::default()
+        };
+        let galley =
+            crate::fonts::TextRenderer::layout(ui.painter(), label, preview, 1.0, f32::INFINITY);
+        crate::fonts::TextRenderer::paint_galley(
+            ui.painter(),
+            egui::pos2(
+                visual.center().x - galley.size().x / 2.0,
+                visual.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            preview,
+            ui_style::color(if selected {
+                t.palette.brand
+            } else {
+                t.palette.on_surface
+            }),
+            1.0,
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        if response.clicked() {
             if let Some(selection) = selection_style.as_deref_mut() {
                 selection.font_weight = Some(weight);
             } else {

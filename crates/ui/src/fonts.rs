@@ -4,6 +4,85 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 pub(crate) const WORKSPACE_FONT: &str = "workspace_ui";
 
+/// 统一的文本排版与绘制入口；属性面板、原位编辑器和画布都通过它处理字重。
+pub(crate) struct TextRenderer;
+
+impl TextRenderer {
+    pub(crate) fn layout(
+        painter: &egui::Painter,
+        text: &str,
+        style: lineto_doc::Style,
+        zoom: f32,
+        width: f32,
+    ) -> Arc<egui::Galley> {
+        Self::layout_colored(painter, text, style, zoom, width, text_color(style))
+    }
+
+    pub(crate) fn layout_colored(
+        painter: &egui::Painter,
+        text: &str,
+        style: lineto_doc::Style,
+        zoom: f32,
+        width: f32,
+        color: egui::Color32,
+    ) -> Arc<egui::Galley> {
+        let mut job =
+            egui::text::LayoutJob::simple(text.to_owned(), font_id(style, zoom), color, width);
+        job.halign = match style.text_align {
+            lineto_doc::TextAlign::Left => egui::Align::LEFT,
+            lineto_doc::TextAlign::Center => egui::Align::Center,
+            lineto_doc::TextAlign::Right => egui::Align::RIGHT,
+        };
+        if style.font_weight == FontWeight::Bold {
+            job.sections[0].format.extra_letter_spacing = bold_strength(style, zoom) * 0.35;
+        }
+        painter.layout_job(job)
+    }
+
+    pub(crate) fn paint_galley(
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        galley: Arc<egui::Galley>,
+        style: lineto_doc::Style,
+        color: egui::Color32,
+        zoom: f32,
+    ) {
+        paint_galley(painter, pos, galley, style, color, zoom);
+    }
+
+    pub(crate) fn paint_overlay(
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        galley: Arc<egui::Galley>,
+        style: lineto_doc::Style,
+        color: egui::Color32,
+        zoom: f32,
+    ) {
+        for offset in bold_offsets(style, zoom) {
+            if offset != egui::Vec2::ZERO {
+                painter.galley(pos + offset, galley.clone(), color);
+            }
+        }
+    }
+
+    pub(crate) fn bold_overlay_strength(style: lineto_doc::Style, zoom: f32) -> f32 {
+        bold_strength(style, zoom)
+    }
+}
+
+fn text_color(style: lineto_doc::Style) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        style.text_color[0],
+        style.text_color[1],
+        style.text_color[2],
+        style.text_color[3],
+    )
+}
+
+fn bold_strength(style: lineto_doc::Style, zoom: f32) -> f32 {
+    (style.font_size * zoom * 0.09).clamp(1.2, 4.0)
+}
+
 pub(crate) fn label(family: FontFamily) -> &'static str {
     match family {
         FontFamily::Sans => "微软雅黑",
@@ -72,7 +151,7 @@ fn bold_offsets(style: lineto_doc::Style, zoom: f32) -> [egui::Vec2; 4] {
     match style.font_weight {
         FontWeight::Normal => [egui::Vec2::ZERO; 4],
         FontWeight::Bold => {
-            let r = (style.font_size * zoom * 0.07).clamp(0.8, 3.0);
+            let r = bold_strength(style, zoom);
             [
                 egui::vec2(r, 0.0),
                 egui::vec2(-r, 0.0),

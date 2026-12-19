@@ -285,6 +285,18 @@ impl TextEditor {
                     .vertical_align(egui::Align::Center)
                     .layouter(&mut layouter)
                     .show(ui);
+                if style.font_weight == FontWeight::Bold {
+                    // TextEdit 只画基础字形；粗体通过统一 TextRenderer 补叠画，
+                    // 保证编辑态和成品态使用同一套字重效果。
+                    crate::fonts::TextRenderer::paint_overlay(
+                        ui.painter(),
+                        out.galley_pos,
+                        out.galley.clone(),
+                        style,
+                        text_color(style),
+                        zoom,
+                    );
+                }
                 if let Some(range) = out.cursor_range {
                     let selected = range.as_sorted_char_range();
                     let start: usize = selected.start.into();
@@ -341,7 +353,7 @@ pub(super) fn paint_runs(
         TextAlign::Right => rect.max.x - galley.rect.max.x,
     };
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    crate::fonts::paint_galley(
+    crate::fonts::TextRenderer::paint_galley(
         &clipped,
         egui::pos2(
             x,
@@ -377,6 +389,9 @@ fn layout_runs(
     zoom: f32,
     width: f32,
 ) -> std::sync::Arc<egui::Galley> {
+    if runs.is_empty() {
+        return crate::fonts::TextRenderer::layout(painter, text, style, zoom, width);
+    }
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
     let char_count = text.chars().count();
@@ -418,7 +433,7 @@ fn layout_runs(
         let mut format =
             egui::TextFormat::simple(crate::fonts::font_id(run_style, zoom), text_color(style));
         if run_style.font_weight == FontWeight::Bold {
-            let r = (run_style.font_size * zoom * 0.045).clamp(0.4, 2.0);
+            let r = crate::fonts::TextRenderer::bold_overlay_strength(run_style, zoom);
             format.extra_letter_spacing = r * 0.35;
         }
         job.append(&piece, 0.0, format);
@@ -889,5 +904,47 @@ mod tests {
         assert_eq!((runs[0].start, runs[0].end), (2, 4));
         assert_eq!(runs[0].style.font_size, Some(36.0));
         assert_eq!(runs[0].style.font_weight, Some(FontWeight::Bold));
+    }
+    #[test]
+    fn inline_editor_bold_paint_adds_visible_overlay_compared_to_regular() {
+        let ctx = egui::Context::default();
+        let outer = egui::Rect::from_min_size(egui::pos2(260.0, 150.0), egui::vec2(240.0, 160.0));
+        let mut regular = TextEditor::default();
+        regular.begin(None, Rect::default(), "粗体测试".into(), Style::default());
+        let mut out_regular = ctx.run_ui(egui::RawInput::default(), |_| {
+            regular.show_at(&ctx, &mut Session::new(), outer, 1.0);
+        });
+        out_regular.textures_delta.clear();
+        let regular_texts = out_regular
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Text(_)))
+            .count();
+        out_regular.drop_without_applying_deltas();
+
+        let mut bold = TextEditor::default();
+        bold.begin(
+            None,
+            Rect::default(),
+            "粗体测试".into(),
+            Style {
+                font_weight: FontWeight::Bold,
+                ..Style::default()
+            },
+        );
+        let mut out_bold = ctx.run_ui(egui::RawInput::default(), |_| {
+            bold.show_at(&ctx, &mut Session::new(), outer, 1.0);
+        });
+        out_bold.textures_delta.clear();
+        let bold_texts = out_bold
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Text(_)))
+            .count();
+        out_bold.drop_without_applying_deltas();
+        assert!(
+            bold_texts > regular_texts,
+            "编辑态粗体应增加可见叠画：常规 {regular_texts}，粗体 {bold_texts}"
+        );
     }
 }
