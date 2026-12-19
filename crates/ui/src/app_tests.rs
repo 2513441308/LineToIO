@@ -54,7 +54,7 @@ fn toolbar_groups_shapes_into_three_vector_slots() {
 }
 #[test]
 fn real_toolbar_to_drag_create_select_and_resize_workflow() {
-    // 每组一个槽位；逐个点开槽位创建，验证变体默认值与完整链路。
+    // 每组一个槽位；矩形先展开样式菜单选择，再创建并验证完整链路。
     for kind in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Diamond] {
         let ctx = egui::Context::default();
         let mut app = LineToIoApp::new();
@@ -113,6 +113,32 @@ fn real_toolbar_to_drag_create_select_and_resize_workflow() {
         )
         .drop_without_applying_deltas();
         run(&mut app, vec![btn(icon, false)]).drop_without_applying_deltas();
+        if kind == ShapeKind::Rect {
+            // 矩形槽位是变体入口：先展开菜单，再明确选择「矩形」。
+            let mut out = run(&mut app, vec![]);
+            out.textures_delta.clear();
+            let rect_item = out
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "矩形" => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(egui::pos2(-100.0, -100.0));
+            out.drop_without_applying_deltas();
+            assert!(
+                rect_item.x > 0.0,
+                "点击矩形槽位应展开样式菜单，实际 {rect_item:?}"
+            );
+            run(
+                &mut app,
+                vec![egui::Event::PointerMoved(rect_item), btn(rect_item, true)],
+            )
+            .drop_without_applying_deltas();
+            run(&mut app, vec![btn(rect_item, false)]).drop_without_applying_deltas();
+        }
         assert_eq!(app.toolbar.active, Tool::Place(kind));
         assert!(app.session.doc().is_empty(), "点击工具栏不能落下图形");
         let (a, b) = (egui::pos2(300.0, 220.0), egui::pos2(540.0, 380.0));
@@ -387,11 +413,15 @@ fn font_picker_lives_in_panel_and_applies_only_the_selected_target() {
         "面板必须常驻字体区: {labels:?}"
     );
     assert!(labels.iter().any(|s| s == "粗体"), "面板必须能切字重");
+    assert!(
+        !labels.iter().any(|s| s == "选择字体"),
+        "当前字体行本身就是选择器，不应再有重复按钮: {labels:?}"
+    );
     let open = out
         .shapes
         .iter()
         .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+            egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -536,19 +566,20 @@ fn inline_editing_keeps_font_picker_reachable() {
         })
         .collect();
     assert!(
-        labels.iter().any(|s| s == "选择字体"),
-        "原位编辑期间字体选择器必须仍在属性面板里可达: {labels:?}"
+        !labels.iter().any(|s| s == "选择字体"),
+        "当前字体行本身就是选择器，不应再有重复按钮: {labels:?}"
     );
     let open = out
         .shapes
         .iter()
         .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+            egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
+    assert!(open.x > 0.0, "原位编辑期间字体行必须仍在属性面板里可达");
     out.drop_without_applying_deltas();
     for pressed in [true, false] {
         run(
@@ -992,7 +1023,7 @@ fn apply_commits_fill_while_font_popup_was_open() {
     // 打开字体候选，再直接点应用。
     let out = workspace_frame(&ctx, &mut app, vec![]);
     let open = out.shapes.iter().find_map(|c| match &c.shape {
-        egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+        egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => {
             Some(t.pos + t.galley.rect.center().to_vec2())
         }
         _ => None,
@@ -1068,8 +1099,8 @@ fn font_name_stays_small_and_inside_panel_at_large_document_size() {
     );
 }
 
-/// 右键矩形槽位选「圆角矩形」后，左键点同一槽位应创建圆角矩形，
-/// 而不是又回到直角矩形。
+/// 矩形槽位左键展开样式菜单；选择变体后图标、当前工具与属性栏同步，
+/// 画布拖拽创建所选变体。右键仍能展开同一菜单，单成员组右键也有样式项。
 #[test]
 fn right_click_picks_group_variant_and_left_click_uses_it() {
     let ctx = egui::Context::default();
@@ -1124,7 +1155,14 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
     out.drop_without_applying_deltas();
-    click(&mut app, rect_slot, egui::PointerButton::Secondary);
+
+    // 左键矩形槽位：只展开菜单，不直接选中。
+    click(&mut app, rect_slot, egui::PointerButton::Primary);
+    assert_eq!(
+        app.toolbar.active,
+        Tool::Select,
+        "点击矩形槽位应先展开样式菜单"
+    );
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
     let rounded = out
@@ -1138,10 +1176,24 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
     out.drop_without_applying_deltas();
+    assert!(rounded.x > 0.0, "左键应展开圆角矩形选项");
+
     click(&mut app, rounded, egui::PointerButton::Primary);
-    // 槽位图标应随之变成圆角矩形。
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::RoundedRect));
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
+    let labels: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|s| s == "新建圆角矩形"),
+        "选择变体后属性栏应同步为新建圆角矩形: {labels:?}"
+    );
     let rounded_icon = out.shapes.iter().any(|c| {
         matches!(&c.shape,
         egui::Shape::Rect(r) if r.stroke.width == 1.5
@@ -1150,9 +1202,74 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
     });
     out.drop_without_applying_deltas();
     assert!(rounded_icon, "槽位应显示刚选的圆角矩形");
-    // 左键点槽位 → 画布拖出该变体。
+
+    // 右键矩形槽位同样能展开样式菜单。
+    click(&mut app, rect_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let terminator = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "起止框" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(terminator.x > 0.0, "右键应展开样式菜单");
+    click(&mut app, terminator, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Terminator));
+
+    // 单成员组右键也要有样式菜单。
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let circle_slot = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Ellipse(e) if e.stroke.width == 1.5 => Some(e.center),
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, circle_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let ellipse = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "椭圆" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(ellipse.x > 0.0, "单成员形状组右键也应展开样式菜单");
+    click(&mut app, ellipse, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Ellipse));
+    // 单成员组选择后回到矩形槽位展开菜单，再选回起止框验证创建联动。
     click(&mut app, rect_slot, egui::PointerButton::Primary);
-    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::RoundedRect));
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let terminator = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "起止框" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, terminator, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Terminator));
+
+    // 画布拖出所选变体。
     let a = egui::pos2(300.0, 220.0);
     let b = egui::pos2(540.0, 380.0);
     let btn = |p, pressed| egui::Event::PointerButton {
@@ -1168,11 +1285,11 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         matches!(
             app.session.doc().elements().iter().next().map(|e| &e.kind),
             Some(lineto_doc::ElementKind::Shape {
-                kind: ShapeKind::RoundedRect,
+                kind: ShapeKind::Terminator,
                 ..
             })
         ),
-        "实际应创建圆角矩形，实际 {:?}",
+        "实际应创建起止框，实际 {:?}",
         app.session
             .doc()
             .elements()

@@ -115,17 +115,34 @@ fn font_picker(
         font_weight: style.font_weight,
         ..Style::default()
     };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, ui_style::CONTROL_HEIGHT),
+        egui::Sense::click(),
+    );
+    if response.hovered() || response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            ui_style::color(if response.is_pointer_button_down_on() {
+                t.palette.surface_high
+            } else {
+                t.palette.surface_mid
+            }),
+        );
+    }
     let galley = truncate_to_width(
         ui.painter(),
         crate::fonts::label(style.font_family),
         &preview,
         ink,
-        rect.width() - 18.0,
+        rect.width() - 24.0,
     );
-    let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    let pos = egui::pos2(
+        rect.left() + ROW_PAD,
+        rect.center().y - galley.size().y / 2.0,
+    );
     crate::fonts::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
-    let arrow = rect.right_center() - egui::vec2(6.0, 0.0);
+    let arrow = rect.right_center() - egui::vec2(12.0, 0.0);
     ui.painter().add(egui::Shape::line(
         vec![
             arrow + egui::vec2(-3.5, -2.0),
@@ -134,18 +151,14 @@ fn font_picker(
         ],
         egui::Stroke::new(1.5, ui_style::color(t.palette.text_muted)),
     ));
-
-    let response = ui.add_sized(
-        [width, 32.0],
-        egui::Button::new(
-            egui::RichText::new("选择字体")
-                .size(t.typography.ui_size)
-                .color(ink),
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ComboBox,
+            ui.is_enabled(),
+            format!("字体：{}", crate::fonts::label(style.font_family)),
         )
-        .fill(ui_style::color(t.palette.surface_mid))
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(6),
-    );
+    });
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     // 面板在屏幕左侧，候选列表向右侧展开而不是向下盖住面板：
     // 否则浮层会压住「应用/取消」，那一下点击实际落在字体行上，应用永远点不到。
     egui::Popup::from_toggle_button_response(&response)
@@ -451,11 +464,17 @@ mod tests {
         assert_eq!(style.font_weight, FontWeight::Bold);
         let mut out = run(&mut style, &mut requested, vec![]);
         out.textures_delta.clear();
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "选择字体")),
+            "当前字体行就是选择器，不应再有重复按钮"
+        );
         let open = out
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+                egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => {
                     Some(t.pos + t.galley.rect.center().to_vec2())
                 }
                 _ => None,

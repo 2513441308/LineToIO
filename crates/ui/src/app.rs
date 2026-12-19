@@ -243,7 +243,7 @@ impl LineToIoApp {
                             ui.add_space(2.0);
                             ui.separator();
                             ui.add_space(2.0);
-                            // 每类形状占一个槽位，槽位显示当前变体；右键展开选具体变体。
+                            // 每类形状占一个槽位，槽位显示当前变体；左键或右键展开样式菜单。
                             for group in ShapeGroup::ALL {
                                 let kind = self.shape_variants.get(group);
                                 let label = shape_label(kind);
@@ -251,10 +251,12 @@ impl LineToIoApp {
                                     matches!(self.toolbar.active, Tool::Place(k) if k == kind);
                                 let response =
                                     tool_button_content(ui, &theme, "", label, active, Some(kind));
-                                if response.clicked() {
-                                    self.toolbar.active = Tool::Place(kind);
-                                }
-                                shape_variant_menu(&response, group, &mut self.shape_variants);
+                                shape_variant_menu(
+                                    &response,
+                                    group,
+                                    &mut self.shape_variants,
+                                    &mut self.toolbar,
+                                );
                             }
                             let connect_active = matches!(self.toolbar.active, Tool::Connect);
                             if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
@@ -651,13 +653,36 @@ fn shape_label(kind: ShapeKind) -> &'static str {
     }
 }
 
-/// 右键展开的变体菜单。只有一个成员的组不弹，避免空菜单。
-fn shape_variant_menu(response: &Response, group: ShapeGroup, variants: &mut ShapeVariants) {
+/// 左键或右键展开的形状样式菜单。单成员组左键直接激活唯一变体，右键仍可展开。
+fn shape_variant_menu(
+    response: &Response,
+    group: ShapeGroup,
+    variants: &mut ShapeVariants,
+    toolbar: &mut Toolbar,
+) {
     let members = group.members();
-    if members.len() < 2 {
-        return;
+    let popup_id = egui::Popup::default_response_id(response);
+    if response.clicked() {
+        if members.len() == 1 {
+            variants.set(group, members[0]);
+            toolbar.active = Tool::Place(members[0]);
+            egui::Popup::close_id(&response.ctx, popup_id);
+            return;
+        }
     }
-    egui::Popup::context_menu(response)
+    let set_open = if response.secondary_clicked() {
+        Some(egui::SetOpenCommand::Bool(true))
+    } else if response.clicked() {
+        Some(egui::SetOpenCommand::Toggle)
+    } else {
+        None
+    };
+    let mut chosen = None;
+    egui::Popup::menu(response)
+        .open_memory(set_open)
+        .align(egui::RectAlign::BOTTOM_START)
+        .align_alternatives(&[])
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(crate::ui_style::menu_frame())
         .show(|ui| {
             ui.set_width(150.0);
@@ -667,7 +692,7 @@ fn shape_variant_menu(response: &Response, group: ShapeGroup, variants: &mut Sha
                 let selected = kind == current;
                 if crate::ui_style::menu_item(
                     ui,
-                    crate::ui_icons::Icon::Rect,
+                    shape_menu_icon(kind),
                     shape_label(kind),
                     selected.then_some("✓"),
                     true,
@@ -675,11 +700,26 @@ fn shape_variant_menu(response: &Response, group: ShapeGroup, variants: &mut Sha
                 )
                 .clicked()
                 {
-                    variants.set(group, kind);
-                    ui.close();
+                    chosen = Some(kind);
                 }
             }
         });
+    if let Some(kind) = chosen {
+        variants.set(group, kind);
+        toolbar.active = Tool::Place(kind);
+        egui::Popup::close_id(&response.ctx, popup_id);
+    }
+}
+
+/// 菜单项图标与形状槽位同源，避免所有变体都显示成直角矩形。
+fn shape_menu_icon(kind: ShapeKind) -> crate::ui_icons::Icon {
+    match kind {
+        ShapeKind::Rect => crate::ui_icons::Icon::Rect,
+        ShapeKind::RoundedRect => crate::ui_icons::Icon::RoundedRect,
+        ShapeKind::Terminator => crate::ui_icons::Icon::Terminator,
+        ShapeKind::Ellipse => crate::ui_icons::Icon::Ellipse,
+        ShapeKind::Diamond => crate::ui_icons::Icon::Diamond,
+    }
 }
 
 fn color32(rgba: [u8; 4]) -> Color32 {
