@@ -2,7 +2,11 @@
 use super::workspace_dialogs::Action;
 use crate::{ui_icons::Icon, ui_style};
 
-const ROOT: [(Icon, &str, Option<&str>); 3] = [
+const ROOT: [(Icon, &str, Option<&str>); 7] = [
+    (Icon::File, "新建画布", Some("Ctrl+N")),
+    (Icon::Open, "打开…", Some("Ctrl+O")),
+    (Icon::Save, "保存", Some("Ctrl+S")),
+    (Icon::Save, "另存为…", Some("Ctrl+Shift+S")),
     (Icon::Search, "命令查找", Some("Ctrl+K")),
     (Icon::View, "视图", Some("›")),
     (Icon::Help, "操作说明", None),
@@ -62,7 +66,23 @@ impl MainMenu {
             .gap(10.0)
             .show(|ui| {
                 rows(ui, content_width(ui.ctx(), &ROOT), remaining, |ui| {
-                    let [search, view, help] = ROOT;
+                    // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
+                    for (entry, value) in ROOT[..4].iter().copied().zip([
+                        Action::New,
+                        Action::Open,
+                        Action::Save,
+                        Action::SaveAs,
+                    ]) {
+                        if ui_style::main_menu_item(ui, entry.0, entry.1, entry.2, !editing)
+                            .clicked()
+                        {
+                            action = Some(value);
+                        }
+                    }
+                    let [.., search, view, help] = ROOT;
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
                     if ui_style::main_menu_item(ui, search.0, search.1, search.2, true).clicked() {
                         action = Some(Action::Commands);
                     }

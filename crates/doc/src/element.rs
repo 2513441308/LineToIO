@@ -37,11 +37,56 @@ pub enum TextAlign {
 }
 
 /// 文档字体选择；系统字体文件和实际加载由 UI 层负责。
+///
+/// 枚举值会写进文件，只能追加不能改名或删除。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontFamily {
+    /// 微软雅黑，系统默认无衬线。
     Sans,
+    /// 黑体。
     Hei,
+    /// 宋体。
     Song,
+    /// 楷体。
+    Kai,
+    /// 仿宋。
+    FangSong,
+    /// 隶书。
+    LiShu,
+    /// 幼圆。
+    YouYuan,
+    /// 华文楷体。
+    StKaiti,
+    /// 华文中宋。
+    StSong,
+    /// 华文细黑。
+    StXihei,
+    /// 等线。
+    DengXian,
+}
+
+impl FontFamily {
+    /// 全部可选字体，顺序即界面显示顺序。
+    pub const ALL: [FontFamily; 11] = [
+        FontFamily::Sans,
+        FontFamily::Hei,
+        FontFamily::Song,
+        FontFamily::Kai,
+        FontFamily::FangSong,
+        FontFamily::LiShu,
+        FontFamily::YouYuan,
+        FontFamily::StKaiti,
+        FontFamily::StSong,
+        FontFamily::StXihei,
+        FontFamily::DengXian,
+    ];
+}
+
+/// 字重。中文系统字体通常只提供常规与粗体两个字重文件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontWeight {
+    Normal,
+    Bold,
 }
 
 /// 元素样式。颜色使用 RGBA8，线宽单位为文档单位。
@@ -54,6 +99,7 @@ pub struct Style {
     pub corner_radius: f32,
     pub font_size: f32,
     pub font_family: FontFamily,
+    pub font_weight: FontWeight,
     pub text_align: TextAlign,
 }
 
@@ -67,6 +113,7 @@ impl Default for Style {
             corner_radius: 8.0,
             font_size: 14.0,
             font_family: FontFamily::Sans,
+            font_weight: FontWeight::Normal,
             text_align: TextAlign::Center,
         }
     }

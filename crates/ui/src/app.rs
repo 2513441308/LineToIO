@@ -35,7 +35,6 @@ pub struct LineToIoApp {
     tool_styles: ToolStyles,
     main_menu: main_menu::MainMenu,
     dialogs: WorkspaceDialogs,
-    more_response: Option<Response>,
     theme: Theme,
     style_editor: crate::style_editor::StyleEditor,
     fonts_installed: bool,
@@ -70,7 +69,6 @@ impl LineToIoApp {
             tool_styles: ToolStyles::default(),
             main_menu: main_menu::MainMenu,
             dialogs: WorkspaceDialogs::default(),
-            more_response: None,
             theme,
             style_editor: Default::default(),
             fonts_installed: false,
@@ -143,6 +141,15 @@ impl LineToIoApp {
         }
     }
 
+    /// 新建空白画布。不清空文件路径之外的东西：撤销历史和选择随文档一起重置。
+    fn new_document(&mut self, ctx: &egui::Context) {
+        self.session.load(lineto_doc::Document::new());
+        self.canvas.reset_view();
+        self.file_path = None;
+        let now = ctx.input(|i| i.time);
+        self.notify(now, "已新建画布");
+    }
+
     /// 复制当前选中的元素到内部剪贴板。
     fn copy_selection(&mut self) {
         let selected = self.session.selection().ids();
@@ -210,7 +217,6 @@ impl LineToIoApp {
     /// 顶部居中工具栏。
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
-        let mut more_response = None;
         egui::Area::new(egui::Id::new("top_tools"))
             .fixed_pos(screen.center_top() + Vec2::new(0.0, 12.0))
             .pivot(egui::Align2::CENTER_TOP)
@@ -268,12 +274,9 @@ impl LineToIoApp {
                                 self.toolbar.active = Tool::Text;
                             }
                         });
-                        ui.separator();
-                        more_response = Some(tool_button(ui, &theme, "…", "更多工具与字体", false));
                     });
                 });
             });
-        self.more_response = more_response;
     }
 
     /// 左上角菜单按钮。
@@ -317,6 +320,14 @@ impl LineToIoApp {
             Action::ResetView => self.canvas.reset_view(),
             Action::Commands => self.dialogs.open(ctx, Dialog::Commands, return_focus),
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
+            Action::New => self.new_document(ctx),
+            Action::Open => self.open(ctx),
+            Action::Save => {
+                self.save(ctx, false);
+            }
+            Action::SaveAs => {
+                self.save(ctx, true);
+            }
         }
     }
 
@@ -577,19 +588,14 @@ fn tool_button_content(
                     stroke,
                 ));
             }
+            // 字形笔画密，视觉体量比细轮廓大；用 16 点视域而不是撑满按钮的 20 点。
             "T" => {
                 painter.line_segment(
-                    [c + Vec2::new(-10.0, -10.0), c + Vec2::new(10.0, -10.0)],
+                    [c + Vec2::new(-8.0, -8.0), c + Vec2::new(8.0, -8.0)],
                     stroke,
                 );
-                painter.line_segment(
-                    [c + Vec2::new(0.0, -10.0), c + Vec2::new(0.0, 10.0)],
-                    stroke,
-                );
-                painter.line_segment(
-                    [c + Vec2::new(-5.0, 10.0), c + Vec2::new(5.0, 10.0)],
-                    stroke,
-                );
+                painter.line_segment([c + Vec2::new(0.0, -8.0), c + Vec2::new(0.0, 8.0)], stroke);
+                painter.line_segment([c + Vec2::new(-4.0, 8.0), c + Vec2::new(4.0, 8.0)], stroke);
             }
             "☰" => {
                 for dy in [-5.0, 0.0, 5.0] {
@@ -694,16 +700,20 @@ impl LineToIoApp {
                 }
             });
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
-            let (save, save_as, open, copy, paste, select_all) = ctx.input(|i| {
+            let (save, save_as, open, new, copy, paste, select_all) = ctx.input(|i| {
                 (
                     i.modifiers.command && i.key_pressed(egui::Key::S) && !i.modifiers.shift,
                     i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S),
                     i.modifiers.command && i.key_pressed(egui::Key::O),
+                    i.modifiers.command && i.key_pressed(egui::Key::N),
                     i.modifiers.command && i.key_pressed(egui::Key::C),
                     i.modifiers.command && i.key_pressed(egui::Key::V),
                     i.modifiers.command && i.key_pressed(egui::Key::A),
                 )
             });
+            if new {
+                self.new_document(&ctx);
+            }
             if save_as || save {
                 self.save(&ctx, save_as);
             }
@@ -747,16 +757,6 @@ impl LineToIoApp {
             self.font_warning.as_deref().or(loading.as_deref()),
         );
         self.canvas.text_editor.request(action);
-        if let Some(response) = self.more_response.take() {
-            let action = self.style_editor.show_more(
-                &response,
-                &mut self.session,
-                &mut self.canvas.new_style,
-                self.canvas.text_editor.properties_mut(),
-                &self.font_choices,
-            );
-            self.canvas.text_editor.request(action);
-        }
         self.tool_styles.set(property_tool, self.canvas.new_style);
         self.canvas.style_preview = self.style_editor.preview();
         egui::CentralPanel::no_frame()

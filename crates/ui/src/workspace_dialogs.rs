@@ -13,6 +13,10 @@ pub(super) enum Action {
     ResetView,
     Commands,
     Help,
+    New,
+    Open,
+    Save,
+    SaveAs,
 }
 pub(super) struct Entry {
     pub action: Action,
@@ -88,6 +92,38 @@ const ENTRIES: &[Entry] = &[
         keywords: "text",
     },
     Entry {
+        action: Action::New,
+        label: "新建画布",
+        icon: Icon::File,
+        shortcut: Some("Ctrl+N"),
+        group: "文件",
+        keywords: "new clear 新建 清空",
+    },
+    Entry {
+        action: Action::Open,
+        label: "打开文件",
+        icon: Icon::Open,
+        shortcut: Some("Ctrl+O"),
+        group: "文件",
+        keywords: "open load 打开 读取",
+    },
+    Entry {
+        action: Action::Save,
+        label: "保存",
+        icon: Icon::Save,
+        shortcut: Some("Ctrl+S"),
+        group: "文件",
+        keywords: "save 保存 写入",
+    },
+    Entry {
+        action: Action::SaveAs,
+        label: "另存为",
+        icon: Icon::Save,
+        shortcut: Some("Ctrl+Shift+S"),
+        group: "文件",
+        keywords: "save as 另存为 导出",
+    },
+    Entry {
         action: Action::Undo,
         label: "撤销",
         icon: Icon::Undo,
@@ -151,6 +187,7 @@ impl Action {
             Self::Undo => !editing && session.history().can_undo(),
             Self::Redo => !editing && session.history().can_redo(),
             Self::Delete => !editing && !session.selection().ids().is_empty(),
+            // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }
     }

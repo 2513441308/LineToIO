@@ -29,20 +29,11 @@ fn footer_height_id() -> egui::Id {
 pub(crate) struct StyleEditor {
     target: Option<ElementId>,
     context: PropertyContext,
-    page: MorePage,
     draft: Style,
     original: Style,
     initialized: bool,
     pub open: bool,
     requested_font: Option<FontFamily>,
-}
-
-#[derive(Clone, Copy, Default)]
-enum MorePage {
-    #[default]
-    Root,
-    Font,
-    Stroke,
 }
 
 impl StyleEditor {
@@ -56,7 +47,6 @@ impl StyleEditor {
         if !self.initialized || context != self.context {
             self.context = context;
             self.target = context.target();
-            self.page = MorePage::Root;
             self.draft = self
                 .target
                 .and_then(|id| session.doc().elements().get(id))
@@ -100,128 +90,16 @@ impl StyleEditor {
     pub fn take_font_request(&mut self) -> Option<FontFamily> {
         self.requested_font.take()
     }
-    pub fn show_more(
-        &mut self,
-        response: &egui::Response,
-        session: &mut Session,
-        new_style: &mut Style,
-        editing: Option<(Option<ElementId>, &mut Style)>,
-        fonts: &[FontFamily],
-    ) -> TextAction {
-        if response.clicked() {
-            self.page = MorePage::Root;
-        }
-        let is_editing = editing.is_some();
-        let kind = if is_editing {
-            Some(PropertyKind::Text)
-        } else {
-            self.context.kind()
-        };
-        let mut apply = false;
-        let mut cancel = false;
-        let style = editing.map_or(&mut self.draft, |(_, style)| style);
-        egui::Popup::from_toggle_button_response(response)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(crate::ui_style::menu_frame())
-            .width(240.0)
-            .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if !matches!(self.page, MorePage::Root)
-                    && menu_row(ui, "返回", Some("‹"), true).clicked()
-                {
-                    self.page = MorePage::Root;
-                }
-                match self.page {
-                    MorePage::Root => {
-                        if kind.is_some_and(|k| k != PropertyKind::Arrow)
-                            && menu_row(ui, "字体", Some("›"), true).clicked()
-                        {
-                            self.page = MorePage::Font;
-                        }
-                        if kind.is_some_and(|k| k != PropertyKind::Text)
-                            && menu_row(ui, "描边粗细", Some("›"), true).clicked()
-                        {
-                            self.page = MorePage::Stroke;
-                        }
-                        if kind.is_none() {
-                            ui.small("先选择工具或对象，再调整属性");
-                        }
-                    }
-                    MorePage::Font => {
-                        ui.strong("字体");
-                        ui.small("悬停预热，选择后应用");
-                        for &family in fonts {
-                            let r = menu_row(
-                                ui,
-                                crate::fonts::label(family),
-                                if style.font_family == family {
-                                    Some("✓")
-                                } else {
-                                    None
-                                },
-                                true,
-                            );
-                            if r.hovered() {
-                                self.requested_font = Some(family);
-                            }
-                            if r.clicked() {
-                                style.font_family = family;
-                                self.requested_font = Some(family);
-                            }
-                        }
-                    }
-                    MorePage::Stroke => {
-                        ui.strong("描边粗细");
-                        controls::stroke_width(ui, style);
-                    }
-                }
-                if kind.is_some() && !matches!(self.page, MorePage::Root) {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        apply = crate::ui_style::button(
-                            ui,
-                            if is_editing { "完成" } else { "应用" },
-                            true,
-                            egui::vec2(108.0, 32.0),
-                        )
-                        .clicked();
-                        cancel =
-                            crate::ui_style::button(ui, "取消", false, egui::vec2(108.0, 32.0))
-                                .clicked();
-                    });
-                    if apply || cancel {
-                        ui.close();
-                    }
-                }
-            });
-        if is_editing {
-            if apply {
-                TextAction::Accept
-            } else if cancel {
-                TextAction::Cancel
-            } else {
-                TextAction::None
-            }
-        } else {
-            if apply {
-                self.apply(session, new_style);
-            }
-            if cancel {
-                self.draft = self.original;
-            }
-            TextAction::None
-        }
-    }
-
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         session: &mut Session,
         new_style: &mut Style,
-        _fonts: &[FontFamily],
+        fonts: &[FontFamily],
         mut editing: Option<(Option<ElementId>, &mut Style)>,
         font_warning: Option<&str>,
     ) -> TextAction {
+        let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
         if let Some((target, style)) = &mut editing
             && *target == self.target
@@ -256,8 +134,9 @@ impl StyleEditor {
             .unwrap_or(44.0);
         let scroll_height = (available - header_height - footer_height).max(MIN_SCROLL_HEIGHT);
 
+        // 面板低于菜单浮层（菜单用 Foreground），否则展开主菜单时会被面板盖住半截。
         egui::Area::new(egui::Id::new("object_properties"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(egui::pos2(12.0, PANEL_TOP))
             .movable(false)
             .show(ctx, |ui| {
@@ -282,9 +161,6 @@ impl StyleEditor {
                     egui::ScrollArea::vertical()
                         .max_height(scroll_height)
                         .show(ui, |ui| {
-                            if let Some(warning) = font_warning {
-                                ui.colored_label(ui.visuals().warn_fg_color, warning);
-                            }
                             controls::show(
                                 ui,
                                 style,
@@ -293,15 +169,27 @@ impl StyleEditor {
                                 } else {
                                     self.context.kind().unwrap_or(PropertyKind::Shape)
                                 },
+                                fonts,
+                                &mut requested,
                             );
                         });
                     let footer_top = ui.min_rect().bottom();
                     ui.separator();
-                    ui.small(if is_editing {
-                        "图内直接输入 · Enter 换行"
-                    } else {
-                        "调整先预览，应用后生效"
-                    });
+                    // 字体状态放在固定页脚：放进滚动区会随加载完成消失，
+                    // 让下方的应用/取消整体上移，用户按下的位置就落空了。
+                    // 固定单行高度：换行会让页脚变高、按钮位移。
+                    let status = match font_warning {
+                        Some(warning) => egui::RichText::new(warning)
+                            .size(lineto_theme::Theme::light().typography.ui_small)
+                            .color(ui.visuals().warn_fg_color),
+                        None => egui::RichText::new(if is_editing {
+                            "图内直接输入 · Enter 换行"
+                        } else {
+                            "调整先预览，应用后生效"
+                        })
+                        .size(lineto_theme::Theme::light().typography.ui_small),
+                    };
+                    ui.add(egui::Label::new(status).truncate());
                     ui.horizontal(|ui| {
                         let width = (crate::ui_style::PANEL_WIDTH - 8.0) / 2.0;
                         apply = crate::ui_style::button(
@@ -328,6 +216,7 @@ impl StyleEditor {
                     });
                 });
             });
+        self.requested_font = requested;
         if is_editing {
             if apply {
                 TextAction::Accept
@@ -346,21 +235,6 @@ impl StyleEditor {
             TextAction::None
         }
     }
-}
-
-pub(crate) fn menu_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    trailing: Option<&str>,
-    enabled: bool,
-) -> egui::Response {
-    use crate::ui_icons::Icon;
-    let icon = match label {
-        "返回" => Icon::Back,
-        "描边粗细" => Icon::Stroke,
-        _ => Icon::Font,
-    };
-    crate::ui_style::menu_item(ui, icon, label, trailing, enabled, false)
 }
 
 #[cfg(test)]

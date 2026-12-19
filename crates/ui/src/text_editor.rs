@@ -167,6 +167,15 @@ impl TextEditor {
                     .vertical_align(egui::Align::Center)
                     .layouter(&mut layouter)
                     .show(ui);
+                // 原位编辑器的正文已由 TextEdit 自己画出；粗体只需补叠层。
+                crate::fonts::paint_bold_overlay(
+                    ui.painter(),
+                    out.galley_pos,
+                    &out.galley,
+                    style,
+                    text_color(style),
+                    zoom,
+                );
                 if d.focus {
                     out.response.request_focus();
                     d.focus = false;
@@ -205,16 +214,18 @@ pub(super) fn paint(
         TextAlign::Center => rect.center().x - galley.rect.center().x,
         TextAlign::Right => rect.max.x - galley.rect.max.x,
     };
-    painter
-        .with_clip_rect(painter.clip_rect().intersect(rect))
-        .galley(
-            egui::pos2(
-                x,
-                rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
-            ),
-            galley,
-            color,
-        );
+    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+    crate::fonts::paint_galley(
+        &clipped,
+        egui::pos2(
+            x,
+            rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
+        ),
+        galley,
+        style,
+        color,
+        zoom,
+    );
 }
 
 fn horizontal(style: Style) -> egui::Align {

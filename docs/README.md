@@ -50,6 +50,7 @@
 | `changes/` | `2026-12-18-hook-policy.md` 钩子策略定为 A：只启用提交门禁 | 已完成 |
 | `changes/` | `2026-12-18-panel-layout.md` 属性面板与底部工具条自适应布局 | 已完成，视觉待确认 |
 | `changes/` | `2026-12-18-save-open-clipboard.md` 保存/打开与复制粘贴、框选 | 已完成，桌面交互待确认 |
+| `changes/` | `2026-12-19-font-picker-release-v1.md` 字体选择器、11 种字体与文件入口 | 已完成，桌面观感待确认 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 当前状态交接 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |

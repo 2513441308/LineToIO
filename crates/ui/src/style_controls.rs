@@ -1,9 +1,20 @@
-//! 常用属性保持紧凑一致；字体和细分选项位于顶部更多菜单。
+//! 常用属性保持紧凑一致；字体以所见即所得的一行渲染在选择器里。
 use super::property_context::PropertyKind;
 use crate::ui_style;
-use lineto_doc::{Style, TextAlign};
+use lineto_doc::{FontFamily, FontWeight, Style, TextAlign};
 
-pub(super) fn show(ui: &mut egui::Ui, style: &mut Style, kind: PropertyKind) {
+/// 面板常驻字体行与预览列表的横向内边距。
+const ROW_PAD: f32 = 8.0;
+/// 字体预览列表最大高度，按约四行显示后滚动，避免顶掉下方的应用/取消。
+const FONT_LIST_MAX: f32 = 148.0;
+
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    kind: PropertyKind,
+    fonts: &[FontFamily],
+    requested: &mut Option<FontFamily>,
+) {
     if kind != PropertyKind::Text {
         color_row(ui, "描边", &mut style.stroke, false);
         ui.add_space(8.0);
@@ -16,6 +27,14 @@ pub(super) fn show(ui: &mut egui::Ui, style: &mut Style, kind: PropertyKind) {
     if kind == PropertyKind::Arrow {
         return;
     }
+    ui.add_space(8.0);
+    font_picker(ui, style, fonts, requested);
+    ui.add_space(8.0);
+    ui_style::section(ui, "字号");
+    ui.horizontal(|ui| {
+        ui.add_space(ROW_PAD);
+        font_weight_buttons(ui, style);
+    });
     ui.add_space(8.0);
     ui_style::section(ui, "文字大小");
     ui.horizontal(|ui| {
@@ -74,6 +93,139 @@ pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
             }
         }
     });
+}
+
+/// 字体选择：常驻一行显示当前字体（用该字体本身渲染），点开是带预览的候选列表。
+///
+/// 与 Word 一致，候选名即预览；悬停触发后台预热，未加载前用基础字形回退。
+fn font_picker(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    fonts: &[FontFamily],
+    requested: &mut Option<FontFamily>,
+) {
+    ui_style::section(ui, "字体");
+    let t = lineto_theme::Theme::light();
+    let width = ui_style::PANEL_WIDTH;
+    // 当前字体名用该字体渲染，右侧小三角提示可展开。
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::hover());
+    let ink = ui_style::color(t.palette.on_surface);
+    let galley = ui.painter().layout_no_wrap(
+        crate::fonts::label(style.font_family).to_owned(),
+        crate::fonts::font_id(*style, 1.0),
+        ink,
+    );
+    let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    crate::fonts::paint_galley(ui.painter(), pos, galley, *style, ink, 1.0);
+    let arrow = rect.right_center() - egui::vec2(6.0, 0.0);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            arrow + egui::vec2(-3.5, -2.0),
+            arrow + egui::vec2(0.0, 1.5),
+            arrow + egui::vec2(3.5, -2.0),
+        ],
+        egui::Stroke::new(1.5, ui_style::color(t.palette.text_muted)),
+    ));
+
+    let response = ui.add_sized(
+        [width, 32.0],
+        egui::Button::new(
+            egui::RichText::new("选择字体")
+                .size(t.typography.ui_size)
+                .color(ink),
+        )
+        .fill(ui_style::color(t.palette.surface_mid))
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(6),
+    );
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .frame(ui_style::menu_frame())
+        .width(width)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical()
+                .max_height(FONT_LIST_MAX)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    for &family in fonts {
+                        let row = font_row(ui, family, style.font_family == family, width);
+                        if row.hovered() {
+                            *requested = Some(family);
+                        }
+                        if row.clicked() {
+                            style.font_family = family;
+                            *requested = Some(family);
+                            ui.close();
+                        }
+                    }
+                });
+        });
+}
+
+/// 一行候选，名称本身用该字体绘制。
+fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -> egui::Response {
+    let t = lineto_theme::Theme::light();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    let ink = ui_style::color(if selected {
+        t.palette.brand
+    } else {
+        t.palette.on_surface
+    });
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            ui_style::color(if selected {
+                t.palette.brand_light
+            } else {
+                t.palette.surface_high
+            }),
+        );
+    }
+    let preview = Style {
+        font_family: family,
+        font_size: t.typography.ui_size,
+        font_weight: FontWeight::Normal,
+        ..Style::default()
+    };
+    let galley = ui.painter().layout_no_wrap(
+        crate::fonts::label(family).to_owned(),
+        crate::fonts::font_id(preview, 1.0),
+        ink,
+    );
+    let pos = egui::pos2(
+        rect.left() + ROW_PAD,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    crate::fonts::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            crate::fonts::label(family),
+        )
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn font_weight_buttons(ui: &mut egui::Ui, style: &mut Style) {
+    for weight in [FontWeight::Normal, FontWeight::Bold] {
+        let label = match weight {
+            FontWeight::Normal => "常规",
+            FontWeight::Bold => "粗体",
+        };
+        if ui_style::button(
+            ui,
+            label,
+            style.font_weight == weight,
+            egui::vec2(66.0, 32.0),
+        )
+        .clicked()
+        {
+            style.font_weight = weight;
+        }
+    }
 }
 
 fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool) {
@@ -160,7 +312,8 @@ mod tests {
         let fonts = crate::fonts::install(&ctx).unwrap_or_default();
         assert!(fonts.contains(&FontFamily::Song));
         let mut style = Style::default();
-        let run = |style: &mut Style, events| {
+        let mut requested = None;
+        let run = |style: &mut Style, requested: &mut Option<FontFamily>, events| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -172,7 +325,13 @@ mod tests {
                 },
                 |ui| {
                     ui.set_width(190.0);
-                    show(ui, style, PropertyKind::Text);
+                    show(
+                        ui,
+                        style,
+                        PropertyKind::Text,
+                        &[FontFamily::Sans, FontFamily::Song],
+                        requested,
+                    );
                 },
             )
         };
@@ -188,10 +347,11 @@ mod tests {
                 .min_by(|a, b| a.y.total_cmp(&b.y))
                 .unwrap_or(egui::pos2(-100.0, -100.0))
         };
-        let click = |style: &mut Style, p: egui::Pos2| {
+        let click = |style: &mut Style, requested: &mut Option<FontFamily>, p: egui::Pos2| {
             for pressed in [true, false] {
                 run(
                     style,
+                    requested,
                     vec![
                         egui::Event::PointerMoved(p),
                         egui::Event::PointerButton {
@@ -206,15 +366,15 @@ mod tests {
             }
         };
         for _ in 0..2 {
-            run(&mut style, vec![]).drop_without_applying_deltas();
+            run(&mut style, &mut requested, vec![]).drop_without_applying_deltas();
         }
-        let mut out = run(&mut style, vec![]);
+        let mut out = run(&mut style, &mut requested, vec![]);
         out.textures_delta.clear();
         let p = find(&out, "24");
         out.drop_without_applying_deltas();
-        click(&mut style, p);
+        click(&mut style, &mut requested, p);
         assert_eq!(style.font_size, 24.0);
-        let mut out = run(&mut style, vec![]);
+        let mut out = run(&mut style, &mut requested, vec![]);
         out.textures_delta.clear();
         let red = out
             .shapes
@@ -227,15 +387,53 @@ mod tests {
             })
             .unwrap_or(egui::pos2(-100.0, -100.0));
         assert!(
-            !out.shapes
+            out.shapes
                 .iter()
                 .any(|c| matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()=="字体")),
-            "字体选择必须移入更多菜单"
+            "字体必须在常驻属性面板里直接可选"
         );
         out.drop_without_applying_deltas();
-        click(&mut style, red);
+        click(&mut style, &mut requested, red);
         assert_eq!(style.text_color, [210, 55, 55, 255]);
         assert_eq!(style.stroke, Style::default().stroke);
         assert_eq!(style.fill[3], 0);
+
+        // 选中文字后切到粗体，并在候选列表里点选宋体，请求能被上层取走。
+        let mut out = run(&mut style, &mut requested, vec![]);
+        out.textures_delta.clear();
+        let bold = find(&out, "粗体");
+        out.drop_without_applying_deltas();
+        click(&mut style, &mut requested, bold);
+        assert_eq!(style.font_weight, FontWeight::Bold);
+        let mut out = run(&mut style, &mut requested, vec![]);
+        out.textures_delta.clear();
+        let open = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or(egui::pos2(-100.0, -100.0));
+        out.drop_without_applying_deltas();
+        click(&mut style, &mut requested, open);
+        let mut out = run(&mut style, &mut requested, vec![]);
+        out.textures_delta.clear();
+        let song = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "宋体" => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or(egui::pos2(-100.0, -100.0));
+        out.drop_without_applying_deltas();
+        click(&mut style, &mut requested, song);
+        assert_eq!(style.font_family, FontFamily::Song);
+        assert_eq!(requested, Some(FontFamily::Song));
     }
 }

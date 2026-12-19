@@ -295,7 +295,7 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
     assert_eq!(app.session.doc().elements().get(id).cloned(), original);
 }
 #[test]
-fn more_button_draws_three_centered_dots_with_equal_tool_size() {
+fn toolbar_has_no_more_button_and_keeps_uniform_icon_sizes() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0));
@@ -317,28 +317,31 @@ fn more_button_draws_three_centered_dots_with_equal_tool_size() {
         |_| app.top_toolbar(&ctx, screen),
     );
     out.textures_delta.clear();
-    let dots: Vec<_> = out
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Circle(c) if (c.radius - 1.75).abs() < 0.01)),
+        "顶栏不再有省略号按钮；字体与文件入口已并入属性面板和主菜单"
+    );
+    // 文字图标用 16 点视域：横杠宽度不超过 16.5，和其余 1.5 线宽矢量图标视觉一致。
+    let narrow_title_bar = out
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
-            egui::Shape::Circle(c) if (c.radius - 1.75).abs() < 0.01 => Some(c.center),
+            egui::Shape::LineSegment { points, .. } => Some(*points),
             _ => None,
         })
-        .collect();
-    assert_eq!(dots.len(), 3, "更多按钮应直接画三个点，不是底部句点");
-    assert_eq!(dots[0].y, dots[1].y);
-    assert_eq!(dots[1].y, dots[2].y);
-    assert!(((dots[0].x + dots[2].x) / 2.0 - dots[1].x).abs() < 0.01);
+        .any(|p| {
+            (p[0].y - p[1].y).abs() < 0.01 && (15.0..=16.5).contains(&(p[0].x - p[1].x).abs())
+        });
     assert!(
-        out.shapes.iter().any(
-            |c| matches!(&c.shape,egui::Shape::Ellipse(e) if (e.center.y-dots[1].y).abs()<0.01)
-        ),
-        "三个点应与其他图标中心处在同一水平线"
+        narrow_title_bar,
+        "文字图标的横杠不应撑满 20 点，应与其他矢量图标同视域"
     );
     out.drop_without_applying_deltas();
 }
 #[test]
-fn more_menu_contains_fonts_and_applies_only_the_selected_target() {
+fn font_picker_lives_in_panel_and_applies_only_the_selected_target() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
@@ -383,44 +386,31 @@ fn more_menu_contains_fonts_and_applies_only_the_selected_target() {
     }
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|c| matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()=="宋体")),
-        "字体不占常驻属性面板"
-    );
-    let dot = out
+    let labels: Vec<_> = out
         .shapes
         .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Circle(c) if (c.radius - 1.75).abs() < 0.01 => Some(c.center),
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
             _ => None,
         })
-        .unwrap_or(egui::Pos2::ZERO);
-    out.drop_without_applying_deltas();
-    click(&mut app, dot);
-    for _ in 0..2 {
-        run(&mut app, vec![]).drop_without_applying_deltas();
-    }
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let category = out
+        .collect();
+    assert!(
+        labels.iter().any(|s| s == "字体"),
+        "面板必须常驻字体区: {labels:?}"
+    );
+    assert!(labels.iter().any(|s| s == "粗体"), "面板必须能切字重");
+    let open = out
         .shapes
         .iter()
         .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "字体" => {
+            egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
-    assert!(
-        !out.shapes
-            .iter()
-            .any(|c| matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()=="宋体"))
-    );
     out.drop_without_applying_deltas();
-    click(&mut app, category);
+    click(&mut app, open);
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
     let song = out
@@ -433,6 +423,7 @@ fn more_menu_contains_fonts_and_applies_only_the_selected_target() {
             _ => None,
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
+    assert!(song.x > 0.0, "候选列表里应有宋体");
     out.drop_without_applying_deltas();
     click(&mut app, song);
     assert!(
@@ -520,7 +511,7 @@ fn property_footer_remains_visible_at_minimum_window_size() {
     out.drop_without_applying_deltas();
 }
 #[test]
-fn inline_editing_keeps_more_font_menu_accessible() {
+fn inline_editing_keeps_font_picker_reachable() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
@@ -548,37 +539,23 @@ fn inline_editing_keeps_more_font_menu_accessible() {
     }
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
-    let dot = out
+    let labels: Vec<_> = out
         .shapes
         .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Circle(c) if (c.radius - 1.75).abs() < 0.01 => Some(c.center),
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
             _ => None,
         })
-        .unwrap_or(egui::Pos2::ZERO);
-    out.drop_without_applying_deltas();
-    for pressed in [true, false] {
-        run(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(dot),
-                egui::Event::PointerButton {
-                    pos: dot,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        )
-        .drop_without_applying_deltas();
-    }
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let category = out
+        .collect();
+    assert!(
+        labels.iter().any(|s| s == "选择字体"),
+        "原位编辑期间字体选择器必须仍在属性面板里可达: {labels:?}"
+    );
+    let open = out
         .shapes
         .iter()
         .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "字体" => {
+            egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -589,9 +566,9 @@ fn inline_editing_keeps_more_font_menu_accessible() {
         run(
             &mut app,
             vec![
-                egui::Event::PointerMoved(category),
+                egui::Event::PointerMoved(open),
                 egui::Event::PointerButton {
-                    pos: category,
+                    pos: open,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
@@ -606,7 +583,7 @@ fn inline_editing_keeps_more_font_menu_accessible() {
         out.shapes
             .iter()
             .any(|c| matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()=="宋体")),
-        "原位编辑期间仍应能打开字体菜单"
+        "原位编辑期间仍应能展开字体候选"
     );
     assert!(app.canvas.text_editor.is_open());
     assert!(app.session.doc().is_empty());
@@ -672,71 +649,37 @@ fn arrow_tool_overrides_old_selection_and_shows_only_arrow_properties() {
 }
 
 #[test]
-fn more_menu_opens_categories_before_font_choices() {
+fn main_menu_offers_file_commands_and_has_no_font_entry() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.toolbar.active = Tool::Text;
-    app.ensure_fonts(&ctx);
-    let run = |app: &mut LineToIoApp, events| {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 720.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.show_contents(ui),
-        )
-    };
     for _ in 0..3 {
-        run(&mut app, vec![]).drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let dot = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Circle(c) if (c.radius - 1.75).abs() < 0.01 => Some(c.center),
-            _ => None,
-        })
-        .unwrap_or(egui::Pos2::ZERO);
-    out.drop_without_applying_deltas();
-    for pressed in [true, false] {
-        run(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(dot),
-                egui::Event::PointerButton {
-                    pos: dot,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        )
-        .drop_without_applying_deltas();
-    }
-    let mut out = run(&mut app, vec![]);
+    workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+    let mut out = workspace_frame(&ctx, &mut app, vec![]);
     out.textures_delta.clear();
     let labels: Vec<_> = out
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) => Some(t.galley.text()),
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
             _ => None,
         })
         .collect();
-    assert!(labels.contains(&"字体"));
+    for entry in ["新建画布", "打开…", "保存", "另存为…"] {
+        assert!(
+            labels.iter().any(|s| s == entry),
+            "主菜单缺少 {entry}: {labels:?}"
+        );
+    }
+    let menu_rows = labels.iter().filter(|s| *s == "字体").count();
     assert!(
-        !labels.contains(&"宋体"),
-        "只有点选字体分类后才能展开具体字体"
+        menu_rows <= 1,
+        "主菜单不再有字体分类；面板里的字体区标题不含多余复本: {labels:?}"
     );
     out.drop_without_applying_deltas();
 }
-
 pub(super) fn workspace_frame(
     ctx: &egui::Context,
     app: &mut LineToIoApp,

@@ -18,8 +18,8 @@
 //! 读出时按文件里的最大标识推进分配器，保证打开后新建元素不会复用旧编号。
 
 use lineto_doc::{
-    ArrowEndpoint, Document, Element, ElementId, ElementKind, FontFamily, ShapeKind, Style,
-    TextAlign,
+    ArrowEndpoint, Document, Element, ElementId, ElementKind, FontFamily, FontWeight, ShapeKind,
+    Style, TextAlign,
 };
 use lineto_geom::{Point, Rect};
 
@@ -131,6 +131,8 @@ fn write_style(out: &mut String, style: &Style) {
     write_f64(out, f64::from(style.font_size));
     out.push_str(",\"font_family\":\"");
     out.push_str(font_name(style.font_family));
+    out.push_str("\",\"font_weight\":\"");
+    out.push_str(weight_name(style.font_weight));
     out.push_str("\",\"text_align\":\"");
     out.push_str(align_name(style.text_align));
     out.push_str("\"}");
@@ -220,6 +222,21 @@ fn font_name(family: FontFamily) -> &'static str {
         FontFamily::Sans => "sans",
         FontFamily::Hei => "hei",
         FontFamily::Song => "song",
+        FontFamily::Kai => "kai",
+        FontFamily::FangSong => "fangsong",
+        FontFamily::LiShu => "lishu",
+        FontFamily::YouYuan => "youyuan",
+        FontFamily::StKaiti => "stkaiti",
+        FontFamily::StSong => "stsong",
+        FontFamily::StXihei => "stxihei",
+        FontFamily::DengXian => "dengxian",
+    }
+}
+
+fn weight_name(weight: FontWeight) -> &'static str {
+    match weight {
+        FontWeight::Normal => "normal",
+        FontWeight::Bold => "bold",
     }
 }
 
@@ -341,6 +358,13 @@ fn read_style(value: &Value) -> Result<Style, Error> {
             .map(read_font)
             .transpose()?
             .unwrap_or(default.font_family),
+        // 旧文件没有 weight 字段，缺失时按常规字重读入，不需要提升格式版本。
+        font_weight: obj
+            .get("font_weight")
+            .and_then(Value::as_str)
+            .map(read_weight)
+            .transpose()?
+            .unwrap_or(default.font_weight),
         text_align: obj
             .get("text_align")
             .and_then(Value::as_str)
@@ -417,7 +441,23 @@ fn read_font(name: &str) -> Result<FontFamily, Error> {
         "sans" => Ok(FontFamily::Sans),
         "hei" => Ok(FontFamily::Hei),
         "song" => Ok(FontFamily::Song),
+        "kai" => Ok(FontFamily::Kai),
+        "fangsong" => Ok(FontFamily::FangSong),
+        "lishu" => Ok(FontFamily::LiShu),
+        "youyuan" => Ok(FontFamily::YouYuan),
+        "stkaiti" => Ok(FontFamily::StKaiti),
+        "stsong" => Ok(FontFamily::StSong),
+        "stxihei" => Ok(FontFamily::StXihei),
+        "dengxian" => Ok(FontFamily::DengXian),
         other => Err(invalid(&format!("未知字体 {other}"))),
+    }
+}
+
+fn read_weight(name: &str) -> Result<FontWeight, Error> {
+    match name {
+        "normal" => Ok(FontWeight::Normal),
+        "bold" => Ok(FontWeight::Bold),
+        other => Err(invalid(&format!("未知字重 {other}"))),
     }
 }
 
