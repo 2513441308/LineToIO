@@ -15,7 +15,7 @@ use lineto_engine::Session;
 use lineto_theme::Theme;
 
 use crate::canvas::CanvasView;
-use crate::toolbar::{Tool, ToolStyles, Toolbar};
+use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar};
 #[path = "main_menu.rs"]
 mod main_menu;
 #[path = "workspace_dialogs.rs"]
@@ -32,6 +32,8 @@ pub struct LineToIoApp {
     session: Session,
     canvas: CanvasView,
     toolbar: Toolbar,
+    /// 三类形状槽位各自记住的变体。
+    shape_variants: ShapeVariants,
     tool_styles: ToolStyles,
     main_menu: main_menu::MainMenu,
     dialogs: WorkspaceDialogs,
@@ -66,6 +68,7 @@ impl LineToIoApp {
             session: Session::new(),
             canvas,
             toolbar: Toolbar::new(),
+            shape_variants: ShapeVariants::default(),
             tool_styles: ToolStyles::default(),
             main_menu: main_menu::MainMenu,
             dialogs: WorkspaceDialogs::default(),
@@ -240,20 +243,18 @@ impl LineToIoApp {
                             ui.add_space(2.0);
                             ui.separator();
                             ui.add_space(2.0);
-                            for (kind, label) in [
-                                (ShapeKind::Rect, "矩形"),
-                                (ShapeKind::RoundedRect, "圆角矩形"),
-                                (ShapeKind::Terminator, "起止框"),
-                                (ShapeKind::Diamond, "菱形"),
-                                (ShapeKind::Ellipse, "椭圆"),
-                            ] {
+                            // 每类形状占一个槽位，槽位显示当前变体；右键展开选具体变体。
+                            for group in ShapeGroup::ALL {
+                                let kind = self.shape_variants.get(group);
+                                let label = shape_label(kind);
                                 let active =
                                     matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-                                if tool_button_content(ui, &theme, "", label, active, Some(kind))
-                                    .clicked()
-                                {
+                                let response =
+                                    tool_button_content(ui, &theme, "", label, active, Some(kind));
+                                if response.clicked() {
                                     self.toolbar.active = Tool::Place(kind);
                                 }
+                                shape_variant_menu(&response, group, &mut self.shape_variants);
                             }
                             let connect_active = matches!(self.toolbar.active, Tool::Connect);
                             if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
@@ -637,6 +638,48 @@ fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Resp
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     resp.on_hover_text(tip)
+}
+
+/// 形状的中文名，和属性面板标题保持一致。
+fn shape_label(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rect => "矩形",
+        ShapeKind::RoundedRect => "圆角矩形",
+        ShapeKind::Terminator => "起止框",
+        ShapeKind::Diamond => "菱形",
+        ShapeKind::Ellipse => "椭圆",
+    }
+}
+
+/// 右键展开的变体菜单。只有一个成员的组不弹，避免空菜单。
+fn shape_variant_menu(response: &Response, group: ShapeGroup, variants: &mut ShapeVariants) {
+    let members = group.members();
+    if members.len() < 2 {
+        return;
+    }
+    egui::Popup::context_menu(response)
+        .frame(crate::ui_style::menu_frame())
+        .show(|ui| {
+            ui.set_width(150.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let current = variants.get(group);
+            for &kind in members {
+                let selected = kind == current;
+                if crate::ui_style::menu_item(
+                    ui,
+                    crate::ui_icons::Icon::Rect,
+                    shape_label(kind),
+                    selected.then_some("✓"),
+                    true,
+                    selected,
+                )
+                .clicked()
+                {
+                    variants.set(group, kind);
+                    ui.close();
+                }
+            }
+        });
 }
 
 fn color32(rgba: [u8; 4]) -> Color32 {

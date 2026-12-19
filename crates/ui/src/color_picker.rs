@@ -17,10 +17,15 @@ pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4]) -> Respo
         egui::StrokeKind::Inside,
     );
     let response = response.on_hover_text(format!("{name} · 自定义 RGB 与透明度"));
+    // 与字体候选同因：面板在屏幕左缘，色盘向下展开会盖住页脚的应用/取消，
+    // 用户点应用时实际点在色盘上，看起来就是“应用没反应”。改到右侧展开。
     egui::Popup::from_toggle_button_response(&response)
+        .align(egui::RectAlign::RIGHT_START)
+        .align_alternatives(&[])
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(ui_style::frame())
         .width(224.0)
+        .gap(8.0)
         .show(|ui| {
             ui.strong(name);
             show(ui, rgba);

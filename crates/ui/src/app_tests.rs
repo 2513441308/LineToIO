@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn toolbar_uses_real_shape_outlines_not_font_symbols() {
+fn toolbar_groups_shapes_into_three_vector_slots() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0));
@@ -22,14 +22,20 @@ fn toolbar_uses_real_shape_outlines_not_font_symbols() {
         |_| app.top_toolbar(&ctx, screen),
     );
     out.textures_delta.clear();
-    assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::Ellipse(e) if e.radius.x>e.radius.y && e.stroke.width>0.0)),"椭圆图标应是矢量椭圆而非文字字符");
+    assert!(
+        out.shapes
+            .iter()
+            .any(|c| matches!(&c.shape,egui::Shape::Ellipse(e) if e.radius.x>e.radius.y && e.stroke.width>0.0)),
+        "圆形槽位应是矢量椭圆"
+    );
     assert!(
         out.shapes
             .iter()
             .any(|c| matches!(&c.shape,egui::Shape::Path(p) if p.points.len()==4)),
-        "菱形图标应有真实四点轮廓"
+        "多边形槽位应有真实四点轮廓"
     );
     assert!(!out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::Text(t) if ["□","▢","▱","◇","○"].contains(&t.galley.text()))));
+    // 三个形状槽位：矩形只有默认的直角变体，不再把圆角/起止框各占一格。
     let icons: Vec<_> = out
         .shapes
         .iter()
@@ -42,31 +48,14 @@ fn toolbar_uses_real_shape_outlines_not_font_symbols() {
             _ => None,
         })
         .collect();
-    assert_eq!(icons.len(), 3);
-    assert_eq!(icons[0].corner_radius.nw, 0, "矩形必须是直角");
-    assert!(
-        icons[1].corner_radius.nw >= 4,
-        "圆角矩形不能缩成仅 1 像素的近似直角"
-    );
-    assert!(
-        f32::from(icons[1].corner_radius.nw) < icons[1].rect.height() / 2.0 - 1.0,
-        "圆角矩形两端不能变成全圆胶囊"
-    );
-    assert!(
-        (f32::from(icons[2].corner_radius.nw) - icons[2].rect.height() / 2.0).abs() <= 0.5,
-        "起止框两端应全圆"
-    );
+    assert_eq!(icons.len(), 1, "每组只占一个槽位，实际 {icons:?}");
+    assert_eq!(icons[0].corner_radius.nw, 0, "矩形组默认显示直角矩形");
     out.drop_without_applying_deltas();
 }
 #[test]
 fn real_toolbar_to_drag_create_select_and_resize_workflow() {
-    for kind in [
-        ShapeKind::Rect,
-        ShapeKind::RoundedRect,
-        ShapeKind::Terminator,
-        ShapeKind::Diamond,
-        ShapeKind::Ellipse,
-    ] {
+    // 每组一个槽位；逐个点开槽位创建，验证变体默认值与完整链路。
+    for kind in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Diamond] {
         let ctx = egui::Context::default();
         let mut app = LineToIoApp::new();
         let run = |app: &mut LineToIoApp, events| {
@@ -103,13 +92,12 @@ fn real_toolbar_to_drag_create_select_and_resize_workflow() {
             }
         }
         centers.sort_by(|a, b| a.x.total_cmp(&b.x));
-        assert_eq!(centers.len(), 5);
+        assert_eq!(centers.len(), 3, "工具栏应只有三个形状槽位");
         let index = match kind {
             ShapeKind::Rect => 0,
-            ShapeKind::RoundedRect => 1,
-            ShapeKind::Terminator => 2,
-            ShapeKind::Diamond => 3,
-            ShapeKind::Ellipse => 4,
+            ShapeKind::Ellipse => 1,
+            ShapeKind::Diamond => 2,
+            _ => unreachable!(),
         };
         let icon = centers[index];
         out.drop_without_applying_deltas();
@@ -961,4 +949,235 @@ pub(super) fn painted_shapes(out: &egui::FullOutput) -> Vec<&egui::Shape> {
         collect(&clipped.shape, &mut shapes);
     }
     shapes
+}
+
+/// 字体候选弹层开着的状态下点「应用」，必须真正提交填充色。
+///
+/// 复现过的缺陷：候选列表向下展开盖住页脚，那一下点击落在字体行上，
+/// 只改了字体草稿、应用没有执行，用户看到的就是「应用完全不起作用」。
+#[test]
+fn apply_commits_fill_while_font_popup_was_open() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(360.0, 180.0, 560.0, 320.0),
+        style: lineto_doc::Style::default(),
+    });
+    let id = app.session.selection().ids()[0];
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    // 改填充色：取填充行（y > 300）的绿色块。
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    let fill_green = painted_shapes(&out)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if {
+                    let [rr, gg, bb, _] = r.fill.to_srgba_unmultiplied();
+                    (rr, gg, bb) == (30, 135, 80) && r.rect.center().y > 300.0
+                } =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .next();
+    out.drop_without_applying_deltas();
+    if let Some(g) = fill_green {
+        workspace_click(&ctx, &mut app, g);
+    }
+    // 打开字体候选，再直接点应用。
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    let open = out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == "选择字体" => {
+            Some(t.pos + t.galley.rect.center().to_vec2())
+        }
+        _ => None,
+    });
+    out.drop_without_applying_deltas();
+    if let Some(p) = open {
+        workspace_click(&ctx, &mut app, p);
+    }
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    let apply = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "应用" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.x.total_cmp(&b.x));
+    out.drop_without_applying_deltas();
+    if let Some(a) = apply {
+        workspace_click(&ctx, &mut app, a);
+    }
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.style.fill),
+        Some([30, 135, 80, 255]),
+        "弹层开着时点应用也必须生效"
+    );
+}
+
+/// 文档字号 96 时，面板里的字体名仍是 UI 字号的单行，不越出面板宽度。
+#[test]
+fn font_name_stays_small_and_inside_panel_at_large_document_size() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(360.0, 180.0, 560.0, 320.0),
+        style: lineto_doc::Style {
+            font_size: 96.0,
+            ..Default::default()
+        },
+    });
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = workspace_frame(&ctx, &mut app, vec![]);
+    out.textures_delta.clear();
+    let name = out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => Some(t.clone()),
+        _ => None,
+    });
+    out.drop_without_applying_deltas();
+    assert!(name.is_some(), "面板必须显示当前字体名");
+    let Some(name) = name else { return };
+    let size = name
+        .galley
+        .job
+        .sections
+        .first()
+        .map(|s| s.format.font_id.size)
+        .unwrap_or(0.0);
+    assert!(
+        (12.0..=18.0).contains(&size),
+        "字体名应使用 UI 字号而不是文档字号，实际 {size}"
+    );
+    let rect = name.galley.rect.translate(name.pos.to_vec2());
+    assert!(
+        rect.max.x <= 12.0 + 216.0 + 20.0,
+        "字体名不能越出面板右侧：{rect:?}"
+    );
+}
+
+/// 右键矩形槽位选「圆角矩形」后，左键点同一槽位应创建圆角矩形，
+/// 而不是又回到直角矩形。
+#[test]
+fn right_click_picks_group_variant_and_left_click_uses_it() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let run = |app: &mut LineToIoApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    let click = |app: &mut LineToIoApp, p: egui::Pos2, button: egui::PointerButton| {
+        for pressed in [true, false] {
+            run(
+                app,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        run(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let rect_slot = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 1.5
+                    && (20.0..=25.0).contains(&r.rect.width())
+                    && r.corner_radius.nw == 0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, rect_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let rounded = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "圆角矩形" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, rounded, egui::PointerButton::Primary);
+    // 槽位图标应随之变成圆角矩形。
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let rounded_icon = out.shapes.iter().any(|c| {
+        matches!(&c.shape,
+        egui::Shape::Rect(r) if r.stroke.width == 1.5
+            && (20.0..=25.0).contains(&r.rect.width())
+            && r.corner_radius.nw >= 4)
+    });
+    out.drop_without_applying_deltas();
+    assert!(rounded_icon, "槽位应显示刚选的圆角矩形");
+    // 左键点槽位 → 画布拖出该变体。
+    click(&mut app, rect_slot, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::RoundedRect));
+    let a = egui::pos2(300.0, 220.0);
+    let b = egui::pos2(540.0, 380.0);
+    let btn = |p, pressed| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run(&mut app, vec![egui::Event::PointerMoved(a), btn(a, true)]).drop_without_applying_deltas();
+    run(&mut app, vec![egui::Event::PointerMoved(b)]).drop_without_applying_deltas();
+    run(&mut app, vec![btn(b, false)]).drop_without_applying_deltas();
+    assert!(
+        matches!(
+            app.session.doc().elements().iter().next().map(|e| &e.kind),
+            Some(lineto_doc::ElementKind::Shape {
+                kind: ShapeKind::RoundedRect,
+                ..
+            })
+        ),
+        "实际应创建圆角矩形，实际 {:?}",
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .map(|e| format!("{:?}", e.kind))
+            .collect::<Vec<_>>()
+    );
 }

@@ -16,6 +16,42 @@ pub enum Tool {
     Connect,
 }
 
+/// 形状工具的分组：一个槽位代表一类，右键展开选具体变体。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeGroup {
+    /// 矩形类：直角、圆角、起止框。
+    Rect,
+    /// 圆形类。
+    Circle,
+    /// 多边形类。
+    Polygon,
+}
+
+impl ShapeGroup {
+    /// 工具栏从左到右的顺序。
+    pub const ALL: [ShapeGroup; 3] = [Self::Rect, Self::Circle, Self::Polygon];
+
+    pub fn members(self) -> &'static [ShapeKind] {
+        match self {
+            Self::Rect => &[
+                ShapeKind::Rect,
+                ShapeKind::RoundedRect,
+                ShapeKind::Terminator,
+            ],
+            Self::Circle => &[ShapeKind::Ellipse],
+            Self::Polygon => &[ShapeKind::Diamond],
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::Rect => 0,
+            Self::Circle => 1,
+            Self::Polygon => 2,
+        }
+    }
+}
+
 /// 工具栏状态。
 #[derive(Debug, Default)]
 pub struct Toolbar {
@@ -31,6 +67,26 @@ impl Toolbar {
 
     pub fn is_select(&self) -> bool {
         matches!(self.active, Tool::Select)
+    }
+}
+
+/// 各形状组当前记住的变体；只服务工具栏展示，不进文档。
+#[derive(Debug)]
+pub(crate) struct ShapeVariants([ShapeKind; 3]);
+
+impl Default for ShapeVariants {
+    fn default() -> Self {
+        Self([ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Diamond])
+    }
+}
+
+impl ShapeVariants {
+    pub fn get(&self, group: ShapeGroup) -> ShapeKind {
+        self.0[group.index()]
+    }
+
+    pub fn set(&mut self, group: ShapeGroup, kind: ShapeKind) {
+        self.0[group.index()] = kind;
     }
 }
 

@@ -30,7 +30,7 @@ pub(super) fn show(
     ui.add_space(8.0);
     font_picker(ui, style, fonts, requested);
     ui.add_space(8.0);
-    ui_style::section(ui, "字号");
+    ui_style::section(ui, "字重");
     ui.horizontal(|ui| {
         ui.add_space(ROW_PAD);
         font_weight_buttons(ui, style);
@@ -107,16 +107,24 @@ fn font_picker(
     ui_style::section(ui, "字体");
     let t = lineto_theme::Theme::light();
     let width = ui_style::PANEL_WIDTH;
-    // 当前字体名用该字体渲染，右侧小三角提示可展开。
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::hover());
+    // 界面文字固定用 UI 字号：文档字号可能到 96，照搬会把字体名撑破面板。
     let ink = ui_style::color(t.palette.on_surface);
-    let galley = ui.painter().layout_no_wrap(
-        crate::fonts::label(style.font_family).to_owned(),
-        crate::fonts::font_id(*style, 1.0),
+    let preview = Style {
+        font_family: style.font_family,
+        font_size: t.typography.ui_size,
+        font_weight: style.font_weight,
+        ..Style::default()
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
+    let galley = truncate_to_width(
+        ui.painter(),
+        crate::fonts::label(style.font_family),
+        &preview,
         ink,
+        rect.width() - 18.0,
     );
     let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-    crate::fonts::paint_galley(ui.painter(), pos, galley, *style, ink, 1.0);
+    crate::fonts::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
     let arrow = rect.right_center() - egui::vec2(6.0, 0.0);
     ui.painter().add(egui::Shape::line(
         vec![
@@ -138,10 +146,15 @@ fn font_picker(
         .stroke(egui::Stroke::NONE)
         .corner_radius(6),
     );
+    // 面板在屏幕左侧，候选列表向右侧展开而不是向下盖住面板：
+    // 否则浮层会压住「应用/取消」，那一下点击实际落在字体行上，应用永远点不到。
     egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .align(egui::RectAlign::RIGHT_START)
+        .align_alternatives(&[])
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(ui_style::menu_frame())
         .width(width)
+        .gap(8.0)
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             egui::ScrollArea::vertical()
@@ -161,6 +174,37 @@ fn font_picker(
                     }
                 });
         });
+}
+
+/// 单行截断到给定宽度；放不下的尾巴用省略号，不换行也不溢出。
+fn truncate_to_width(
+    painter: &egui::Painter,
+    text: &str,
+    style: &Style,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let job = |text: &str| {
+        egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            crate::fonts::font_id(*style, 1.0),
+            color,
+        )
+    };
+    let galley = painter.layout_job(job(text));
+    if galley.size().x <= max_width {
+        return galley;
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate: String = chars.iter().collect::<String>() + "…";
+        let galley = painter.layout_job(job(&candidate));
+        if galley.size().x <= max_width {
+            return galley;
+        }
+    }
+    painter.layout_job(job("…"))
 }
 
 /// 一行候选，名称本身用该字体绘制。
