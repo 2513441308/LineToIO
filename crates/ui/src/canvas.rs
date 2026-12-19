@@ -216,6 +216,10 @@ impl CanvasView {
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
+        let top_layer_owns_pointer = ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
 
         if self.overlay_input_blocked {
             self.placement = None;
@@ -372,9 +376,12 @@ impl CanvasView {
             // 用视口命中而不是 contains_pointer：画布覆盖整窗，工具栏/面板在更上层，
             // 但按下帧的 pointer 已经在视口内时不应因为另一控件 hover 状态而丢掉创建。
             if viewport.contains(pointer)
+                && pointer.y >= 76.0
+                && top_layer_owns_pointer
                 && ui.ctx().input(|i| i.pointer.primary_down())
                 && ui.ctx().input(|i| i.pointer.press_origin()).is_some()
                 && !self.cancel_placement_until_release
+                && !self.overlay_input_blocked
                 && let Tool::Place(kind) = toolbar.active
                 && self.placement.is_none()
             {
@@ -551,6 +558,7 @@ impl CanvasView {
             // 只响应左键，避免中键平移松手时误触。
             if response.clicked_by(egui::PointerButton::Primary)
                 && response.contains_pointer()
+                && top_layer_owns_pointer
                 && !self.overlay_input_blocked
                 && !self.suppress_click
                 && !self.cancel_placement_until_release
@@ -642,6 +650,11 @@ impl CanvasView {
             self.draw_arrow_handles(&painter, origin, session);
         }
         self.draw_connection_preview(&painter, origin, session, pointer_hover);
+        if (matches!(toolbar.active, Tool::Connect) || self.arrow_edit.is_some())
+            && let Some(pointer) = pointer_hover
+        {
+            self.draw_snap_marker(&painter, origin, session, pointer);
+        }
         self.show_text_editor(ui.ctx(), session, origin);
         if repaint {
             ui.ctx().request_repaint();
@@ -788,22 +801,6 @@ impl CanvasView {
             }
         }
         None
-    }
-
-    /// 连线两端仅允许形状；跳过箭头但保留从顶层向下的形状顺序。
-    fn hit_shape(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
-        session
-            .doc()
-            .elements()
-            .iter_rev()
-            .find_map(|element| match &element.kind {
-                ElementKind::Shape { bounds, .. }
-                    if bounds.contains(lineto_geom::Point::new(x, y)) =>
-                {
-                    Some(element.id)
-                }
-                _ => None,
-            })
     }
 
     /// 网格。参照 Excalidraw 的 `strokeGrid`：
@@ -981,10 +978,9 @@ impl CanvasView {
                     let start_pos = origin + egui::vec2(sx as f32, sy as f32);
                     let end_pos = origin + egui::vec2(ex as f32, ey as f32);
                     let color = color32(arrow.style.stroke);
-                    let stroke = Stroke::new(
-                        (arrow.style.stroke_width * self.zoom as f32).max(1.0),
-                        color,
-                    );
+                    let stroke_width =
+                        (arrow.style.stroke_width * self.zoom as f32).clamp(0.75, 12.0);
+                    let stroke = Stroke::new(stroke_width, color);
                     if arrow.selected {
                         painter.line_segment(
                             [start_pos, end_pos],
@@ -1000,24 +996,34 @@ impl CanvasView {
                         self.zoom as f32,
                     );
                     if matches!(arrow.arrow_head, ArrowHead::End | ArrowHead::Both) {
-                        self.draw_arrow_head(painter, start_pos, end_pos, color);
+                        self.draw_arrow_head(painter, start_pos, end_pos, color, stroke_width);
                     }
                     if arrow.arrow_head == ArrowHead::Both {
-                        self.draw_arrow_head(painter, end_pos, start_pos, color);
+                        self.draw_arrow_head(painter, end_pos, start_pos, color, stroke_width);
                     }
                 }
             }
         }
     }
 
-    fn draw_arrow_head(&self, painter: &egui::Painter, start: Pos2, end: Pos2, color: Color32) {
+    fn draw_arrow_head(
+        &self,
+        painter: &egui::Painter,
+        start: Pos2,
+        end: Pos2,
+        color: Color32,
+        stroke_width: f32,
+    ) {
         let dir = end - start;
         let len = dir.length();
         if len < 1.0 {
             return;
         }
         let unit = dir / len;
-        let size = (10.0 * self.zoom as f32).clamp(4.0, 24.0).min(len * 0.7);
+        // 箭头头随线宽和缩放增长，但始终留出箭身；线越粗，头越明显。
+        let size = (10.0 * self.zoom as f32 + stroke_width * 2.5)
+            .clamp(5.0, 34.0)
+            .min(len * 0.85);
         let normal = egui::vec2(-unit.y, unit.x);
         let base = end - unit * size;
         let left = base + normal * (size * 0.5);
@@ -1075,7 +1081,13 @@ impl CanvasView {
                 color,
             ),
         );
-        self.draw_arrow_head(painter, start, end, color);
+        self.draw_arrow_head(
+            painter,
+            start,
+            end,
+            color,
+            (self.new_style.stroke_width * self.zoom as f32).clamp(0.75, 12.0),
+        );
     }
 }
 

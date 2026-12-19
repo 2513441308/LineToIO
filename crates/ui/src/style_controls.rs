@@ -5,8 +5,8 @@ use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlig
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
-/// 字体预览列表最大高度，按约四行显示后滚动，避免顶掉下方的应用/取消。
-const FONT_LIST_MAX: f32 = 148.0;
+/// 字体预览列表最小高度：至少完整显示五项，其他候选在卡片内滚动。
+const FONT_LIST_MAX: f32 = 168.0;
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -103,17 +103,10 @@ pub(super) fn show(
 
 pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "描边粗细");
-    let labels = ["极细", "细", "标准", "粗", "特粗"];
-    let width = (ui_style::PANEL_WIDTH - 4.0 * 4.0) / 5.0;
+    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (value, label) in [
-            (0.75, labels[0]),
-            (1.0, labels[1]),
-            (1.5, labels[2]),
-            (3.0, labels[3]),
-            (5.0, labels[4]),
-        ] {
+        for (value, label) in [(1.0, "细"), (1.5, "标准"), (3.0, "粗")] {
             if ui_style::button(
                 ui,
                 label,

@@ -81,6 +81,8 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
 fn write_element(out: &mut String, element: &Element) {
     out.push_str("{\"id\":");
     out.push_str(&element.id.0.to_string());
+    out.push_str(",\"name\":");
+    write_string(out, &element.name);
     out.push_str(",\"z\":");
     out.push_str(&element.z.to_string());
     out.push_str(",\"style\":");
@@ -409,6 +411,11 @@ fn read_element(value: &Value) -> Result<Element, Error> {
 
     Ok(Element {
         id: ElementId(id),
+        name: obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         kind,
         style,
         z,
@@ -886,6 +893,7 @@ mod tests {
         let id = doc.alloc_id();
         doc.add(Element {
             id,
+            name: String::new(),
             kind: ElementKind::Shape {
                 kind: ShapeKind::Diamond,
                 bounds: Rect::new(10.0, 20.0, 150.0, 140.0),
@@ -915,6 +923,7 @@ mod tests {
         let b = doc.alloc_id();
         doc.add(Element {
             id: a,
+            name: String::new(),
             kind: ElementKind::Shape {
                 kind: ShapeKind::Rect,
                 bounds: Rect::new(0.0, 0.0, 80.0, 40.0),
@@ -926,6 +935,7 @@ mod tests {
         });
         doc.add(Element {
             id: b,
+            name: String::new(),
             kind: ElementKind::Shape {
                 kind: ShapeKind::Ellipse,
                 bounds: Rect::new(200.0, 0.0, 280.0, 40.0),
@@ -938,6 +948,7 @@ mod tests {
         let arrow_id = doc.alloc_id();
         doc.add(Element {
             id: arrow_id,
+            name: String::new(),
             kind: ElementKind::Arrow {
                 start: ArrowEndpoint::Bound(a),
                 end: ArrowEndpoint::Bound(b),
@@ -984,6 +995,7 @@ mod tests {
         let id = doc.alloc_id();
         doc.add(Element {
             id,
+            name: String::new(),
             kind: ElementKind::Text {
                 bounds: Rect::new(0.0, 0.0, 100.0, 30.0),
                 text: "反斜杠 \\ 制表\t 中文 🎨".into(),
@@ -1033,5 +1045,28 @@ mod tests {
         assert_eq!(ellipse.style.stroke_style, lineto_doc::StrokeStyle::Solid);
         assert_eq!(ellipse.style.arrow_head, lineto_doc::ArrowHead::End);
         assert!(ellipse.kind.text_runs().is_empty());
+    }
+
+    #[test]
+    fn object_names_survive_file_round_trip() {
+        let mut doc = Document::new();
+        let id = doc.alloc_id();
+        doc.add(Element {
+            id,
+            name: "矩形-1".into(),
+            kind: ElementKind::Shape {
+                kind: ShapeKind::Rect,
+                bounds: Rect::new(0.0, 0.0, 100.0, 60.0),
+                text: String::new(),
+                text_runs: Vec::new(),
+            },
+            style: Style::default(),
+            z: 0,
+        });
+        let back = from_str(&to_string(&doc).expect("写出")).expect("读回");
+        assert_eq!(
+            back.elements().iter().next().map(|e| e.display_name()),
+            Some("矩形-1")
+        );
     }
 }

@@ -224,7 +224,7 @@ impl LineToIoApp {
             .fixed_pos(screen.center_top() + Vec2::new(0.0, 12.0))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ctx, |ui| {
-                self.island_frame().show(ui, |ui| {
+                crate::ui_style::Card::new().padding(4).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
@@ -579,6 +579,8 @@ fn tool_button_content(
 ) -> Response {
     let size = TOOL_BUTTON_SIZE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let scale = crate::ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
+    let rect = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
 
     let fill = if active {
         color32(theme.palette.brand_light)
@@ -672,6 +674,8 @@ fn tool_button_content_with_arrow(
 ) -> Response {
     let size = TOOL_BUTTON_SIZE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let scale = crate::ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
+    let rect = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
     let fill = if active {
         color32(theme.palette.brand_light)
     } else if response.is_pointer_button_down_on() {

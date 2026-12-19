@@ -1144,3 +1144,53 @@ fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
     s.undo();
     assert_eq!(visible(&s).map(|v| v.1), Some(p(270.0, 132.0)));
 }
+
+#[test]
+fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
+    let mut s = Session::new();
+    let shape = add_shape(&mut s, ShapeKind::Rect, 100.0);
+    let v = CanvasView::new();
+    // 形状右边中点约在 (240, 132)，10 像素内吸附，20 像素外保持自由。
+    let inside = v.arrow_endpoint_at(&s, 250.0, 132.0, None);
+    assert_eq!(inside, Some(ArrowEndpoint::Bound(shape)));
+    let outside = v.arrow_endpoint_at(&s, 262.0, 132.0, None);
+    assert!(matches!(outside, Some(ArrowEndpoint::Free(_))));
+}
+
+#[test]
+fn arrow_line_width_and_head_size_are_visibly_different() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Free(lineto_geom::Point::new(100.0, 100.0)),
+        end: ArrowEndpoint::Free(lineto_geom::Point::new(300.0, 100.0)),
+        style: Style {
+            stroke_width: 3.0,
+            arrow_head: lineto_doc::ArrowHead::End,
+            ..Style::default()
+        },
+    });
+    let view = CanvasView::new();
+    let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+    });
+    out.textures_delta.clear();
+    let line_width = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::LineSegment { stroke, .. } if stroke.width > 2.0 => Some(stroke.width),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let head = out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Path(p) if p.points.len() == 3 => Some(p.points.clone()),
+        _ => None,
+    });
+    out.drop_without_applying_deltas();
+    assert!(line_width >= 2.5, "粗线应实际绘制为粗线：{line_width}");
+    assert!(
+        head.is_some_and(|points| points[0].distance(points[1]) >= 8.0),
+        "箭头头应随线宽放大"
+    );
+}

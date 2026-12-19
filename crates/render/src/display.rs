@@ -144,6 +144,7 @@ mod tests {
         let id = d.alloc_id();
         d.add(lineto_doc::Element {
             id,
+            name: String::new(),
             kind: ElementKind::Text {
                 bounds: Rect::new(50.0, 60.0, 210.0, 140.0),
                 text: "中文 English\n第二行".into(),

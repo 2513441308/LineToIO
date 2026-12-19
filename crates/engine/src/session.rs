@@ -144,8 +144,23 @@ impl Session {
                 style,
             } => {
                 let id = self.doc.alloc_id();
+                let type_name = lineto_doc::Element {
+                    id,
+                    name: String::new(),
+                    kind: lineto_doc::ElementKind::Shape {
+                        kind,
+                        bounds,
+                        text: String::new(),
+                        text_runs: Vec::new(),
+                    },
+                    style,
+                    z: 0,
+                }
+                .type_name();
+                let name = self.doc.next_name(type_name);
                 let element = lineto_doc::Element {
                     id,
+                    name,
                     kind: lineto_doc::ElementKind::Shape {
                         kind,
                         bounds,
@@ -165,8 +180,10 @@ impl Session {
                 style,
             } => {
                 let id = self.doc.alloc_id();
+                let name = self.doc.next_name("文字");
                 self.doc.add(lineto_doc::Element {
                     id,
+                    name,
                     kind: lineto_doc::ElementKind::Text {
                         bounds,
                         text,
@@ -269,8 +286,10 @@ impl Session {
         select: bool,
     ) {
         let id = self.doc.alloc_id();
+        let name = self.doc.next_name("箭头");
         self.doc.add(lineto_doc::Element {
             id,
+            name,
             kind: lineto_doc::ElementKind::Arrow {
                 start,
                 end,
@@ -397,6 +416,7 @@ impl Session {
             };
             pasted.push(lineto_doc::Element {
                 id: new_id,
+                name: String::new(),
                 kind,
                 style: element.style,
                 z: 0,
@@ -404,6 +424,9 @@ impl Session {
         }
         let ids: Vec<ElementId> = pasted.iter().map(|e| e.id).collect();
         for element in pasted {
+            let name = self.doc.next_name(element.type_name());
+            let mut element = element;
+            element.name = name;
             self.doc.add(element);
         }
         self.selection.set(ids);
@@ -459,6 +482,54 @@ mod tests {
             style: Style::default(),
         });
         session.selection().ids()[0]
+    }
+
+    #[test]
+    fn created_objects_get_stable_type_numbered_names() {
+        let mut session = Session::new();
+        let first = add_shape(&mut session, 100.0);
+        let second = add_shape(&mut session, 300.0);
+        assert_eq!(
+            session.doc().elements().get(first).map(|e| e.name.as_str()),
+            Some("矩形-1")
+        );
+        assert_eq!(
+            session
+                .doc()
+                .elements()
+                .get(second)
+                .map(|e| e.name.as_str()),
+            Some("矩形-2")
+        );
+        session.execute(Command::AddShape {
+            kind: ShapeKind::Circle,
+            bounds: Rect::new(500.0, 100.0, 620.0, 220.0),
+            style: Style::default(),
+        });
+        let circle = session.selection().ids()[0];
+        assert_eq!(
+            session
+                .doc()
+                .elements()
+                .get(circle)
+                .map(|e| e.name.as_str()),
+            Some("圆形-1")
+        );
+        let before: Vec<_> = session
+            .doc()
+            .elements()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        session.undo();
+        session.redo();
+        let after: Vec<_> = session
+            .doc()
+            .elements()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        assert_eq!(before, after);
     }
 
     #[test]

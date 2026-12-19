@@ -97,6 +97,7 @@ mod tests {
             for (id, x) in [(a, x), (b, x + 300.0)] {
                 doc.add(Element {
                     id,
+                    name: String::new(),
                     kind: ElementKind::Shape {
                         kind: ShapeKind::Rect,
                         bounds: Rect::new(x, 100.0, x + 140.0, 164.0),
@@ -110,6 +111,7 @@ mod tests {
             let arrow = doc.alloc_id();
             doc.add(Element {
                 id: arrow,
+                name: String::new(),
                 kind: ElementKind::Arrow {
                     start: crate::ArrowEndpoint::Bound(a),
                     end: crate::ArrowEndpoint::Bound(b),
@@ -154,6 +156,7 @@ mod tests {
         ] {
             d.add(Element {
                 id,
+                name: String::new(),
                 kind: ElementKind::Shape {
                     kind,
                     bounds,

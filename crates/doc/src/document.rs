@@ -62,4 +62,18 @@ impl Document {
     pub fn add(&mut self, element: Element) {
         self.elements.insert(element);
     }
+
+    /// 生成下一个同类对象名称，例如 `矩形-1`、`矩形-2`；已有名称不会被改写。
+    pub fn next_name(&self, type_name: &str) -> String {
+        let prefix = format!("{type_name}-");
+        let mut max = 0usize;
+        for element in self.elements.iter() {
+            if let Some(rest) = element.name.strip_prefix(&prefix)
+                && let Ok(number) = rest.parse::<usize>()
+            {
+                max = max.max(number);
+            }
+        }
+        format!("{prefix}{}", max + 1)
+    }
 }

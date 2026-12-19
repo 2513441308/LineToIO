@@ -149,87 +149,101 @@ impl StyleEditor {
             .fixed_pos(egui::pos2(12.0, PANEL_TOP))
             .movable(false)
             .show(ctx, |ui| {
-                crate::ui_style::frame().show(ui, |ui| {
-                    ui.set_width(crate::ui_style::PANEL_WIDTH);
-                    let header_top = ui.min_rect().top();
-                    ui.strong(if is_editing {
-                        "编辑文字"
-                    } else {
-                        match self.context.kind() {
-                            Some(PropertyKind::Arrow) => "箭头",
-                            Some(PropertyKind::Text) => "文字",
-                            _ => "图形",
-                        }
-                    });
-                    ui.label(if is_editing {
-                        target.map_or_else(|| "新建文字".into(), |id| format!("编辑对象 #{}", id.0))
-                    } else {
-                        self.context.title()
-                    });
-                    let header_height = ui.min_rect().bottom() - header_top;
-                    egui::ScrollArea::vertical()
-                        .max_height(scroll_height)
-                        .show(ui, |ui| {
-                            controls::show(
-                                ui,
-                                style,
-                                if is_editing {
-                                    PropertyKind::Text
-                                } else {
-                                    self.context.kind().unwrap_or(PropertyKind::Shape)
-                                },
-                                fonts,
-                                &mut requested,
-                                selection_style,
-                            );
-                        });
-                    let footer_top = ui.min_rect().bottom();
-                    ui.separator();
-                    // 字体状态放在固定页脚：放进滚动区会随加载完成消失，
-                    // 让下方的应用/取消整体上移，用户按下的位置就落空了。
-                    // 固定单行高度：换行会让页脚变高、按钮位移。
-                    let status = match font_warning {
-                        Some(warning) => egui::RichText::new(warning)
-                            .size(lineto_theme::Theme::light().typography.ui_small)
-                            .color(ui.visuals().warn_fg_color),
-                        None if applied_at.is_some() => egui::RichText::new("已应用")
-                            .size(lineto_theme::Theme::light().typography.ui_small)
-                            .color(ui.visuals().selection.stroke.color),
-                        None => egui::RichText::new(if is_editing {
-                            "图内直接输入 · Enter 换行"
+                crate::ui_style::Card::new()
+                    .width(crate::ui_style::PANEL_WIDTH)
+                    .show(ui, |ui| {
+                        let header_top = ui.min_rect().top();
+                        ui.strong(if is_editing {
+                            "编辑文字"
                         } else {
-                            "调整先预览，应用后生效"
-                        })
-                        .size(lineto_theme::Theme::light().typography.ui_small),
-                    };
-                    ui.add(egui::Label::new(status).truncate());
-                    ui.horizontal(|ui| {
-                        let width = (crate::ui_style::PANEL_WIDTH - 8.0) / 2.0;
-                        apply = crate::ui_style::button(
-                            ui,
-                            if is_editing { "完成" } else { "应用" },
-                            true,
-                            egui::vec2(width, 32.0),
-                        )
-                        .clicked();
-                        cancel =
-                            crate::ui_style::button(ui, "取消", false, egui::vec2(width, 32.0))
-                                .clicked();
+                            match self.context.kind() {
+                                Some(PropertyKind::Arrow) => "箭头",
+                                Some(PropertyKind::Text) => "文字",
+                                _ => "图形",
+                            }
+                        });
+                        ui.label(if is_editing {
+                            target.map_or_else(
+                                || "新建文字".into(),
+                                |id| {
+                                    session
+                                        .doc()
+                                        .elements()
+                                        .get(id)
+                                        .map(|e| format!("编辑 {}", e.display_name()))
+                                        .unwrap_or_else(|| format!("编辑对象 #{}", id.0))
+                                },
+                            )
+                        } else {
+                            target
+                                .and_then(|id| session.doc().elements().get(id))
+                                .map(|e| e.display_name().to_owned())
+                                .unwrap_or_else(|| self.context.title())
+                        });
+                        let header_height = ui.min_rect().bottom() - header_top;
+                        egui::ScrollArea::vertical()
+                            .max_height(scroll_height)
+                            .show(ui, |ui| {
+                                controls::show(
+                                    ui,
+                                    style,
+                                    if is_editing {
+                                        PropertyKind::Text
+                                    } else {
+                                        self.context.kind().unwrap_or(PropertyKind::Shape)
+                                    },
+                                    fonts,
+                                    &mut requested,
+                                    selection_style,
+                                );
+                            });
+                        let footer_top = ui.min_rect().bottom();
+                        ui.separator();
+                        // 字体状态放在固定页脚：放进滚动区会随加载完成消失，
+                        // 让下方的应用/取消整体上移，用户按下的位置就落空了。
+                        // 固定单行高度：换行会让页脚变高、按钮位移。
+                        let status = match font_warning {
+                            Some(warning) => egui::RichText::new(warning)
+                                .size(lineto_theme::Theme::light().typography.ui_small)
+                                .color(ui.visuals().warn_fg_color),
+                            None if applied_at.is_some() => egui::RichText::new("已应用")
+                                .size(lineto_theme::Theme::light().typography.ui_small)
+                                .color(ui.visuals().selection.stroke.color),
+                            None => egui::RichText::new(if is_editing {
+                                "图内直接输入 · Enter 换行"
+                            } else {
+                                "调整先预览，应用后生效"
+                            })
+                            .size(lineto_theme::Theme::light().typography.ui_small),
+                        };
+                        ui.add(egui::Label::new(status).truncate());
+                        ui.horizontal(|ui| {
+                            let width = (crate::ui_style::PANEL_WIDTH - 8.0) / 2.0;
+                            apply = crate::ui_style::button(
+                                ui,
+                                if is_editing { "完成" } else { "应用" },
+                                true,
+                                egui::vec2(width, 32.0),
+                            )
+                            .clicked();
+                            cancel =
+                                crate::ui_style::button(ui, "取消", false, egui::vec2(width, 32.0))
+                                    .clicked();
+                        });
+                        if is_editing {
+                            ui.small("Ctrl+Enter 完成 · Escape 取消");
+                        }
+                        let footer_height = ui.min_rect().bottom() - footer_top;
+                        let panel_rect = ui.min_rect();
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(footer_height_id(), footer_height);
+                            d.insert_temp(
+                                egui::Id::new("object_properties_header_height"),
+                                header_height,
+                            );
+                            d.insert_temp(egui::Id::new("object_properties_rect"), panel_rect);
+                        });
                     });
-                    if is_editing {
-                        ui.small("Ctrl+Enter 完成 · Escape 取消");
-                    }
-                    let footer_height = ui.min_rect().bottom() - footer_top;
-                    let panel_rect = ui.min_rect();
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(footer_height_id(), footer_height);
-                        d.insert_temp(
-                            egui::Id::new("object_properties_header_height"),
-                            header_height,
-                        );
-                        d.insert_temp(egui::Id::new("object_properties_rect"), panel_rect);
-                    });
-                });
             });
         self.requested_font = requested;
         if is_editing {

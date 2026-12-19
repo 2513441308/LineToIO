@@ -72,12 +72,12 @@ fn bold_offsets(style: lineto_doc::Style, zoom: f32) -> [egui::Vec2; 4] {
     match style.font_weight {
         FontWeight::Normal => [egui::Vec2::ZERO; 4],
         FontWeight::Bold => {
-            let r = (style.font_size * zoom * 0.045).clamp(0.4, 2.0);
+            let r = (style.font_size * zoom * 0.07).clamp(0.8, 3.0);
             [
                 egui::vec2(r, 0.0),
                 egui::vec2(-r, 0.0),
-                egui::vec2(0.0, r * 0.5),
-                egui::vec2(0.0, -r * 0.5),
+                egui::vec2(0.0, r * 0.7),
+                egui::vec2(0.0, -r * 0.7),
             ]
         }
     }
@@ -454,6 +454,55 @@ mod tests {
             Some("system_kai")
         );
         assert_eq!(lineto_doc::Style::default().font_size, 14.0);
+    }
+    #[test]
+    fn bold_and_regular_produce_different_glyph_paint_counts() {
+        let ctx = egui::Context::default();
+        let mut regular = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = lineto_doc::Style::default();
+            let galley = ui.painter().layout_no_wrap(
+                "测试".into(),
+                font_id(style, 1.0),
+                egui::Color32::BLACK,
+            );
+            paint_galley(
+                ui.painter(),
+                egui::pos2(10.0, 10.0),
+                galley,
+                style,
+                egui::Color32::BLACK,
+                1.0,
+            );
+        });
+        regular.textures_delta.clear();
+        let mut bold = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = lineto_doc::Style {
+                font_weight: FontWeight::Bold,
+                ..Default::default()
+            };
+            let galley = ui.painter().layout_no_wrap(
+                "测试".into(),
+                font_id(style, 1.0),
+                egui::Color32::BLACK,
+            );
+            paint_galley(
+                ui.painter(),
+                egui::pos2(10.0, 10.0),
+                galley,
+                style,
+                egui::Color32::BLACK,
+                1.0,
+            );
+        });
+        bold.textures_delta.clear();
+        let regular_count = regular.shapes.len();
+        let bold_count = bold.shapes.len();
+        regular.drop_without_applying_deltas();
+        bold.drop_without_applying_deltas();
+        assert!(
+            bold_count > regular_count,
+            "粗体应有额外叠画，常规 {regular_count}，粗体 {bold_count}"
+        );
     }
     #[test]
     fn startup_reads_one_font_and_hover_preload_is_deduplicated() {

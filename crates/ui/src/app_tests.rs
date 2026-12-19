@@ -715,7 +715,7 @@ fn arrow_group_right_click_picks_head_style_and_property_panel_sets_line_style_a
     click(&mut app, both, egui::PointerButton::Primary);
     assert_eq!(app.toolbar.arrow_head, lineto_doc::ArrowHead::Both);
 
-    for label in ["虚线", "特粗"] {
+    for label in ["虚线", "粗"] {
         let mut out = run(&mut app, vec![]);
         out.textures_delta.clear();
         let p = out
@@ -737,7 +737,7 @@ fn arrow_group_right_click_picks_head_style_and_property_panel_sets_line_style_a
     let style = app.tool_styles.get(Tool::Connect);
     assert_eq!(style.arrow_head, lineto_doc::ArrowHead::Both);
     assert_eq!(style.stroke_style, lineto_doc::StrokeStyle::Dashed);
-    assert_eq!(style.stroke_width, 5.0);
+    assert_eq!(style.stroke_width, 3.0);
 }
 
 #[test]
@@ -805,6 +805,68 @@ fn ellipse_group_right_click_offers_circle_and_ellipse() {
     assert!(circle.x > 0.0, "椭圆组右键应提供圆形");
     click(&mut app, circle, egui::PointerButton::Primary);
     assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Circle));
+}
+
+#[test]
+fn switching_shape_variants_keeps_empty_hint_visible() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let run = |app: &mut LineToIoApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    for _ in 0..3 {
+        run(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let slots: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 1.5 && (20.0..=25.0).contains(&r.rect.width()) =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!slots.is_empty(), "应有形状槽位");
+    out.drop_without_applying_deltas();
+    for pos in slots {
+        for pressed in [true, false] {
+            let mut out = run(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            out.textures_delta.clear();
+            assert!(
+                out.shapes.iter().any(
+                    |c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "LINE TO IO")
+                ),
+                "切换形状槽位时中央提示不应闪烁"
+            );
+            out.drop_without_applying_deltas();
+        }
+    }
 }
 
 #[test]
@@ -1218,6 +1280,22 @@ fn apply_button_reports_applied_state_and_font_list_stays_inside_panel() {
         .unwrap_or(egui::pos2(-100.0, -100.0));
     assert!(song.x > 0.0, "字体候选应在面板内展开");
     assert!(song.x < 260.0, "字体候选不能向右凸出到画布: {song:?}");
+    let visible_fonts = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t)
+                if ["微软雅黑", "黑体", "宋体", "楷体", "仿宋"].contains(&t.galley.text()) =>
+            {
+                Some(t.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .count();
+    assert!(
+        visible_fonts >= 5,
+        "字体列表至少应完整显示五项，实际 {visible_fonts}"
+    );
     out.drop_without_applying_deltas();
     let apply = workspace_label(&ctx, &mut app, "应用");
     workspace_click(&ctx, &mut app, apply);
@@ -1230,6 +1308,77 @@ fn apply_button_reports_applied_state_and_font_list_stays_inside_panel() {
         "应用按钮点击后应显示明确反馈"
     );
     out.drop_without_applying_deltas();
+}
+
+#[test]
+fn shared_button_scales_down_on_press_and_returns_to_rest() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.toolbar.active = Tool::Place(ShapeKind::Rect);
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let button = workspace_label(&ctx, &mut app, "应用");
+    let mut pressed = workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(button),
+            egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    pressed.textures_delta.clear();
+    for _ in 0..4 {
+        pressed = workspace_frame(&ctx, &mut app, vec![]);
+    }
+    pressed.textures_delta.clear();
+    let pressed_rect = painted_shapes(&pressed)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.rect.contains(button) && r.rect.width() > 80.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.width().total_cmp(&b.width()));
+    pressed.drop_without_applying_deltas();
+    let mut released = workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    for _ in 0..20 {
+        released = workspace_frame(&ctx, &mut app, vec![]);
+    }
+    released.textures_delta.clear();
+    let rest_rect = painted_shapes(&released)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.rect.contains(button) && r.rect.width() > 80.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.width().total_cmp(&b.width()));
+    released.drop_without_applying_deltas();
+    assert!(pressed_rect.is_some(), "按下帧应绘制按钮背景");
+    assert!(rest_rect.is_some(), "松手帧应绘制按钮背景");
+    if let (Some(pressed_rect), Some(rest_rect)) = (pressed_rect, rest_rect) {
+        assert!(
+            pressed_rect.width() < rest_rect.width(),
+            "按下时应缩小，松手后恢复：{pressed_rect:?} vs {rest_rect:?}"
+        );
+    }
 }
 
 /// 文档字号 96 时，面板里的字体名仍是 UI 字号的单行，不越出面板宽度。

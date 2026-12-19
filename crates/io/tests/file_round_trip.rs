@@ -13,6 +13,7 @@ fn save_then_open_restores_the_same_document() {
     let shape = doc.alloc_id();
     doc.add(Element {
         id: shape,
+        name: String::new(),
         kind: ElementKind::Shape {
             kind: ShapeKind::Terminator,
             bounds: Rect::new(10.0, 20.0, 170.0, 100.0),
@@ -25,6 +26,7 @@ fn save_then_open_restores_the_same_document() {
     let other = doc.alloc_id();
     doc.add(Element {
         id: other,
+        name: String::new(),
         kind: ElementKind::Shape {
             kind: ShapeKind::Diamond,
             bounds: Rect::new(240.0, 20.0, 380.0, 140.0),
@@ -37,6 +39,7 @@ fn save_then_open_restores_the_same_document() {
     let arrow = doc.alloc_id();
     doc.add(Element {
         id: arrow,
+        name: String::new(),
         kind: ElementKind::Arrow {
             start: ArrowEndpoint::Bound(shape),
             end: ArrowEndpoint::Bound(other),

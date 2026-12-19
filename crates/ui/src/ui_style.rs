@@ -87,6 +87,64 @@ pub(crate) fn frame() -> egui::Frame {
         .inner_margin(16)
         .shadow(shadow())
 }
+
+/// 可复用卡片基类：统一外观，同时把内容尺寸和滚动交给调用方，避免每个面板复制一套。
+pub(crate) struct Card {
+    width: Option<f32>,
+    max_height: Option<f32>,
+    padding: i8,
+    scrollable: bool,
+}
+
+impl Card {
+    pub(crate) fn new() -> Self {
+        Self {
+            width: None,
+            max_height: None,
+            padding: 16,
+            scrollable: false,
+        }
+    }
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+    #[allow(dead_code)]
+    pub(crate) fn max_height(mut self, max_height: f32) -> Self {
+        self.max_height = Some(max_height);
+        self
+    }
+    pub(crate) fn padding(mut self, padding: i8) -> Self {
+        self.padding = padding;
+        self
+    }
+    #[allow(dead_code)]
+    pub(crate) fn scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
+        self
+    }
+    pub(crate) fn show<R>(
+        self,
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::InnerResponse<R> {
+        let frame = frame().inner_margin(egui::Margin::same(self.padding));
+        let inner = |ui: &mut egui::Ui| {
+            if let Some(width) = self.width {
+                ui.set_width(width);
+            }
+            if self.scrollable {
+                let mut area = egui::ScrollArea::vertical();
+                if let Some(max_height) = self.max_height {
+                    area = area.max_height(max_height);
+                }
+                return area.show(ui, add_contents).inner;
+            }
+            add_contents(ui)
+        };
+        frame.show(ui, inner)
+    }
+}
 pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
     ui.label(
         egui::RichText::new(label)
@@ -97,10 +155,18 @@ pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
 pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::Response {
     let t = Theme::light();
     let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let pressed = response.is_pointer_button_down_on();
+    let scale = motion_scale(ui, &response, pressed);
+    let visual = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
     let fill = if !enabled {
         color(t.palette.surface_mid)
+    } else if pressed {
+        color(t.palette.surface_low)
     } else if selected {
         color(t.palette.brand_light)
+    } else if response.hovered() {
+        color(t.palette.surface_high)
     } else {
         color(t.palette.surface_mid)
     };
@@ -111,17 +177,38 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2)
     } else {
         color(t.palette.on_surface)
     };
-    let mut response = ui.add_sized(
-        size,
-        egui::Button::new(egui::RichText::new(label).color(ink))
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(6),
+    ui.painter().rect_filled(visual, 6.0, fill);
+    ui.painter().text(
+        visual.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font(ui.ctx(), t.typography.ui_size),
+        ink,
     );
-    if response.hovered() || response.is_pointer_button_down_on() {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let mut response = response;
+    if pressed {
+        response = response.on_hover_cursor(egui::CursorIcon::Grabbing);
+    } else if response.hovered() {
         response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+/// 统一按钮运动基类：按下缩小，松手后带回弹恢复。所有自绘按钮都从这里取缩放值。
+pub(crate) fn motion_scale(ui: &egui::Ui, response: &egui::Response, pressed: bool) -> f32 {
+    let id = response.id.with("motion");
+    let value = ui.ctx().animate_value_with_time(
+        id,
+        if pressed { 1.0 } else { 0.0 },
+        if pressed { 0.08 } else { 0.22 },
+    );
+    if pressed {
+        1.0 - 0.06 * value
+    } else {
+        let rebound = (value * std::f32::consts::PI).sin() * 0.012;
+        1.0 - 0.06 * value + rebound
+    }
 }
 
 /// 菜单与属性面板同源外观，但菜单使用紧凑内边距。
@@ -345,6 +432,10 @@ pub(crate) fn icon_button(
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
         let response = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
+        let rect = egui::Rect::from_center_size(
+            rect.center(),
+            rect.size() * motion_scale(ui, &response, response.is_pointer_button_down_on()),
+        );
         let t = Theme::light();
         if response.hovered() || response.has_focus() {
             ui.painter()

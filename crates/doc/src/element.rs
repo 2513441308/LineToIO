@@ -230,6 +230,8 @@ impl ElementKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
     pub id: ElementId,
+    /// 稳定的用户可见名称；创建时按类型递增生成，复制和保存保持不变。
+    pub name: String,
     pub kind: ElementKind,
     pub style: Style,
     /// 绘制顺序，越大越靠前。
@@ -237,6 +239,29 @@ pub struct Element {
 }
 
 impl Element {
+    pub fn type_name(&self) -> &'static str {
+        match &self.kind {
+            ElementKind::Shape { kind, .. } => match kind {
+                ShapeKind::Rect => "矩形",
+                ShapeKind::RoundedRect => "圆角矩形",
+                ShapeKind::Diamond => "菱形",
+                ShapeKind::Ellipse => "椭圆",
+                ShapeKind::Terminator => "起止框",
+                ShapeKind::Circle => "圆形",
+            },
+            ElementKind::Text { .. } => "文字",
+            ElementKind::Arrow { .. } => "箭头",
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() {
+            self.type_name()
+        } else {
+            &self.name
+        }
+    }
+
     /// 局部包围盒；绑定箭头须由 ElementStore 解析实际轮廓后再汇总。
     pub fn bounds(&self) -> Rect {
         match &self.kind {
