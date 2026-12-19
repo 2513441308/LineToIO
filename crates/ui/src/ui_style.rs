@@ -117,6 +117,25 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2)
 pub(crate) fn menu_frame() -> egui::Frame {
     frame().inner_margin(8)
 }
+
+/// 工具栏锚定菜单的统一间距；扣除工具栏内边距与像素对齐后，外框净距离约 8 点。
+pub(crate) const ANCHORED_MENU_GAP: f32 = 13.0;
+
+/// 工具栏锚定菜单统一入口：默认向下展开，空间不足时由 egui 自动翻转避让。
+/// 不要在这里禁用 `align_alternatives`；属性面板内固定向右展开的浮层是刻意例外。
+pub(crate) fn anchored_menu<R>(
+    response: &egui::Response,
+    set_open: Option<egui::SetOpenCommand>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    egui::Popup::menu(response)
+        .open_memory(set_open)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(ANCHORED_MENU_GAP)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame())
+        .show(add_contents)
+}
 // 金黄色仅用于主菜单，不通过背景颜色推断控件的样式。
 const MENU_INK: Color32 = Color32::from_rgb(128, 96, 0);
 const MENU_SECONDARY: Color32 = Color32::from_rgb(118, 93, 41);
@@ -145,7 +164,14 @@ pub(crate) fn main_menu_item(
     trailing: Option<&str>,
     enabled: bool,
 ) -> egui::Response {
-    row(ui, icon, label, trailing, enabled, RowKind::MainMenu)
+    row(
+        ui,
+        |painter, center, color| icon.paint(painter, center, color),
+        label,
+        trailing,
+        enabled,
+        RowKind::MainMenu,
+    )
 }
 
 pub(crate) fn menu_item(
@@ -158,24 +184,52 @@ pub(crate) fn menu_item(
 ) -> egui::Response {
     row(
         ui,
-        icon,
+        |painter, center, color| icon.paint(painter, center, color),
         label,
         trailing,
         enabled,
         RowKind::Menu { selected },
     )
 }
+
+/// 自定义图标菜单行，供形状等需要复用专用绘制入口的菜单使用。
+pub(crate) fn menu_item_with(
+    ui: &mut egui::Ui,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+    label: &str,
+    trailing: Option<&str>,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    row(
+        ui,
+        paint_icon,
+        label,
+        trailing,
+        enabled,
+        RowKind::Menu { selected },
+    )
+}
+
 pub(crate) fn shortcut_row(
     ui: &mut egui::Ui,
     icon: crate::ui_icons::Icon,
     label: &str,
     shortcut: &str,
 ) {
-    row(ui, icon, label, Some(shortcut), true, RowKind::Shortcut);
+    row(
+        ui,
+        |painter, center, color| icon.paint(painter, center, color),
+        label,
+        Some(shortcut),
+        true,
+        RowKind::Shortcut,
+    );
 }
+
 fn row(
     ui: &mut egui::Ui,
-    icon: crate::ui_icons::Icon,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
     label: &str,
     trailing: Option<&str>,
     enabled: bool,
@@ -227,7 +281,7 @@ fn row(
                 t.palette.on_surface
             })
         };
-        icon.paint(
+        paint_icon(
             ui.painter(),
             rect.left_center() + egui::vec2(16.0, 0.0),
             ink,

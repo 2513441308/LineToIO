@@ -60,16 +60,7 @@ impl PropertyContext {
     pub fn title(self) -> String {
         match self {
             Self::None => "未选择对象".into(),
-            Self::NewShape(kind) => format!(
-                "新建{}",
-                match kind {
-                    ShapeKind::Rect => "矩形",
-                    ShapeKind::RoundedRect => "圆角矩形",
-                    ShapeKind::Terminator => "起止框",
-                    ShapeKind::Diamond => "菱形",
-                    ShapeKind::Ellipse => "椭圆",
-                }
-            ),
+            Self::NewShape(kind) => format!("新建{}", crate::toolbar::shape_label(kind)),
             Self::NewArrow => "新建箭头".into(),
             Self::NewText => "新建文字".into(),
             Self::Object(id, kind) => format!(

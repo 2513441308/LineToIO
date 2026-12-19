@@ -116,28 +116,16 @@ impl Icon {
                 (6.0, -2.0),
                 (-4.0, -6.0),
             ]),
-            Self::Rect | Self::RoundedRect | Self::Terminator => {
-                p.rect_stroke(
-                    egui::Rect::from_center_size(c, Vec2::new(14.0, 11.0)),
-                    match self {
-                        Self::Rect => 0.0,
-                        Self::RoundedRect => 3.0,
-                        _ => 6.0,
-                    },
-                    s,
-                    egui::StrokeKind::Inside,
-                );
+            Self::Rect | Self::RoundedRect | Self::Terminator | Self::Ellipse | Self::Diamond => {
+                let kind = match self {
+                    Self::Rect => lineto_doc::ShapeKind::Rect,
+                    Self::RoundedRect => lineto_doc::ShapeKind::RoundedRect,
+                    Self::Terminator => lineto_doc::ShapeKind::Terminator,
+                    Self::Ellipse => lineto_doc::ShapeKind::Ellipse,
+                    _ => lineto_doc::ShapeKind::Diamond,
+                };
+                crate::shape_paint::paint_icon(p, kind, c, color);
             }
-            Self::Ellipse => {
-                p.add(egui::Shape::ellipse_stroke(c, Vec2::new(7.0, 5.0), s));
-            }
-            Self::Diamond => path(&[
-                (0.0, -7.0),
-                (7.0, 0.0),
-                (0.0, 7.0),
-                (-7.0, 0.0),
-                (0.0, -7.0),
-            ]),
             Self::Arrow => {
                 line((-6.0, 0.0), (6.0, 0.0));
                 path(&[(1.0, -5.0), (6.0, 0.0), (1.0, 5.0)]);

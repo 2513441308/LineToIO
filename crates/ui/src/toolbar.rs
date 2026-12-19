@@ -16,6 +16,17 @@ pub enum Tool {
     Connect,
 }
 
+/// 形状的中文名，工具栏、菜单和属性面板共用同一份映射。
+pub(crate) fn shape_label(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rect => "矩形",
+        ShapeKind::RoundedRect => "圆角矩形",
+        ShapeKind::Terminator => "起止框",
+        ShapeKind::Diamond => "菱形",
+        ShapeKind::Ellipse => "椭圆",
+    }
+}
+
 /// 形状工具的分组：一个槽位代表一类，右键展开选具体变体。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeGroup {

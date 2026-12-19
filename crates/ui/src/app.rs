@@ -15,7 +15,7 @@ use lineto_engine::Session;
 use lineto_theme::Theme;
 
 use crate::canvas::CanvasView;
-use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar};
+use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar, shape_label};
 #[path = "main_menu.rs"]
 mod main_menu;
 #[path = "workspace_dialogs.rs"]
@@ -540,28 +540,7 @@ fn tool_button_content(
         painter.rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
     }
     if let Some(kind) = kind {
-        let (w, h) = match kind {
-            // 折线轮廓比矩形边短；圆角与胶囊加宽补偿被切掉的角。
-            ShapeKind::Rect => (21.0, 19.0),
-            ShapeKind::RoundedRect => (22.0, 20.0),
-            ShapeKind::Terminator => (25.0, 18.0),
-            ShapeKind::Diamond => (23.0, 22.0),
-            ShapeKind::Ellipse => (21.0, 19.0),
-        };
-        let icon = Rect::from_center_size(rect.center(), Vec2::new(w, h));
-        crate::shape_paint::paint(
-            painter,
-            kind,
-            icon,
-            // 小图标采用可辨识的光学校正半径，不把 8 文档单位缩成约 1 像素。
-            if kind == ShapeKind::RoundedRect {
-                4.0
-            } else {
-                8.0
-            },
-            Color32::TRANSPARENT,
-            Stroke::new(1.5, color),
-        );
+        crate::shape_paint::paint_icon(painter, kind, rect.center(), color);
     } else {
         let c = rect.center();
         let stroke = Stroke::new(1.5, color);
@@ -642,17 +621,6 @@ fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Resp
     resp.on_hover_text(tip)
 }
 
-/// 形状的中文名，和属性面板标题保持一致。
-fn shape_label(kind: ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Rect => "矩形",
-        ShapeKind::RoundedRect => "圆角矩形",
-        ShapeKind::Terminator => "起止框",
-        ShapeKind::Diamond => "菱形",
-        ShapeKind::Ellipse => "椭圆",
-    }
-}
-
 /// 左键或右键展开的形状样式菜单。单成员组左键直接激活唯一变体，右键仍可展开。
 fn shape_variant_menu(
     response: &Response,
@@ -662,13 +630,11 @@ fn shape_variant_menu(
 ) {
     let members = group.members();
     let popup_id = egui::Popup::default_response_id(response);
-    if response.clicked() {
-        if members.len() == 1 {
-            variants.set(group, members[0]);
-            toolbar.active = Tool::Place(members[0]);
-            egui::Popup::close_id(&response.ctx, popup_id);
-            return;
-        }
+    if response.clicked() && members.len() == 1 {
+        variants.set(group, members[0]);
+        toolbar.active = Tool::Place(members[0]);
+        egui::Popup::close_id(&response.ctx, popup_id);
+        return;
     }
     let set_open = if response.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(true))
@@ -678,47 +644,32 @@ fn shape_variant_menu(
         None
     };
     let mut chosen = None;
-    egui::Popup::menu(response)
-        .open_memory(set_open)
-        .align(egui::RectAlign::BOTTOM_START)
-        .align_alternatives(&[])
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(crate::ui_style::menu_frame())
-        .show(|ui| {
-            ui.set_width(150.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let current = variants.get(group);
-            for &kind in members {
-                let selected = kind == current;
-                if crate::ui_style::menu_item(
-                    ui,
-                    shape_menu_icon(kind),
-                    shape_label(kind),
-                    selected.then_some("✓"),
-                    true,
-                    selected,
-                )
-                .clicked()
-                {
-                    chosen = Some(kind);
-                }
+    let _ = crate::ui_style::anchored_menu(response, set_open, |ui| {
+        ui.set_width(150.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let current = variants.get(group);
+        for &kind in members {
+            let selected = kind == current;
+            if crate::ui_style::menu_item_with(
+                ui,
+                |painter, center, color| {
+                    crate::shape_paint::paint_icon(painter, kind, center, color)
+                },
+                shape_label(kind),
+                selected.then_some("✓"),
+                true,
+                selected,
+            )
+            .clicked()
+            {
+                chosen = Some(kind);
             }
-        });
+        }
+    });
     if let Some(kind) = chosen {
         variants.set(group, kind);
         toolbar.active = Tool::Place(kind);
         egui::Popup::close_id(&response.ctx, popup_id);
-    }
-}
-
-/// 菜单项图标与形状槽位同源，避免所有变体都显示成直角矩形。
-fn shape_menu_icon(kind: ShapeKind) -> crate::ui_icons::Icon {
-    match kind {
-        ShapeKind::Rect => crate::ui_icons::Icon::Rect,
-        ShapeKind::RoundedRect => crate::ui_icons::Icon::RoundedRect,
-        ShapeKind::Terminator => crate::ui_icons::Icon::Terminator,
-        ShapeKind::Ellipse => crate::ui_icons::Icon::Ellipse,
-        ShapeKind::Diamond => crate::ui_icons::Icon::Diamond,
     }
 }
 

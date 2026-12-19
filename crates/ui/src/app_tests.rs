@@ -1099,6 +1099,225 @@ fn font_name_stays_small_and_inside_panel_at_large_document_size() {
     );
 }
 
+/// 形状菜单必须与工具栏留出净间距，且三个矩形变体使用各自可辨识的轮廓。
+#[test]
+fn shape_menu_icons_are_distinct_and_menu_clears_toolbar() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0));
+    let run = |app: &mut LineToIoApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    let click = |app: &mut LineToIoApp, p: egui::Pos2, button: egui::PointerButton| {
+        for pressed in [true, false] {
+            run(
+                app,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        run(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let shapes = painted_shapes(&out);
+    let rect_slot = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 1.5
+                    && r.corner_radius.nw == 0
+                    && (20.0..=22.0).contains(&r.rect.width()) =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(rect_slot.x > 0.0, "应找到工具栏矩形槽位");
+
+    click(&mut app, rect_slot, egui::PointerButton::Primary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let shapes = painted_shapes(&out);
+    let rounded_text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(t) if t.galley.text() == "圆角矩形" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    assert!(rounded_text.x > 0.0, "应展开圆角矩形选项");
+
+    let cards: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.blur_width == 0.0 && r.corner_radius.nw == 12 && r.stroke.width == 1.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let toolbar = cards.iter().copied().find(|r| r.contains(rect_slot));
+    let menu = cards.iter().copied().find(|r| r.contains(rounded_text));
+    assert!(toolbar.is_some(), "应找到工具栏外框");
+    assert!(menu.is_some(), "应找到形状菜单外框");
+    let (Some(toolbar), Some(menu)) = (toolbar, menu) else {
+        return;
+    };
+    assert!(
+        menu.top() >= toolbar.bottom() + 7.5,
+        "形状菜单不能压住工具栏：工具栏 {toolbar:?}，菜单 {menu:?}"
+    );
+
+    let icons: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width == 1.5 && menu.contains_rect(r.rect) => {
+                Some((r.rect.width(), r.rect.height(), r.corner_radius.nw))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons.len(), 3, "菜单应包含三个形状图标：{icons:?}");
+    assert!(
+        icons
+            .iter()
+            .any(|&(w, h, radius)| (w - 21.0).abs() < 0.5 && (h - 19.0).abs() < 0.5 && radius == 0),
+        "直角矩形图标应有独立轮廓：{icons:?}"
+    );
+    assert!(
+        icons
+            .iter()
+            .any(|&(w, h, radius)| (w - 22.0).abs() < 0.5 && (h - 20.0).abs() < 0.5 && radius == 4),
+        "圆角矩形图标应有独立轮廓：{icons:?}"
+    );
+    assert!(
+        icons
+            .iter()
+            .any(|&(w, h, radius)| (w - 25.0).abs() < 0.5 && (h - 18.0).abs() < 0.5 && radius == 9),
+        "起止框图标应是独立胶囊轮廓：{icons:?}"
+    );
+    out.drop_without_applying_deltas();
+
+    // 靠近窗口右缘时，同一个统一入口应自动换方向，而不是把菜单夹回工具栏。
+    let mut narrow_app = LineToIoApp::new();
+    let narrow_ctx = egui::Context::default();
+    let narrow = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 720.0));
+    let run_narrow = |app: &mut LineToIoApp, events| {
+        narrow_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(narrow),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    let click_narrow = |app: &mut LineToIoApp, p: egui::Pos2, button: egui::PointerButton| {
+        for pressed in [true, false] {
+            run_narrow(
+                app,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        run_narrow(&mut narrow_app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run_narrow(&mut narrow_app, vec![]);
+    out.textures_delta.clear();
+    let shapes = painted_shapes(&out);
+    let rect_slot = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 1.5
+                    && r.corner_radius.nw == 0
+                    && (20.0..=22.0).contains(&r.rect.width()) =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(rect_slot.x > 0.0, "窄窗口下应找到工具栏矩形槽位");
+
+    click_narrow(&mut narrow_app, rect_slot, egui::PointerButton::Primary);
+    let mut out = run_narrow(&mut narrow_app, vec![]);
+    out.textures_delta.clear();
+    let shapes = painted_shapes(&out);
+    let rounded_text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(t) if t.galley.text() == "圆角矩形" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    assert!(rounded_text.x > 0.0, "窄窗口下应展开圆角矩形选项");
+    let cards: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.blur_width == 0.0 && r.corner_radius.nw == 12 && r.stroke.width == 1.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let toolbar = cards.iter().copied().find(|r| r.contains(rect_slot));
+    let menu = cards.iter().copied().find(|r| r.contains(rounded_text));
+    assert!(toolbar.is_some(), "窄窗口下应找到工具栏外框");
+    assert!(menu.is_some(), "窄窗口下应找到形状菜单外框");
+    let (Some(toolbar), Some(menu)) = (toolbar, menu) else {
+        return;
+    };
+    assert!(
+        menu.top() >= toolbar.bottom() + 7.5,
+        "窄窗口下菜单也不能压住工具栏：工具栏 {toolbar:?}，菜单 {menu:?}"
+    );
+    assert!(
+        menu.left() >= 0.0 && menu.right() <= narrow.right(),
+        "窄窗口下菜单不能越出窗口：菜单 {menu:?}"
+    );
+    out.drop_without_applying_deltas();
+}
+
 /// 矩形槽位左键展开样式菜单；选择变体后图标、当前工具与属性栏同步，
 /// 画布拖拽创建所选变体。右键仍能展开同一菜单，单成员组右键也有样式项。
 #[test]

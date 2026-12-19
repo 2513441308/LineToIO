@@ -1,5 +1,5 @@
 //! 工具栏、创建预览和正式图形共用轮廓，避免字体字符替代真实形状。
-use egui::{Color32, Painter, Rect, Shape, Stroke, StrokeKind};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 use lineto_doc::ShapeKind;
 
 pub(crate) fn paint(
@@ -45,4 +45,34 @@ pub(crate) fn paint(
             painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
     }
+}
+
+/// 工具栏、菜单与命令查找共用的形状图标光学校正尺寸。
+pub(crate) fn icon_size(kind: ShapeKind) -> Vec2 {
+    match kind {
+        // 折线轮廓比矩形边短；圆角与胶囊加宽补偿被切掉的角。
+        ShapeKind::Rect => Vec2::new(21.0, 19.0),
+        ShapeKind::RoundedRect => Vec2::new(22.0, 20.0),
+        ShapeKind::Terminator => Vec2::new(25.0, 18.0),
+        ShapeKind::Diamond => Vec2::new(23.0, 22.0),
+        ShapeKind::Ellipse => Vec2::new(21.0, 19.0),
+    }
+}
+
+/// 用正式形状轮廓绘制图标，确保工具栏、菜单和命令查找不会各自画出不同外观。
+pub(crate) fn paint_icon(painter: &Painter, kind: ShapeKind, center: Pos2, color: Color32) {
+    let rect = Rect::from_center_size(center, icon_size(kind));
+    paint(
+        painter,
+        kind,
+        rect,
+        // 小图标采用可辨识的光学半径，不把 8 文档单位缩成约 1 像素。
+        if kind == ShapeKind::RoundedRect {
+            4.0
+        } else {
+            8.0
+        },
+        Color32::TRANSPARENT,
+        Stroke::new(1.5, color),
+    );
 }
