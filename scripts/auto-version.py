@@ -1,13 +1,37 @@
-"""显式验收清单自动提交；每两次成功提交推送当前功能分支。仅使用标准库。"""
+"""显式验收清单自动提交；默认只跑受影响包测试，每两次成功提交推送当前功能分支。仅使用标准库。"""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
 TRAILER = 'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>'
+
+
+def find_bash():
+    """在 Windows/PowerShell 环境中也能找到 Git Bash。"""
+    found = shutil.which('bash')
+    if found:
+        return found
+    roots = []
+    git = shutil.which('git')
+    if git:
+        roots.extend(Path(git).resolve().parents)
+    if os.name == 'nt':
+        roots.append(Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Git')
+    for root in roots:
+        for relative in ('bin/bash.exe', 'usr/bin/bash.exe'):
+            candidate = root / relative
+            if candidate.is_file():
+                return str(candidate)
+    return 'bash'
 
 
 class Automation:
@@ -88,14 +112,15 @@ class Automation:
             return None
         return self.git('hash-object', '--path=' + name, '--', name).strip()
 
-    def prepare(self, message, files):
+    def prepare(self, message, files, full=False):
         self.ensure_index_empty()
         if not message.strip() or not files:
             raise RuntimeError('需要提交说明和明确文件清单')
         self.initialize()
         names = [self.validate_path(name) for name in files]
         self.save(self.ready, {'head': self.git('rev-parse', 'HEAD').strip(), 'message': message,
-                               'files': {name: self.fingerprint(name) for name in names}})
+                               'files': {name: self.fingerprint(name) for name in names},
+                               'full': bool(full)})
 
     def complete(self):
         if not self.ready.exists():
@@ -110,8 +135,12 @@ class Automation:
                 if self.fingerprint(name) != oid:
                     raise RuntimeError('验收清单建立后文件已变化：' + name)
         validate()
+        command = [find_bash(), 'scripts/check-all.sh']
+        if ready.get('full'):
+            command.append('--full')
+        command.extend(ready['files'].keys())
         try:
-            subprocess.run(['bash', 'scripts/check-all.sh'], cwd=self.root, check=True)
+            subprocess.run(command, cwd=self.root, check=True)
         except subprocess.CalledProcessError as error:
             raise RuntimeError('项目门禁失败，未提交') from error
         validate()
@@ -137,6 +166,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'hook'])
     parser.add_argument('--message', default='')
+    parser.add_argument('--full', action='store_true', help='运行工作区全量测试；默认只跑受影响包')
     parser.add_argument('files', nargs='*')
     args = parser.parse_intermixed_args()
     payload = json.load(sys.stdin) if args.action == 'hook' else {}
@@ -156,7 +186,7 @@ def main():
         if args.action == 'init':
             auto.initialize()
         elif args.action in ('prepare', 'finish'):
-            auto.prepare(args.message, args.files)
+            auto.prepare(args.message, args.files, full=args.full)
             if args.action == 'finish':
                 auto.complete()
         elif args.action == 'after-commit':

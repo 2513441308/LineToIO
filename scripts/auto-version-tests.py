@@ -25,7 +25,8 @@ class AutoVersionTests(unittest.TestCase):
         self.git('config', 'core.autocrlf', 'false')
         self.git('config', 'core.hooksPath', '.git/hooks')
         (self.root / 'scripts').mkdir()
-        (self.root / 'scripts/check-all.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.root / 'scripts/check-all.sh').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@" > .check-all-args\nexit 0\n', encoding='utf-8')
         self.change('initial', 'baseline')
         self.git('add', '.')
         self.git('commit', '-m', 'baseline')
@@ -56,6 +57,9 @@ class AutoVersionTests(unittest.TestCase):
 
     def remote_head(self):
         return self.git('ls-remote', 'origin', 'refs/heads/fix/test').split()
+
+    def gate_args(self):
+        return (self.root / '.check-all-args').read_text(encoding='utf-8').splitlines()
 
     def test_push_only_every_second_commit_and_reset_after_success(self):
         first = self.finish('one')
@@ -110,6 +114,16 @@ class AutoVersionTests(unittest.TestCase):
             self.auto.complete()
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
 
+    def test_gate_receives_explicit_files_and_optional_full_flag(self):
+        self.change('one', 'one')
+        self.auto.prepare('test: scoped', ['one'])
+        self.auto.complete()
+        self.assertEqual(self.gate_args(), ['one'])
+        self.change('two', 'two')
+        self.auto.prepare('test: full', ['two'], full=True)
+        self.auto.complete()
+        self.assertEqual(self.gate_args(), ['--full', 'two'])
+
     def test_remote_change_blocks_push_without_losing_pending_commits(self):
         self.finish('one')
         self.git('remote', 'set-url', 'origin', str(self.remote) + '.other')
@@ -130,7 +144,7 @@ class AutoVersionTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
         self.change('approved', 'ready')
         result = subprocess.run(command + ['finish', 'approved', '--message', 'test: CLI'],
-                                cwd=self.root, capture_output=True, text=True)
+                                cwd=self.root, capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git('show', '--name-only', '--format=', 'HEAD').strip(), 'approved')
         self.assertIn('unfinished', self.git('status', '--porcelain'))
@@ -142,7 +156,7 @@ class AutoVersionTests(unittest.TestCase):
         for active in (False, True):
             result = subprocess.run([sys.executable, '-I', str(SCRIPT), 'hook'],
                                     cwd=self.root, input=json.dumps({'stop_hook_active': active}),
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, encoding='utf-8')
             self.assertEqual(result.returncode, 0, result.stderr)
             response = json.loads(result.stdout)
             self.assertIn('systemMessage', response)
