@@ -1,5 +1,5 @@
 //! 明确确认/取消的原生多行文字草稿，编辑期间不修改文档。
-use lineto_doc::{ElementId, Style, TextAlign};
+use lineto_doc::{ElementId, FontWeight, Style, TextAlign, TextRun, TextStyle};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
 
@@ -8,9 +8,11 @@ struct Draft {
     target: Option<ElementId>,
     bounds: Rect,
     text: String,
+    text_runs: Vec<TextRun>,
     style: Style,
     focus: bool,
     composing: bool,
+    selection: Option<std::ops::Range<usize>>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct TextEditor {
@@ -30,15 +32,122 @@ impl TextEditor {
         self.draft.is_some()
     }
     pub fn begin(&mut self, target: Option<ElementId>, bounds: Rect, text: String, style: Style) {
+        self.begin_with_runs(target, bounds, text, Vec::new(), style);
+    }
+    pub fn begin_with_runs(
+        &mut self,
+        target: Option<ElementId>,
+        bounds: Rect,
+        text: String,
+        text_runs: Vec<TextRun>,
+        style: Style,
+    ) {
         if self.draft.is_none() {
             self.draft = Some(Draft {
                 target,
                 bounds,
                 text,
+                text_runs,
                 style,
                 focus: true,
                 composing: false,
+                selection: None,
             });
+        }
+    }
+    pub fn apply_style_to_selection(&mut self, style: TextStyle) -> bool {
+        let Some(draft) = &mut self.draft else {
+            return false;
+        };
+        let Some(selection) = draft.selection.clone() else {
+            return false;
+        };
+        let start = selection.start;
+        let end = selection.end;
+        if start >= end {
+            return false;
+        }
+        if start >= draft.text.chars().count() {
+            return false;
+        }
+        let end = end.min(draft.text.chars().count());
+        let mut next = Vec::with_capacity(draft.text_runs.len() + 1);
+        for run in &draft.text_runs {
+            if run.end <= start || run.start >= end {
+                next.push(run.clone());
+                continue;
+            }
+            if run.start < start {
+                next.push(TextRun {
+                    start: run.start,
+                    end: start,
+                    style: run.style,
+                });
+            }
+            next.push(TextRun {
+                start: run.start.max(start),
+                end: run.end.min(end),
+                style: TextStyle {
+                    font_family: style.font_family.or(run.style.font_family),
+                    font_size: style.font_size.or(run.style.font_size),
+                    font_weight: style.font_weight.or(run.style.font_weight),
+                },
+            });
+            if run.end > end {
+                next.push(TextRun {
+                    start: end,
+                    end: run.end,
+                    style: run.style,
+                });
+            }
+        }
+        if !draft
+            .text_runs
+            .iter()
+            .any(|run| run.start < end && run.end > start)
+        {
+            next.push(TextRun { start, end, style });
+        }
+        next.sort_by_key(|run| run.start);
+        next.retain(|run| run.start < run.end && !run.style.is_empty());
+        let mut merged: Vec<TextRun> = Vec::with_capacity(next.len());
+        for run in next {
+            if let Some(last) = merged.last_mut()
+                && last.end == run.start
+                && last.style == run.style
+            {
+                last.end = run.end;
+            } else {
+                merged.push(run);
+            }
+        }
+        draft.text_runs = merged;
+        true
+    }
+    pub fn selection_style(&self) -> Option<TextStyle> {
+        let draft = self.draft.as_ref()?;
+        let selection = draft.selection.as_ref()?;
+        if selection.start >= selection.end {
+            return None;
+        }
+        let run = draft
+            .text_runs
+            .iter()
+            .find(|run| run.start <= selection.start && run.end >= selection.end)
+            .map(|run| run.style)
+            .unwrap_or_default();
+        Some(run)
+    }
+    #[cfg(test)]
+    fn text_runs_for_test(&self) -> &[TextRun] {
+        self.draft
+            .as_ref()
+            .map_or(&[], |draft| draft.text_runs.as_slice())
+    }
+    #[cfg(test)]
+    fn set_selection_for_test(&mut self, range: std::ops::Range<usize>) {
+        if let Some(draft) = &mut self.draft {
+            draft.selection = Some(range);
         }
     }
     fn cancel(&mut self) {
@@ -50,12 +159,14 @@ impl TextEditor {
                 session.execute(Command::EditText {
                     id,
                     text: d.text,
+                    text_runs: d.text_runs,
                     style: d.style,
                 });
             } else {
                 session.execute(Command::AddText {
                     bounds: d.bounds,
                     text: d.text,
+                    text_runs: d.text_runs,
                     style: d.style,
                 });
             }
@@ -152,7 +263,14 @@ impl TextEditor {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
-                    layout(ui.painter(), text.as_str(), style, zoom, width)
+                    layout_runs(
+                        ui.painter(),
+                        text.as_str(),
+                        &d.text_runs,
+                        style,
+                        zoom,
+                        width,
+                    )
                 };
                 let out = egui::TextEdit::multiline(&mut d.text)
                     .id(egui::Id::new("document_text_draft"))
@@ -167,15 +285,12 @@ impl TextEditor {
                     .vertical_align(egui::Align::Center)
                     .layouter(&mut layouter)
                     .show(ui);
-                // 原位编辑器的正文已由 TextEdit 自己画出；粗体只需补叠层。
-                crate::fonts::paint_bold_overlay(
-                    ui.painter(),
-                    out.galley_pos,
-                    &out.galley,
-                    style,
-                    text_color(style),
-                    zoom,
-                );
+                if let Some(range) = out.cursor_range {
+                    let selected = range.as_sorted_char_range();
+                    let start: usize = selected.start.into();
+                    let end: usize = selected.end.into();
+                    d.selection = (start < end).then_some(start..end);
+                }
                 if d.focus {
                     out.response.request_focus();
                     d.focus = false;
@@ -200,6 +315,17 @@ pub(super) fn paint(
     style: Style,
     zoom: f32,
 ) {
+    paint_runs(painter, rect, text, &[], style, zoom);
+}
+
+pub(super) fn paint_runs(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text: &str,
+    runs: &[TextRun],
+    style: Style,
+    zoom: f32,
+) {
     if text.is_empty() {
         return;
     }
@@ -208,7 +334,7 @@ pub(super) fn paint(
         return;
     }
     let color = text_color(style);
-    let galley = layout(painter, text, style, zoom, rect.width());
+    let galley = layout_runs(painter, text, runs, style, zoom, rect.width());
     let x = match style.text_align {
         TextAlign::Left => rect.min.x - galley.rect.min.x,
         TextAlign::Center => rect.center().x - galley.rect.center().x,
@@ -243,19 +369,67 @@ fn text_color(style: Style) -> egui::Color32 {
         style.text_color[3],
     )
 }
-fn layout(
+fn layout_runs(
     painter: &egui::Painter,
     text: &str,
+    runs: &[TextRun],
     style: Style,
     zoom: f32,
     width: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        crate::fonts::font_id(style, zoom),
-        text_color(style),
-        width,
-    );
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    let char_count = text.chars().count();
+    let mut cursor = 0;
+    let chars: Vec<char> = text.chars().collect();
+    let mut boundaries: Vec<usize> = runs
+        .iter()
+        .flat_map(|run| [run.start.min(char_count), run.end.min(char_count)])
+        .collect();
+    boundaries.push(0);
+    boundaries.push(char_count);
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    for pair in boundaries.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        let mut run_style = style;
+        let mut matched = None;
+        for run in runs {
+            if run.start <= start && run.end >= end {
+                matched = Some(run.style);
+                break;
+            }
+        }
+        if let Some(over) = matched {
+            if let Some(family) = over.font_family {
+                run_style.font_family = family;
+            }
+            if let Some(size) = over.font_size {
+                run_style.font_size = size;
+            }
+            if let Some(weight) = over.font_weight {
+                run_style.font_weight = weight;
+            }
+        }
+        let piece: String = chars[start..end].iter().collect();
+        let mut format =
+            egui::TextFormat::simple(crate::fonts::font_id(run_style, zoom), text_color(style));
+        if run_style.font_weight == FontWeight::Bold {
+            let r = (run_style.font_size * zoom * 0.045).clamp(0.4, 2.0);
+            format.extra_letter_spacing = r * 0.35;
+        }
+        job.append(&piece, 0.0, format);
+        cursor = end;
+    }
+    if cursor < char_count {
+        let piece: String = chars[cursor..char_count].iter().collect();
+        let format =
+            egui::TextFormat::simple(crate::fonts::font_id(style, zoom), text_color(style));
+        job.append(&piece, 0.0, format);
+    }
     job.halign = horizontal(style);
     painter.layout_job(job)
 }
@@ -401,8 +575,16 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    egui::CentralPanel::no_frame()
-                        .show(ui, |ui| v.show(ui, s, &mut Toolbar { active: Tool::Text }));
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        v.show(
+                            ui,
+                            s,
+                            &mut Toolbar {
+                                active: Tool::Text,
+                                ..Default::default()
+                            },
+                        )
+                    });
                 },
             )
             .drop_without_applying_deltas();
@@ -435,7 +617,7 @@ mod tests {
         assert!(s.doc().is_empty());
         v.text_editor.confirm(&mut s);
         assert!(
-            matches!(s.doc().elements().iter().next().map(|e|&e.kind),Some(lineto_doc::ElementKind::Text{bounds,text}) if *bounds==Rect::new(350.0,240.0,510.0,320.0) && text=="中文 T V 空格")
+            matches!(s.doc().elements().iter().next().map(|e|&e.kind),Some(lineto_doc::ElementKind::Text{bounds,text,..}) if *bounds==Rect::new(350.0,240.0,510.0,320.0) && text=="中文 T V 空格")
         );
     }
 
@@ -685,5 +867,27 @@ mod tests {
             .drop_without_applying_deltas();
         assert!(!editor.is_open());
         assert_eq!(s.doc().elements().len(), 1);
+    }
+    #[test]
+    fn selected_text_style_only_changes_selected_characters() {
+        let mut editor = TextEditor::default();
+        editor.begin_with_runs(
+            None,
+            Rect::new(0.0, 0.0, 200.0, 80.0),
+            "我的文字".into(),
+            Vec::new(),
+            Style::default(),
+        );
+        editor.set_selection_for_test(2..4);
+        assert!(editor.apply_style_to_selection(TextStyle {
+            font_size: Some(36.0),
+            font_weight: Some(FontWeight::Bold),
+            ..Default::default()
+        }));
+        let runs = editor.text_runs_for_test();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].start, runs[0].end), (2, 4));
+        assert_eq!(runs[0].style.font_size, Some(36.0));
+        assert_eq!(runs[0].style.font_weight, Some(FontWeight::Bold));
     }
 }

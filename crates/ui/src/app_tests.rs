@@ -26,7 +26,7 @@ fn toolbar_groups_shapes_into_three_vector_slots() {
         out.shapes
             .iter()
             .any(|c| matches!(&c.shape,egui::Shape::Ellipse(e) if e.radius.x>e.radius.y && e.stroke.width>0.0)),
-        "圆形槽位应是矢量椭圆"
+        "椭圆槽位默认应显示矢量椭圆"
     );
     assert!(
         out.shapes
@@ -114,30 +114,8 @@ fn real_toolbar_to_drag_create_select_and_resize_workflow() {
         .drop_without_applying_deltas();
         run(&mut app, vec![btn(icon, false)]).drop_without_applying_deltas();
         if kind == ShapeKind::Rect {
-            // 矩形槽位是变体入口：先展开菜单，再明确选择「矩形」。
-            let mut out = run(&mut app, vec![]);
-            out.textures_delta.clear();
-            let rect_item = out
-                .shapes
-                .iter()
-                .find_map(|c| match &c.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "矩形" => {
-                        Some(t.pos + t.galley.rect.center().to_vec2())
-                    }
-                    _ => None,
-                })
-                .unwrap_or(egui::pos2(-100.0, -100.0));
-            out.drop_without_applying_deltas();
-            assert!(
-                rect_item.x > 0.0,
-                "点击矩形槽位应展开样式菜单，实际 {rect_item:?}"
-            );
-            run(
-                &mut app,
-                vec![egui::Event::PointerMoved(rect_item), btn(rect_item, true)],
-            )
-            .drop_without_applying_deltas();
-            run(&mut app, vec![btn(rect_item, false)]).drop_without_applying_deltas();
+            // 矩形槽位左键只选当前变体，不展开菜单。
+            assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Rect));
         }
         assert_eq!(app.toolbar.active, Tool::Place(kind));
         assert!(app.session.doc().is_empty(), "点击工具栏不能落下图形");
@@ -668,6 +646,168 @@ fn arrow_tool_overrides_old_selection_and_shows_only_arrow_properties() {
 }
 
 #[test]
+fn arrow_group_right_click_picks_head_style_and_property_panel_sets_line_style_and_width() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let run = |app: &mut LineToIoApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    let click = |app: &mut LineToIoApp, p: egui::Pos2, button: egui::PointerButton| {
+        for pressed in [true, false] {
+            run(
+                app,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        run(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let arrow_slot = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.width == 1.5 && points[0].y < 60.0 =>
+            {
+                Some(points[0].lerp(points[1], 0.5))
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, arrow_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let both = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "双头箭头" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(both.x > 0.0, "箭头右键应提供双头箭头");
+    click(&mut app, both, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.arrow_head, lineto_doc::ArrowHead::Both);
+
+    for label in ["虚线", "特粗"] {
+        let mut out = run(&mut app, vec![]);
+        out.textures_delta.clear();
+        let p = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or(egui::pos2(-100.0, -100.0));
+        out.drop_without_applying_deltas();
+        assert!(p.x > 0.0, "箭头面板应提供 {label}");
+        click(&mut app, p, egui::PointerButton::Primary);
+    }
+    let apply = workspace_label(&ctx, &mut app, "应用");
+    workspace_click(&ctx, &mut app, apply);
+    let style = app.tool_styles.get(Tool::Connect);
+    assert_eq!(style.arrow_head, lineto_doc::ArrowHead::Both);
+    assert_eq!(style.stroke_style, lineto_doc::StrokeStyle::Dashed);
+    assert_eq!(style.stroke_width, 5.0);
+}
+
+#[test]
+fn ellipse_group_right_click_offers_circle_and_ellipse() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let run = |app: &mut LineToIoApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+    };
+    let click = |app: &mut LineToIoApp, p: egui::Pos2, button: egui::PointerButton| {
+        for pressed in [true, false] {
+            run(
+                app,
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        run(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let ellipse_slot = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Ellipse(e) if e.stroke.width == 1.5 => Some(e.center),
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    click(&mut app, ellipse_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let circle = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "圆形" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(circle.x > 0.0, "椭圆组右键应提供圆形");
+    click(&mut app, circle, egui::PointerButton::Primary);
+    assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Circle));
+}
+
+#[test]
 fn main_menu_offers_file_commands_and_has_no_font_entry() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
@@ -871,9 +1011,7 @@ fn clicking_tools_updates_sidebar_immediately_and_main_menu_is_separate() {
         .iter()
         .find_map(|c| match &c.shape {
             egui::Shape::LineSegment { points, stroke }
-                if stroke.width == 1.5
-                    && points[0].y < 60.0
-                    && (points[1].x - points[0].x - 21.0).abs() < 0.01 =>
+                if stroke.width == 1.5 && points[0].y < 60.0 =>
             {
                 Some(points[0].lerp(points[1], 0.5))
             }
@@ -1055,6 +1193,45 @@ fn apply_commits_fill_while_font_popup_was_open() {
     );
 }
 
+#[test]
+fn apply_button_reports_applied_state_and_font_list_stays_inside_panel() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    app.toolbar.active = Tool::Place(ShapeKind::Rect);
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let font_row = workspace_label(&ctx, &mut app, "微软雅黑");
+    workspace_click(&ctx, &mut app, font_row);
+    let mut out = workspace_frame(&ctx, &mut app, vec![]);
+    out.textures_delta.clear();
+    let song = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "宋体" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    assert!(song.x > 0.0, "字体候选应在面板内展开");
+    assert!(song.x < 260.0, "字体候选不能向右凸出到画布: {song:?}");
+    out.drop_without_applying_deltas();
+    let apply = workspace_label(&ctx, &mut app, "应用");
+    workspace_click(&ctx, &mut app, apply);
+    let mut out = workspace_frame(&ctx, &mut app, vec![]);
+    out.textures_delta.clear();
+    assert!(
+        out.shapes
+            .iter()
+            .any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "已应用")),
+        "应用按钮点击后应显示明确反馈"
+    );
+    out.drop_without_applying_deltas();
+}
+
 /// 文档字号 96 时，面板里的字体名仍是 UI 字号的单行，不越出面板宽度。
 #[test]
 fn font_name_stays_small_and_inside_panel_at_large_document_size() {
@@ -1154,7 +1331,7 @@ fn shape_menu_icons_are_distinct_and_menu_clears_toolbar() {
     out.drop_without_applying_deltas();
     assert!(rect_slot.x > 0.0, "应找到工具栏矩形槽位");
 
-    click(&mut app, rect_slot, egui::PointerButton::Primary);
+    click(&mut app, rect_slot, egui::PointerButton::Secondary);
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
     let shapes = painted_shapes(&out);
@@ -1275,7 +1452,7 @@ fn shape_menu_icons_are_distinct_and_menu_clears_toolbar() {
     out.drop_without_applying_deltas();
     assert!(rect_slot.x > 0.0, "窄窗口下应找到工具栏矩形槽位");
 
-    click_narrow(&mut narrow_app, rect_slot, egui::PointerButton::Primary);
+    click_narrow(&mut narrow_app, rect_slot, egui::PointerButton::Secondary);
     let mut out = run_narrow(&mut narrow_app, vec![]);
     out.textures_delta.clear();
     let shapes = painted_shapes(&out);
@@ -1375,12 +1552,12 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         .unwrap_or(egui::pos2(-100.0, -100.0));
     out.drop_without_applying_deltas();
 
-    // 左键矩形槽位：只展开菜单，不直接选中。
+    // 左键矩形槽位：只选中当前变体，不展开菜单。
     click(&mut app, rect_slot, egui::PointerButton::Primary);
     assert_eq!(
         app.toolbar.active,
-        Tool::Select,
-        "点击矩形槽位应先展开样式菜单"
+        Tool::Place(ShapeKind::Rect),
+        "左键矩形槽位只选中当前变体"
     );
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
@@ -1395,8 +1572,24 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
     out.drop_without_applying_deltas();
-    assert!(rounded.x > 0.0, "左键应展开圆角矩形选项");
+    assert!(rounded.x < 0.0, "左键不应展开圆角矩形菜单");
 
+    // 右键矩形槽位展开变体菜单。
+    click(&mut app, rect_slot, egui::PointerButton::Secondary);
+    let mut out = run(&mut app, vec![]);
+    out.textures_delta.clear();
+    let rounded = out
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "圆角矩形" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(egui::pos2(-100.0, -100.0));
+    out.drop_without_applying_deltas();
+    assert!(rounded.x > 0.0, "右键应展开圆角矩形选项");
     click(&mut app, rounded, egui::PointerButton::Primary);
     assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::RoundedRect));
     let mut out = run(&mut app, vec![]);
@@ -1441,7 +1634,7 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
     click(&mut app, terminator, egui::PointerButton::Primary);
     assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Terminator));
 
-    // 单成员组右键也要有样式菜单。
+    // 椭圆组右键应提供圆形和椭圆两个变体。
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
     let circle_slot = out
@@ -1467,11 +1660,11 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
         })
         .unwrap_or(egui::pos2(-100.0, -100.0));
     out.drop_without_applying_deltas();
-    assert!(ellipse.x > 0.0, "单成员形状组右键也应展开样式菜单");
+    assert!(ellipse.x > 0.0, "椭圆组右键应展开样式菜单");
     click(&mut app, ellipse, egui::PointerButton::Primary);
     assert_eq!(app.toolbar.active, Tool::Place(ShapeKind::Ellipse));
-    // 单成员组选择后回到矩形槽位展开菜单，再选回起止框验证创建联动。
-    click(&mut app, rect_slot, egui::PointerButton::Primary);
+    // 回到矩形槽位右键展开菜单，再选回起止框验证创建联动。
+    click(&mut app, rect_slot, egui::PointerButton::Secondary);
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
     let terminator = out

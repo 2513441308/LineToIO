@@ -100,22 +100,6 @@ pub(crate) fn paint_galley(
     painter.galley(pos, galley, color);
 }
 
-/// 原位编辑器自行绘制正文，粗体只需补叠层，避免正文被画两次。
-pub(crate) fn paint_bold_overlay(
-    painter: &egui::Painter,
-    pos: egui::Pos2,
-    galley: &egui::Galley,
-    style: lineto_doc::Style,
-    color: egui::Color32,
-    zoom: f32,
-) {
-    for offset in bold_offsets(style, zoom) {
-        if offset != egui::Vec2::ZERO {
-            painter.galley(pos + offset, Arc::new(galley.clone()), color);
-        }
-    }
-}
-
 type FontReadResult = Result<(FontFamily, Vec<u8>, u32), String>;
 
 /// 名称发现不读取字体内容；最多一个后台读取任务，已加载数据由 Arc 复用。

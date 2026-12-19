@@ -23,7 +23,9 @@ pub fn boundary_point(kind: ShapeKind, bounds: Rect, corner_radius: f64, towards
     dy /= scale;
     let (x, y) = (dx.abs(), dy.abs());
     let t = match kind {
-        ShapeKind::Ellipse => 1.0 / ((x / hx).powi(2) + (y / hy).powi(2)).sqrt(),
+        ShapeKind::Circle | ShapeKind::Ellipse => {
+            1.0 / ((x / hx).powi(2) + (y / hy).powi(2)).sqrt()
+        }
         ShapeKind::Diamond => 1.0 / (x / hx + y / hy),
         _ => {
             let t = (hx / x).min(hy / y);
@@ -59,6 +61,7 @@ mod tests {
             ShapeKind::Rect,
             ShapeKind::RoundedRect,
             ShapeKind::Diamond,
+            ShapeKind::Circle,
             ShapeKind::Ellipse,
             ShapeKind::Terminator,
         ] {
@@ -80,7 +83,9 @@ mod tests {
                 );
                 let (x, y) = ((p.x - c.x).abs(), (p.y - c.y).abs());
                 let v = match kind {
-                    ShapeKind::Ellipse => (x / 80.0).powi(2) + (y / 50.0).powi(2) - 1.0,
+                    ShapeKind::Circle | ShapeKind::Ellipse => {
+                        (x / 80.0).powi(2) + (y / 50.0).powi(2) - 1.0
+                    }
                     ShapeKind::Diamond => x / 80.0 + y / 50.0 - 1.0,
                     ShapeKind::Rect => (x - 80.0).max(y - 50.0),
                     _ => {

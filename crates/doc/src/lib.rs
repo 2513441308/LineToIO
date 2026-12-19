@@ -15,7 +15,8 @@ mod store;
 
 pub use document::Document;
 pub use element::{
-    ArrowEndpoint, Element, ElementKind, FontFamily, FontWeight, ShapeKind, Style, TextAlign,
+    ArrowEndpoint, ArrowHead, Element, ElementKind, FontFamily, FontWeight, ShapeKind, StrokeStyle,
+    Style, TextAlign, TextRun, TextStyle,
 };
 pub use id::{ElementId, IdGen};
 pub use store::ElementStore;

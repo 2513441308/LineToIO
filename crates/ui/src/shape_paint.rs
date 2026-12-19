@@ -1,6 +1,6 @@
 //! 工具栏、创建预览和正式图形共用轮廓，避免字体字符替代真实形状。
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
-use lineto_doc::ShapeKind;
+use lineto_doc::{ArrowHead, ShapeKind};
 
 pub(crate) fn paint(
     painter: &Painter,
@@ -11,7 +11,7 @@ pub(crate) fn paint(
     stroke: Stroke,
 ) {
     match kind {
-        ShapeKind::Ellipse => {
+        ShapeKind::Circle | ShapeKind::Ellipse => {
             painter.add(Shape::ellipse_filled(
                 rect.center(),
                 rect.size() / 2.0,
@@ -55,6 +55,7 @@ pub(crate) fn icon_size(kind: ShapeKind) -> Vec2 {
         ShapeKind::RoundedRect => Vec2::new(22.0, 20.0),
         ShapeKind::Terminator => Vec2::new(25.0, 18.0),
         ShapeKind::Diamond => Vec2::new(23.0, 22.0),
+        ShapeKind::Circle => Vec2::new(20.0, 20.0),
         ShapeKind::Ellipse => Vec2::new(21.0, 19.0),
     }
 }
@@ -75,4 +76,32 @@ pub(crate) fn paint_icon(painter: &Painter, kind: ShapeKind, center: Pos2, color
         Color32::TRANSPARENT,
         Stroke::new(1.5, color),
     );
+}
+
+/// 箭头组图标与右键菜单共用；三态头型在同一 24 点视域内保持可辨识。
+pub(crate) fn paint_arrow_icon(painter: &Painter, head: ArrowHead, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let left = center - Vec2::new(9.0, 0.0);
+    let right = center + Vec2::new(9.0, 0.0);
+    painter.line_segment([left, right], stroke);
+    if matches!(head, ArrowHead::End | ArrowHead::Both) {
+        painter.add(Shape::line(
+            vec![
+                center + Vec2::new(3.5, -5.0),
+                right,
+                center + Vec2::new(3.5, 5.0),
+            ],
+            stroke,
+        ));
+    }
+    if head == ArrowHead::Both {
+        painter.add(Shape::line(
+            vec![
+                center + Vec2::new(-3.5, -5.0),
+                left,
+                center + Vec2::new(-3.5, 5.0),
+            ],
+            stroke,
+        ));
+    }
 }

@@ -1,6 +1,6 @@
 //! 命令定义。
 
-use lineto_doc::{ArrowEndpoint, ElementId, ShapeKind, Style};
+use lineto_doc::{ArrowEndpoint, ElementId, ShapeKind, Style, TextRun};
 use lineto_geom::Rect;
 
 /// 一条可执行、可记录的命令。
@@ -16,6 +16,7 @@ pub enum Command {
     AddText {
         bounds: Rect,
         text: String,
+        text_runs: Vec<TextRun>,
         style: Style,
     },
     /// 提交形状尺寸（拖动预览不写入文档）。
@@ -28,6 +29,7 @@ pub enum Command {
     EditText {
         id: ElementId,
         text: String,
+        text_runs: Vec<TextRun>,
         style: Style,
     },
     /// 连接两个形状。

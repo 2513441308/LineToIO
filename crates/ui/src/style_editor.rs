@@ -3,7 +3,7 @@ use crate::canvas::text_editor::TextAction;
 use crate::toolbar::Tool;
 #[path = "property_context.rs"]
 mod property_context;
-use lineto_doc::{ElementId, FontFamily, Style};
+use lineto_doc::{ElementId, FontFamily, Style, TextStyle};
 use property_context::{PropertyContext, PropertyKind};
 #[path = "style_controls.rs"]
 mod controls;
@@ -23,6 +23,9 @@ const FRAME_VERTICAL_MARGINS: f32 = 34.0;
 /// 首帧还没有实测值时用一个偏大的估计，宁可滚动区略小，也不让面板压到底部工具条。
 fn footer_height_id() -> egui::Id {
     egui::Id::new("object_properties_footer_height")
+}
+fn applied_at_id() -> egui::Id {
+    egui::Id::new("object_properties_applied_at")
 }
 
 #[derive(Default)]
@@ -90,6 +93,7 @@ impl StyleEditor {
     pub fn take_font_request(&mut self) -> Option<FontFamily> {
         self.requested_font.take()
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -98,6 +102,7 @@ impl StyleEditor {
         fonts: &[FontFamily],
         mut editing: Option<(Option<ElementId>, &mut Style)>,
         font_warning: Option<&str>,
+        selection_style: Option<&mut TextStyle>,
     ) -> TextAction {
         let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
@@ -119,6 +124,10 @@ impl StyleEditor {
         let target = editing.as_ref().map_or(self.target, |(id, _)| *id);
         let mut apply = false;
         let mut cancel = false;
+        let now = ctx.input(|i| i.time);
+        let applied_at = ctx
+            .data(|d| d.get_temp::<f64>(applied_at_id()))
+            .filter(|at| now - *at < 1.5);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
         // 本帧面板可用的纵向空间：从窗口底减去底部工具条预留带。
         // 面板顶部已由 fixed_pos 固定，滚动区只能吃掉其余部分。
@@ -171,6 +180,7 @@ impl StyleEditor {
                                 },
                                 fonts,
                                 &mut requested,
+                                selection_style,
                             );
                         });
                     let footer_top = ui.min_rect().bottom();
@@ -182,6 +192,9 @@ impl StyleEditor {
                         Some(warning) => egui::RichText::new(warning)
                             .size(lineto_theme::Theme::light().typography.ui_small)
                             .color(ui.visuals().warn_fg_color),
+                        None if applied_at.is_some() => egui::RichText::new("已应用")
+                            .size(lineto_theme::Theme::light().typography.ui_small)
+                            .color(ui.visuals().selection.stroke.color),
                         None => egui::RichText::new(if is_editing {
                             "图内直接输入 · Enter 换行"
                         } else {
@@ -207,12 +220,14 @@ impl StyleEditor {
                         ui.small("Ctrl+Enter 完成 · Escape 取消");
                     }
                     let footer_height = ui.min_rect().bottom() - footer_top;
+                    let panel_rect = ui.min_rect();
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(footer_height_id(), footer_height);
                         d.insert_temp(
                             egui::Id::new("object_properties_header_height"),
                             header_height,
                         );
+                        d.insert_temp(egui::Id::new("object_properties_rect"), panel_rect);
                     });
                 });
             });
@@ -228,6 +243,8 @@ impl StyleEditor {
         } else {
             if apply {
                 self.apply(session, new_style);
+                ctx.data_mut(|d| d.insert_temp(applied_at_id(), now));
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
             if cancel {
                 self.draft = self.original;

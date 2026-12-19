@@ -96,21 +96,32 @@ pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
 }
 pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::Response {
     let t = Theme::light();
-    ui.add_sized(
+    let enabled = ui.is_enabled();
+    let fill = if !enabled {
+        color(t.palette.surface_mid)
+    } else if selected {
+        color(t.palette.brand_light)
+    } else {
+        color(t.palette.surface_mid)
+    };
+    let ink = if !enabled {
+        color(t.palette.text_muted)
+    } else if selected {
+        color(t.palette.brand)
+    } else {
+        color(t.palette.on_surface)
+    };
+    let mut response = ui.add_sized(
         size,
-        egui::Button::new(egui::RichText::new(label).color(color(if selected {
-            t.palette.brand
-        } else {
-            t.palette.on_surface
-        })))
-        .fill(color(if selected {
-            t.palette.brand_light
-        } else {
-            t.palette.surface_mid
-        }))
-        .stroke(Stroke::NONE)
-        .corner_radius(6),
-    )
+        egui::Button::new(egui::RichText::new(label).color(ink))
+            .fill(fill)
+            .stroke(Stroke::NONE)
+            .corner_radius(6),
+    );
+    if response.hovered() || response.is_pointer_button_down_on() {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    response
 }
 
 /// 菜单与属性面板同源外观，但菜单使用紧凑内边距。

@@ -23,6 +23,7 @@ pub(crate) fn shape_label(kind: ShapeKind) -> &'static str {
         ShapeKind::RoundedRect => "圆角矩形",
         ShapeKind::Terminator => "起止框",
         ShapeKind::Diamond => "菱形",
+        ShapeKind::Circle => "圆形",
         ShapeKind::Ellipse => "椭圆",
     }
 }
@@ -49,7 +50,7 @@ impl ShapeGroup {
                 ShapeKind::RoundedRect,
                 ShapeKind::Terminator,
             ],
-            Self::Circle => &[ShapeKind::Ellipse],
+            Self::Circle => &[ShapeKind::Circle, ShapeKind::Ellipse],
             Self::Polygon => &[ShapeKind::Diamond],
         }
     }
@@ -67,12 +68,18 @@ impl ShapeGroup {
 #[derive(Debug, Default)]
 pub struct Toolbar {
     pub active: Tool,
+    /// 箭头工具最近一次在右键菜单中选择的头型。
+    pub arrow_head: lineto_doc::ArrowHead,
+    /// 箭头工具最近一次在右键菜单中选择的线型。
+    pub arrow_stroke: lineto_doc::StrokeStyle,
 }
 
 impl Toolbar {
     pub fn new() -> Self {
         Toolbar {
             active: Tool::Select,
+            arrow_head: lineto_doc::ArrowHead::End,
+            arrow_stroke: lineto_doc::StrokeStyle::Solid,
         }
     }
 
@@ -104,7 +111,7 @@ impl ShapeVariants {
 /// 每类工具独立的新建默认样式，不把箭头参数扩散到文字或已有对象。
 #[derive(Debug, Default)]
 pub(crate) struct ToolStyles {
-    shapes: [lineto_doc::Style; 5],
+    shapes: [lineto_doc::Style; 6],
     arrow: lineto_doc::Style,
     text: lineto_doc::Style,
 }
@@ -114,8 +121,9 @@ impl ToolStyles {
             ShapeKind::Rect => 0,
             ShapeKind::RoundedRect => 1,
             ShapeKind::Diamond => 2,
-            ShapeKind::Ellipse => 3,
-            ShapeKind::Terminator => 4,
+            ShapeKind::Circle => 3,
+            ShapeKind::Ellipse => 4,
+            ShapeKind::Terminator => 5,
         }
     }
     pub fn get(&self, tool: Tool) -> lineto_doc::Style {

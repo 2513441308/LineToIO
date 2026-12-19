@@ -76,6 +76,14 @@ const ENTRIES: &[Entry] = &[
         keywords: "ellipse",
     },
     Entry {
+        action: Action::Tool(Tool::Place(ShapeKind::Circle)),
+        label: "圆形工具",
+        icon: Icon::Circle,
+        shortcut: None,
+        group: "绘图",
+        keywords: "circle round",
+    },
+    Entry {
         action: Action::Tool(Tool::Connect),
         label: "箭头工具",
         icon: Icon::Arrow,

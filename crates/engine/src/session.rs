@@ -150,6 +150,7 @@ impl Session {
                         kind,
                         bounds,
                         text: String::new(),
+                        text_runs: Vec::new(),
                     },
                     style,
                     z: 0,
@@ -160,12 +161,17 @@ impl Session {
             Command::AddText {
                 bounds,
                 text,
+                text_runs,
                 style,
             } => {
                 let id = self.doc.alloc_id();
                 self.doc.add(lineto_doc::Element {
                     id,
-                    kind: lineto_doc::ElementKind::Text { bounds, text },
+                    kind: lineto_doc::ElementKind::Text {
+                        bounds,
+                        text,
+                        text_runs,
+                    },
                     style,
                     z: 0,
                 });
@@ -185,12 +191,20 @@ impl Session {
                     element.style = style;
                 }
             }
-            Command::EditText { id, text, style } => {
+            Command::EditText {
+                id,
+                text,
+                text_runs,
+                style,
+            } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Shape { text: existing, .. }
                     | lineto_doc::ElementKind::Text { text: existing, .. } = &mut element.kind
                 {
                     *existing = text;
+                    if let Some(runs) = element.kind.text_runs_mut() {
+                        *runs = text_runs;
+                    }
                     element.style = style;
                 }
             }
@@ -304,8 +318,14 @@ impl Session {
                         .into_iter()
                         .all(|id| self.doc.elements().get(*id).is_some_and(|e| e.is_shape()))
             }
-            Command::EditText {id,text,style} => self.doc.elements().get(*id).is_some_and(|e|
-                matches!(&e.kind,ElementKind::Shape{text:existing,..}|ElementKind::Text{text:existing,..} if existing != text || e.style != *style)),
+            Command::EditText {
+                id,
+                text,
+                text_runs,
+                style,
+            } => self.doc.elements().get(*id).is_some_and(|e|
+                matches!(&e.kind,ElementKind::Shape{text:existing,text_runs:runs,..}|ElementKind::Text{text:existing,text_runs:runs,..}
+                    if existing != text || runs != text_runs || e.style != *style)),
             Command::SetText { id, text } => matches!(
                 self.doc.elements().get(*id).map(|e| &e.kind),
                 Some(ElementKind::Shape { text: existing, .. } | ElementKind::Text {text:existing,..}) if existing != text
@@ -339,16 +359,25 @@ impl Session {
                 continue;
             };
             let kind = match &element.kind {
-                lineto_doc::ElementKind::Shape { kind, bounds, text } => {
-                    lineto_doc::ElementKind::Shape {
-                        kind: *kind,
-                        bounds: offset_rect(*bounds, dx, dy),
-                        text: text.clone(),
-                    }
-                }
-                lineto_doc::ElementKind::Text { bounds, text } => lineto_doc::ElementKind::Text {
+                lineto_doc::ElementKind::Shape {
+                    kind,
+                    bounds,
+                    text,
+                    text_runs,
+                } => lineto_doc::ElementKind::Shape {
+                    kind: *kind,
                     bounds: offset_rect(*bounds, dx, dy),
                     text: text.clone(),
+                    text_runs: text_runs.clone(),
+                },
+                lineto_doc::ElementKind::Text {
+                    bounds,
+                    text,
+                    text_runs,
+                } => lineto_doc::ElementKind::Text {
+                    bounds: offset_rect(*bounds, dx, dy),
+                    text: text.clone(),
+                    text_runs: text_runs.clone(),
                 },
                 lineto_doc::ElementKind::Arrow { start, end, label } => {
                     // 集合内的绑定改指向新元素；集合外的先解析成当前位置。
@@ -789,6 +818,7 @@ mod tests {
         s.execute(Command::AddText {
             bounds: b,
             text: "中文 English\n第二行".into(),
+            text_runs: Vec::new(),
             style: Style::default(),
         });
         let id = s.selection().ids()[0];
@@ -808,6 +838,7 @@ mod tests {
         s.execute(Command::AddText {
             bounds: b,
             text: "  ".into(),
+            text_runs: Vec::new(),
             style: Style::default(),
         });
         s.execute(Command::Connect {
@@ -857,6 +888,7 @@ mod tests {
         s.execute(Command::EditText {
             id,
             text: "中文\ncentered".into(),
+            text_runs: Vec::new(),
             style,
         });
         assert_eq!(s.doc().elements().get(id).map(|e| e.style), Some(style));
@@ -869,6 +901,7 @@ mod tests {
         s.execute(Command::EditText {
             id,
             text: String::new(),
+            text_runs: Vec::new(),
             style: Style::default(),
         });
         assert!(s.history().can_redo());

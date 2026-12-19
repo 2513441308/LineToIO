@@ -18,6 +18,7 @@ pub(crate) enum Icon {
     RoundedRect,
     Terminator,
     Ellipse,
+    Circle,
     Diamond,
     Arrow,
     Delete,
@@ -116,11 +117,17 @@ impl Icon {
                 (6.0, -2.0),
                 (-4.0, -6.0),
             ]),
-            Self::Rect | Self::RoundedRect | Self::Terminator | Self::Ellipse | Self::Diamond => {
+            Self::Rect
+            | Self::RoundedRect
+            | Self::Terminator
+            | Self::Circle
+            | Self::Ellipse
+            | Self::Diamond => {
                 let kind = match self {
                     Self::Rect => lineto_doc::ShapeKind::Rect,
                     Self::RoundedRect => lineto_doc::ShapeKind::RoundedRect,
                     Self::Terminator => lineto_doc::ShapeKind::Terminator,
+                    Self::Circle => lineto_doc::ShapeKind::Circle,
                     Self::Ellipse => lineto_doc::ShapeKind::Ellipse,
                     _ => lineto_doc::ShapeKind::Diamond,
                 };

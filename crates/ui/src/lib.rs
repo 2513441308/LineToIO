@@ -14,6 +14,7 @@ mod style_editor;
 #[cfg(target_os = "windows")]
 mod titlebar;
 mod toolbar;
+mod ui_diagnostics;
 mod ui_icons;
 mod ui_style;
 

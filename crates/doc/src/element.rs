@@ -14,6 +14,7 @@ pub enum ShapeKind {
     Diamond,
     Ellipse,
     Terminator,
+    Circle,
 }
 
 impl ShapeKind {
@@ -24,8 +25,27 @@ impl ShapeKind {
             Self::Diamond => (140.0, 120.0),
             Self::Ellipse => (144.0, 104.0),
             Self::Terminator => (160.0, 80.0),
+            Self::Circle => (120.0, 120.0),
         }
     }
+}
+
+/// 箭头两端的头型。单头箭头只装饰终点，双头箭头装饰两端。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArrowHead {
+    None,
+    #[default]
+    End,
+    Both,
+}
+
+/// 线条样式；当前覆盖流程图最常用的实线、虚线和点线。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
 }
 
 /// 文本对齐方式（形状内文字）。
@@ -34,6 +54,31 @@ pub enum TextAlign {
     Left,
     Center,
     Right,
+}
+
+/// 一段文字相对于元素基础文字样式的局部覆盖。
+///
+/// 区间按 Unicode 字符索引计数，不按 UTF-8 字节计数；这样中文、Emoji 和输入法
+/// 选区不会错位。`None` 表示沿用元素的 `Style` 中对应属性。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextStyle {
+    pub font_family: Option<FontFamily>,
+    pub font_size: Option<f32>,
+    pub font_weight: Option<FontWeight>,
+}
+
+impl TextStyle {
+    pub fn is_empty(self) -> bool {
+        self.font_family.is_none() && self.font_size.is_none() && self.font_weight.is_none()
+    }
+}
+
+/// 文字中的一段局部样式。区间为 `[start, end)` 字符索引。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub start: usize,
+    pub end: usize,
+    pub style: TextStyle,
 }
 
 /// 文档字体选择；系统字体文件和实际加载由 UI 层负责。
@@ -101,6 +146,8 @@ pub struct Style {
     pub font_family: FontFamily,
     pub font_weight: FontWeight,
     pub text_align: TextAlign,
+    pub stroke_style: StrokeStyle,
+    pub arrow_head: ArrowHead,
 }
 
 impl Default for Style {
@@ -115,6 +162,8 @@ impl Default for Style {
             font_family: FontFamily::Sans,
             font_weight: FontWeight::Normal,
             text_align: TextAlign::Center,
+            stroke_style: StrokeStyle::Solid,
+            arrow_head: ArrowHead::End,
         }
     }
 }
@@ -147,16 +196,34 @@ pub enum ElementKind {
         kind: ShapeKind,
         bounds: Rect,
         text: String,
+        text_runs: Vec<TextRun>,
     },
     Text {
         bounds: Rect,
         text: String,
+        text_runs: Vec<TextRun>,
     },
     Arrow {
         start: ArrowEndpoint,
         end: ArrowEndpoint,
         label: String,
     },
+}
+
+impl ElementKind {
+    pub fn text_runs(&self) -> &[TextRun] {
+        match self {
+            Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => text_runs,
+            Self::Arrow { .. } => &[],
+        }
+    }
+
+    pub fn text_runs_mut(&mut self) -> Option<&mut Vec<TextRun>> {
+        match self {
+            Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => Some(text_runs),
+            Self::Arrow { .. } => None,
+        }
+    }
 }
 
 /// 一个可绘制、可选择的元素。

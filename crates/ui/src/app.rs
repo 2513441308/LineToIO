@@ -10,7 +10,7 @@ use crate::fonts;
 
 use egui::{Color32, CornerRadius, Rect, Response, Sense, Stroke, Vec2};
 
-use lineto_doc::ShapeKind;
+use lineto_doc::{ArrowHead, ShapeKind};
 use lineto_engine::Session;
 use lineto_theme::Theme;
 
@@ -220,7 +220,7 @@ impl LineToIoApp {
     /// 顶部居中工具栏。
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
-        egui::Area::new(egui::Id::new("top_tools"))
+        let area = egui::Area::new(egui::Id::new("top_tools"))
             .fixed_pos(screen.center_top() + Vec2::new(0.0, 12.0))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ctx, |ui| {
@@ -243,7 +243,7 @@ impl LineToIoApp {
                             ui.add_space(2.0);
                             ui.separator();
                             ui.add_space(2.0);
-                            // 每类形状占一个槽位，槽位显示当前变体；左键或右键展开样式菜单。
+                            // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
                             for group in ShapeGroup::ALL {
                                 let kind = self.shape_variants.get(group);
                                 let label = shape_label(kind);
@@ -259,8 +259,20 @@ impl LineToIoApp {
                                 );
                             }
                             let connect_active = matches!(self.toolbar.active, Tool::Connect);
-                            if tool_button(ui, &theme, "→", "箭头", connect_active).clicked() {
+                            let connect = tool_button_content_with_arrow(
+                                ui,
+                                &theme,
+                                "箭头",
+                                connect_active,
+                                self.toolbar.arrow_head,
+                            );
+                            if connect.clicked() {
                                 self.toolbar.active = Tool::Connect;
+                            }
+                            if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar) {
+                                let mut style = self.tool_styles.get(Tool::Connect);
+                                style.arrow_head = head;
+                                self.tool_styles.set(Tool::Connect, style);
                             }
                             ui.add_space(2.0);
                             ui.separator();
@@ -280,6 +292,9 @@ impl LineToIoApp {
                     });
                 });
             });
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("top_tools_rect"), area.response.rect);
+        });
     }
 
     /// 左上角菜单按钮。
@@ -392,6 +407,9 @@ impl LineToIoApp {
                     });
                 });
             });
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("zoom_rect"), response.response.rect);
+        });
         response.response.rect.right() + 8.0
     }
 
@@ -499,6 +517,48 @@ impl LineToIoApp {
     }
 }
 
+/// 箭头组：左键沿用当前头型，右键展开无头/有头/双头菜单。
+fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<ArrowHead> {
+    let popup_id = egui::Popup::default_response_id(response);
+    let set_open = response
+        .secondary_clicked()
+        .then_some(egui::SetOpenCommand::Bool(true));
+    let mut chosen = None;
+    let _ = crate::ui_style::anchored_menu(response, set_open, |ui| {
+        ui.set_width(150.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (head, label) in [
+            (ArrowHead::None, "无头箭头"),
+            (ArrowHead::End, "有头箭头"),
+            (ArrowHead::Both, "双头箭头"),
+        ] {
+            let selected = toolbar.arrow_head == head;
+            if crate::ui_style::menu_item_with(
+                ui,
+                |painter, center, color| {
+                    crate::shape_paint::paint_arrow_icon(painter, head, center, color)
+                },
+                label,
+                selected.then_some("✓"),
+                true,
+                selected,
+            )
+            .clicked()
+            {
+                chosen = Some(head);
+            }
+        }
+    });
+    if let Some(head) = chosen {
+        toolbar.arrow_head = head;
+        toolbar.active = Tool::Connect;
+        egui::Popup::close_id(&response.ctx, popup_id);
+        Some(head)
+    } else {
+        None
+    }
+}
+
 /// 工具栏图标按钮：自绘，拥有完整的悬停/按下/选中三态。
 ///
 /// 不用 `egui::Button` 是因为 `frame(false)` 会连背景填充一起丢掉，
@@ -603,6 +663,41 @@ fn tool_button_content(
         .on_hover_text(tip)
 }
 
+fn tool_button_content_with_arrow(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    tip: &str,
+    active: bool,
+    head: ArrowHead,
+) -> Response {
+    let size = TOOL_BUTTON_SIZE;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let fill = if active {
+        color32(theme.palette.brand_light)
+    } else if response.is_pointer_button_down_on() {
+        color32(theme.palette.surface_low)
+    } else if response.hovered() {
+        color32(theme.palette.surface_mid)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let color = if active {
+        color32(theme.palette.brand)
+    } else {
+        color32(theme.palette.on_surface)
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
+    }
+    crate::shape_paint::paint_arrow_icon(ui.painter(), head, rect.center(), color);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
 /// 缩放胶囊里的文字按钮。
 fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Response {
     let h = TOOL_BUTTON_SIZE - 8.0;
@@ -621,7 +716,7 @@ fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Resp
     resp.on_hover_text(tip)
 }
 
-/// 左键或右键展开的形状样式菜单。单成员组左键直接激活唯一变体，右键仍可展开。
+/// 形状组槽位：左键只选中当前变体，右键才展开变体菜单。
 fn shape_variant_menu(
     response: &Response,
     group: ShapeGroup,
@@ -630,16 +725,13 @@ fn shape_variant_menu(
 ) {
     let members = group.members();
     let popup_id = egui::Popup::default_response_id(response);
-    if response.clicked() && members.len() == 1 {
-        variants.set(group, members[0]);
-        toolbar.active = Tool::Place(members[0]);
+    if response.clicked() {
+        toolbar.active = Tool::Place(variants.get(group));
         egui::Popup::close_id(&response.ctx, popup_id);
         return;
     }
     let set_open = if response.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(true))
-    } else if response.clicked() {
-        Some(egui::SetOpenCommand::Toggle)
     } else {
         None
     };
@@ -776,12 +868,20 @@ impl LineToIoApp {
             .sync_context(&self.session, self.canvas.new_style, property_tool);
         let editing = self.canvas.text_editor.is_open();
         self.canvas.text_input_blocked = editing;
-        self.canvas.overlay_input_blocked = self.dialogs.is_open();
+        let panel_hit = self.style_editor.open
+            && !editing
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                egui::Rect::from_min_size(egui::pos2(12.0, 78.0), egui::vec2(220.0, 640.0))
+                    .contains(p)
+            });
+        self.canvas.overlay_input_blocked = self.dialogs.is_open() || panel_hit;
         let loading = self
             .font_loader
             .as_ref()
             .and_then(|f| f.pending())
             .map(|f| format!("{} 加载中…", fonts::label(f)));
+        let mut selection_style = self.canvas.text_editor.selection_style();
+        let selection_before = selection_style;
         let action = self.style_editor.show(
             &ctx,
             &mut self.session,
@@ -789,10 +889,43 @@ impl LineToIoApp {
             &self.font_choices,
             self.canvas.text_editor.properties_mut(),
             self.font_warning.as_deref().or(loading.as_deref()),
+            selection_style.as_mut(),
         );
+        if selection_style != selection_before
+            && let Some(selection) = selection_style
+        {
+            self.canvas.text_editor.apply_style_to_selection(selection);
+        }
         self.canvas.text_editor.request(action);
-        self.tool_styles.set(property_tool, self.canvas.new_style);
+        // 只有新建工具上下文才写回该工具的默认样式。
+        // 创建完成自动回到选择工具后，不能拿 Select 的空样式覆盖刚应用的默认值。
+        if !matches!(property_tool, Tool::Select) {
+            self.tool_styles.set(property_tool, self.canvas.new_style);
+        }
+        if property_tool == Tool::Connect {
+            self.toolbar.arrow_head = self.canvas.new_style.arrow_head;
+        }
         self.canvas.style_preview = self.style_editor.preview();
+        let mut regions = Vec::with_capacity(3);
+        if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("top_tools_rect"))) {
+            regions.push((crate::ui_diagnostics::Region::Toolbar, rect));
+        }
+        if let Some(rect) =
+            ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")))
+        {
+            regions.push((crate::ui_diagnostics::Region::PropertyPanel, rect));
+        }
+        if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("zoom_rect"))) {
+            regions.push((crate::ui_diagnostics::Region::BottomControls, rect));
+        }
+        let layout_warning = crate::ui_diagnostics::check_layout(
+            &ctx,
+            &regions,
+            crate::ui_style::PANEL_WIDTH + 32.0,
+        );
+        if let Some(warning) = layout_warning {
+            self.file_notice = Some((warning, ctx.input(|i| i.time)));
+        }
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {

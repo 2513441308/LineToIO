@@ -18,8 +18,8 @@
 //! 读出时按文件里的最大标识推进分配器，保证打开后新建元素不会复用旧编号。
 
 use lineto_doc::{
-    ArrowEndpoint, Document, Element, ElementId, ElementKind, FontFamily, FontWeight, ShapeKind,
-    Style, TextAlign,
+    ArrowEndpoint, ArrowHead, Document, Element, ElementId, ElementKind, FontFamily, FontWeight,
+    ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle,
 };
 use lineto_geom::{Point, Rect};
 
@@ -87,20 +87,33 @@ fn write_element(out: &mut String, element: &Element) {
     write_style(out, &element.style);
     out.push_str(",\"kind\":");
     match &element.kind {
-        ElementKind::Shape { kind, bounds, text } => {
+        ElementKind::Shape {
+            kind,
+            bounds,
+            text,
+            text_runs,
+        } => {
             out.push_str("{\"shape\":{\"kind\":\"");
             out.push_str(shape_name(*kind));
             out.push_str("\",\"bounds\":");
             write_rect(out, *bounds);
             out.push_str(",\"text\":");
             write_string(out, text);
+            out.push_str(",\"text_runs\":");
+            write_text_runs(out, text_runs);
             out.push_str("}}");
         }
-        ElementKind::Text { bounds, text } => {
+        ElementKind::Text {
+            bounds,
+            text,
+            text_runs,
+        } => {
             out.push_str("{\"text\":{\"bounds\":");
             write_rect(out, *bounds);
             out.push_str(",\"text\":");
             write_string(out, text);
+            out.push_str(",\"text_runs\":");
+            write_text_runs(out, text_runs);
             out.push_str("}}");
         }
         ElementKind::Arrow { start, end, label } => {
@@ -135,7 +148,50 @@ fn write_style(out: &mut String, style: &Style) {
     out.push_str(weight_name(style.font_weight));
     out.push_str("\",\"text_align\":\"");
     out.push_str(align_name(style.text_align));
+    out.push_str("\",\"stroke_style\":\"");
+    out.push_str(stroke_style_name(style.stroke_style));
+    out.push_str("\",\"arrow_head\":\"");
+    out.push_str(arrow_head_name(style.arrow_head));
     out.push_str("\"}");
+}
+
+fn write_text_runs(out: &mut String, runs: &[TextRun]) {
+    out.push('[');
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"start\":");
+        out.push_str(&run.start.to_string());
+        out.push_str(",\"end\":");
+        out.push_str(&run.end.to_string());
+        out.push_str(",\"style\":{");
+        let mut first = true;
+        if let Some(family) = run.style.font_family {
+            out.push_str("\"font_family\":\"");
+            out.push_str(font_name(family));
+            out.push('"');
+            first = false;
+        }
+        if let Some(size) = run.style.font_size {
+            if !first {
+                out.push(',');
+            }
+            out.push_str("\"font_size\":");
+            write_f64(out, f64::from(size));
+            first = false;
+        }
+        if let Some(weight) = run.style.font_weight {
+            if !first {
+                out.push(',');
+            }
+            out.push_str("\"font_weight\":\"");
+            out.push_str(weight_name(weight));
+            out.push('"');
+        }
+        out.push_str("}}");
+    }
+    out.push(']');
 }
 
 fn write_rect(out: &mut String, rect: Rect) {
@@ -212,6 +268,7 @@ fn shape_name(kind: ShapeKind) -> &'static str {
         ShapeKind::Rect => "rect",
         ShapeKind::RoundedRect => "rounded_rect",
         ShapeKind::Diamond => "diamond",
+        ShapeKind::Circle => "circle",
         ShapeKind::Ellipse => "ellipse",
         ShapeKind::Terminator => "terminator",
     }
@@ -245,6 +302,22 @@ fn align_name(align: TextAlign) -> &'static str {
         TextAlign::Left => "left",
         TextAlign::Center => "center",
         TextAlign::Right => "right",
+    }
+}
+
+fn stroke_style_name(style: StrokeStyle) -> &'static str {
+    match style {
+        StrokeStyle::Solid => "solid",
+        StrokeStyle::Dashed => "dashed",
+        StrokeStyle::Dotted => "dotted",
+    }
+}
+
+fn arrow_head_name(head: ArrowHead) -> &'static str {
+    match head {
+        ArrowHead::None => "none",
+        ArrowHead::End => "end",
+        ArrowHead::Both => "both",
     }
 }
 
@@ -304,6 +377,7 @@ fn read_element(value: &Value) -> Result<Element, Error> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            text_runs: read_text_runs(s.get("text_runs"))?,
         }
     } else if let Some(text) = kind_obj.get("text") {
         let t = text.as_object().ok_or_else(|| invalid("text 必须是对象"))?;
@@ -314,6 +388,7 @@ fn read_element(value: &Value) -> Result<Element, Error> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            text_runs: read_text_runs(t.get("text_runs"))?,
         }
     } else if let Some(arrow) = kind_obj.get("arrow") {
         let a = arrow
@@ -371,7 +446,61 @@ fn read_style(value: &Value) -> Result<Style, Error> {
             .map(read_align)
             .transpose()?
             .unwrap_or(default.text_align),
+        stroke_style: obj
+            .get("stroke_style")
+            .and_then(Value::as_str)
+            .map(read_stroke_style)
+            .transpose()?
+            .unwrap_or(default.stroke_style),
+        arrow_head: obj
+            .get("arrow_head")
+            .and_then(Value::as_str)
+            .map(read_arrow_head)
+            .transpose()?
+            .unwrap_or(default.arrow_head),
     })
+}
+
+fn read_text_runs(value: Option<&Value>) -> Result<Vec<TextRun>, Error> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid("text_runs 必须是数组"));
+    };
+    let mut runs = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| invalid("text_runs 项必须是对象"))?;
+        let start = get_number(obj, "start")? as usize;
+        let end = get_number(obj, "end")? as usize;
+        if start >= end {
+            return Err(invalid("text_runs 区间必须满足 start < end"));
+        }
+        let style = obj
+            .get("style")
+            .and_then(Value::as_object)
+            .ok_or_else(|| invalid("text_runs 缺少 style"))?;
+        runs.push(TextRun {
+            start,
+            end,
+            style: TextStyle {
+                font_family: style
+                    .get("font_family")
+                    .and_then(Value::as_str)
+                    .map(read_font)
+                    .transpose()?,
+                font_size: opt_f32(style, "font_size"),
+                font_weight: style
+                    .get("font_weight")
+                    .and_then(Value::as_str)
+                    .map(read_weight)
+                    .transpose()?,
+            },
+        });
+    }
+    Ok(runs)
 }
 
 fn read_rect(value: &Value) -> Result<Rect, Error> {
@@ -430,6 +559,7 @@ fn read_shape_kind(name: &str) -> Result<ShapeKind, Error> {
         "rect" => Ok(ShapeKind::Rect),
         "rounded_rect" => Ok(ShapeKind::RoundedRect),
         "diamond" => Ok(ShapeKind::Diamond),
+        "circle" => Ok(ShapeKind::Circle),
         "ellipse" => Ok(ShapeKind::Ellipse),
         "terminator" => Ok(ShapeKind::Terminator),
         other => Err(invalid(&format!("未知形状 {other}"))),
@@ -467,6 +597,24 @@ fn read_align(name: &str) -> Result<TextAlign, Error> {
         "center" => Ok(TextAlign::Center),
         "right" => Ok(TextAlign::Right),
         other => Err(invalid(&format!("未知对齐 {other}"))),
+    }
+}
+
+fn read_stroke_style(name: &str) -> Result<StrokeStyle, Error> {
+    match name {
+        "solid" => Ok(StrokeStyle::Solid),
+        "dashed" => Ok(StrokeStyle::Dashed),
+        "dotted" => Ok(StrokeStyle::Dotted),
+        other => Err(invalid(&format!("未知线型 {other}"))),
+    }
+}
+
+fn read_arrow_head(name: &str) -> Result<ArrowHead, Error> {
+    match name {
+        "none" => Ok(ArrowHead::None),
+        "end" => Ok(ArrowHead::End),
+        "both" => Ok(ArrowHead::Both),
+        other => Err(invalid(&format!("未知箭头头型 {other}"))),
     }
 }
 
@@ -742,6 +890,7 @@ mod tests {
                 kind: ShapeKind::Diamond,
                 bounds: Rect::new(10.0, 20.0, 150.0, 140.0),
                 text: "开始 \"引号\"\n第二行".into(),
+                text_runs: Vec::new(),
             },
             style: Style::default(),
             z: 3,
@@ -770,6 +919,7 @@ mod tests {
                 kind: ShapeKind::Rect,
                 bounds: Rect::new(0.0, 0.0, 80.0, 40.0),
                 text: String::new(),
+                text_runs: Vec::new(),
             },
             style: Style::default(),
             z: 0,
@@ -780,6 +930,7 @@ mod tests {
                 kind: ShapeKind::Ellipse,
                 bounds: Rect::new(200.0, 0.0, 280.0, 40.0),
                 text: String::new(),
+                text_runs: Vec::new(),
             },
             style: Style::default(),
             z: 1,
@@ -836,6 +987,7 @@ mod tests {
             kind: ElementKind::Text {
                 bounds: Rect::new(0.0, 0.0, 100.0, 30.0),
                 text: "反斜杠 \\ 制表\t 中文 🎨".into(),
+                text_runs: Vec::new(),
             },
             style: Style::default(),
             z: 0,
@@ -861,5 +1013,25 @@ mod tests {
         ] {
             assert!(from_str(bad).is_err(), "应拒绝 {bad:?}");
         }
+    }
+
+    #[test]
+    fn older_files_without_new_style_fields_still_load_with_defaults() {
+        let text = r#"{
+          "version": 1,
+          "elements": [
+            {"id":1,"z":0,"style":{"fill":[255,255,255,0],"stroke":[60,60,60,255],"text_color":[30,30,30,255],"stroke_width":1.5,"corner_radius":8,"font_size":14,"font_family":"sans","font_weight":"normal","text_align":"center"},"kind":{"shape":{"kind":"ellipse","bounds":{"min_x":0,"min_y":0,"max_x":100,"max_y":60},"text":"旧文件"}}},
+            {"id":2,"z":0,"style":{"fill":[255,255,255,0],"stroke":[60,60,60,255],"text_color":[30,30,30,255],"stroke_width":1.5,"corner_radius":8,"font_size":14,"font_family":"sans","font_weight":"normal","text_align":"center"},"kind":{"arrow":{"start":{"bound":1},"end":{"free":{"x":200,"y":30}},"label":""}}}
+          ]
+        }"#;
+        let doc = from_str(text).expect("旧文件应可读");
+        let ellipse = doc
+            .elements()
+            .iter()
+            .find(|e| matches!(e.kind, ElementKind::Shape { .. }))
+            .expect("椭圆");
+        assert_eq!(ellipse.style.stroke_style, lineto_doc::StrokeStyle::Solid);
+        assert_eq!(ellipse.style.arrow_head, lineto_doc::ArrowHead::End);
+        assert!(ellipse.kind.text_runs().is_empty());
     }
 }

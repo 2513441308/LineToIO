@@ -3,7 +3,7 @@
 //! 指令只描述"画什么"，不描述"怎么画"。egui 后端把指令翻译成 `Painter` 调用；
 //! 将来的 SVG / PNG 后端读同一份指令，保证导出与屏幕显示一致。
 
-use lineto_doc::{Document, ElementKind, Style};
+use lineto_doc::{Document, ElementKind, StrokeStyle, Style, TextRun};
 use lineto_geom::{Point, Rect};
 
 /// 填充规则，透传给后端。
@@ -29,6 +29,7 @@ pub struct ShapeDisplay {
     pub style: Style,
     pub kind: lineto_doc::ShapeKind,
     pub text: String,
+    pub text_runs: Vec<TextRun>,
     pub selected: bool,
     /// 圆角半径，单位为文档坐标。仅圆角矩形和起止框使用。
     pub corner_radius: f32,
@@ -41,8 +42,10 @@ pub struct ArrowDisplay {
     pub end: Point,
     pub style: Style,
     pub selected: bool,
-    /// 是否绘制终点箭头。
-    pub arrowhead: bool,
+    /// 箭头头型（无头、单头、双头）。
+    pub arrow_head: lineto_doc::ArrowHead,
+    /// 实线、虚线或点线。
+    pub stroke_style: StrokeStyle,
     /// 可选的连线标签。
     pub label: String,
 }
@@ -55,6 +58,7 @@ pub enum DisplayItem {
     Text {
         bounds: Rect,
         text: String,
+        text_runs: Vec<TextRun>,
         style: Style,
         selected: bool,
     },
@@ -80,20 +84,31 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
     for element in doc.elements().iter() {
         let selected = selection.contains(&element.id);
         match &element.kind {
-            ElementKind::Shape { kind, bounds, text } => {
+            ElementKind::Shape {
+                kind,
+                bounds,
+                text,
+                text_runs,
+            } => {
                 items.push(DisplayItem::Shape(ShapeDisplay {
                     bounds: *bounds,
                     style: element.style,
                     kind: *kind,
                     text: text.clone(),
+                    text_runs: text_runs.clone(),
                     selected,
                     corner_radius: element.style.corner_radius,
                 }));
             }
-            ElementKind::Text { bounds, text } => {
+            ElementKind::Text {
+                bounds,
+                text,
+                text_runs,
+            } => {
                 items.push(DisplayItem::Text {
                     bounds: *bounds,
                     text: text.clone(),
+                    text_runs: text_runs.clone(),
                     style: element.style,
                     selected,
                 });
@@ -107,7 +122,8 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                     end,
                     style: element.style,
                     selected,
-                    arrowhead: true,
+                    arrow_head: element.style.arrow_head,
+                    stroke_style: element.style.stroke_style,
                     label: label.clone(),
                 }));
             }
@@ -131,6 +147,7 @@ mod tests {
             kind: ElementKind::Text {
                 bounds: Rect::new(50.0, 60.0, 210.0, 140.0),
                 text: "中文 English\n第二行".into(),
+                text_runs: Vec::new(),
             },
             style: Style::default(),
             z: 0,

@@ -1,7 +1,7 @@
 //! 常用属性保持紧凑一致；字体以所见即所得的一行渲染在选择器里。
 use super::property_context::PropertyKind;
 use crate::ui_style;
-use lineto_doc::{FontFamily, FontWeight, Style, TextAlign};
+use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlign, TextStyle};
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
@@ -14,6 +14,7 @@ pub(super) fn show(
     kind: PropertyKind,
     fonts: &[FontFamily],
     requested: &mut Option<FontFamily>,
+    mut selection_style: Option<&mut TextStyle>,
 ) {
     if kind != PropertyKind::Text {
         color_row(ui, "描边", &mut style.stroke, false);
@@ -25,36 +26,59 @@ pub(super) fn show(
         color_row(ui, "填充", &mut style.fill, true);
     }
     if kind == PropertyKind::Arrow {
+        ui.add_space(8.0);
+        arrow_head_buttons(ui, style);
+        ui.add_space(8.0);
+        stroke_style_buttons(ui, style);
         return;
     }
     ui.add_space(8.0);
-    font_picker(ui, style, fonts, requested);
+    font_picker(ui, style, fonts, requested, selection_style.as_deref_mut());
     ui.add_space(8.0);
     ui_style::section(ui, "字重");
     ui.horizontal(|ui| {
         ui.add_space(ROW_PAD);
-        font_weight_buttons(ui, style);
+        font_weight_buttons(ui, style, selection_style.as_deref_mut());
     });
     ui.add_space(8.0);
     ui_style::section(ui, "文字大小");
     ui.horizontal(|ui| {
-        ui.add_sized(
+        let mut size = selection_style
+            .as_deref()
+            .and_then(|s| s.font_size)
+            .unwrap_or(style.font_size);
+        let response = ui.add_sized(
             [72.0, 32.0],
-            egui::DragValue::new(&mut style.font_size)
+            egui::DragValue::new(&mut size)
                 .range(8.0..=96.0)
                 .speed(1.0)
                 .suffix(" px"),
         );
+        if response.changed() {
+            if let Some(selection) = selection_style.as_deref_mut() {
+                selection.font_size = Some(size);
+            } else {
+                style.font_size = size;
+            }
+        }
         for size in [14.0, 24.0, 36.0] {
             if ui_style::button(
                 ui,
                 &format!("{size:.0}"),
-                style.font_size == size,
+                selection_style
+                    .as_deref()
+                    .and_then(|s| s.font_size)
+                    .unwrap_or(style.font_size)
+                    == size,
                 egui::vec2(40.0, 32.0),
             )
             .clicked()
             {
-                style.font_size = size;
+                if let Some(selection) = selection_style.as_deref_mut() {
+                    selection.font_size = Some(size);
+                } else {
+                    style.font_size = size;
+                }
             }
         }
     });
@@ -79,17 +103,69 @@ pub(super) fn show(
 
 pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "描边粗细");
+    let labels = ["极细", "细", "标准", "粗", "特粗"];
+    let width = (ui_style::PANEL_WIDTH - 4.0 * 4.0) / 5.0;
     ui.horizontal(|ui| {
-        for (width, label) in [(1.0, "细"), (1.5, "标准"), (3.0, "粗")] {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (value, label) in [
+            (0.75, labels[0]),
+            (1.0, labels[1]),
+            (1.5, labels[2]),
+            (3.0, labels[3]),
+            (5.0, labels[4]),
+        ] {
             if ui_style::button(
                 ui,
                 label,
-                style.stroke_width == width,
-                egui::vec2(66.0, 32.0),
+                style.stroke_width == value,
+                egui::vec2(width, 32.0),
             )
             .clicked()
             {
-                style.stroke_width = width;
+                style.stroke_width = value;
+            }
+        }
+    });
+}
+
+fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
+    ui_style::section(ui, "箭头样式");
+    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (head, label) in [
+            (ArrowHead::None, "无头"),
+            (ArrowHead::End, "有头"),
+            (ArrowHead::Both, "双头"),
+        ] {
+            if ui_style::button(ui, label, style.arrow_head == head, egui::vec2(width, 32.0))
+                .clicked()
+            {
+                style.arrow_head = head;
+            }
+        }
+    });
+}
+
+fn stroke_style_buttons(ui: &mut egui::Ui, style: &mut Style) {
+    ui_style::section(ui, "线型");
+    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (kind, label) in [
+            (StrokeStyle::Solid, "实线"),
+            (StrokeStyle::Dashed, "虚线"),
+            (StrokeStyle::Dotted, "点线"),
+        ] {
+            if ui_style::button(
+                ui,
+                label,
+                style.stroke_style == kind,
+                egui::vec2(width, 32.0),
+            )
+            .clicked()
+            {
+                style.stroke_style = kind;
             }
         }
     });
@@ -103,7 +179,9 @@ fn font_picker(
     style: &mut Style,
     fonts: &[FontFamily],
     requested: &mut Option<FontFamily>,
+    selection_style: Option<&mut TextStyle>,
 ) {
+    let mut selection_style = selection_style;
     ui_style::section(ui, "字体");
     let t = lineto_theme::Theme::light();
     let width = ui_style::PANEL_WIDTH;
@@ -159,34 +237,46 @@ fn font_picker(
         )
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    // 面板在屏幕左侧，候选列表向右侧展开而不是向下盖住面板：
-    // 否则浮层会压住「应用/取消」，那一下点击实际落在字体行上，应用永远点不到。
-    egui::Popup::from_toggle_button_response(&response)
-        .align(egui::RectAlign::RIGHT_START)
-        .align_alternatives(&[])
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(ui_style::menu_frame())
-        .width(width)
-        .gap(8.0)
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            egui::ScrollArea::vertical()
-                .max_height(FONT_LIST_MAX)
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    for &family in fonts {
-                        let row = font_row(ui, family, style.font_family == family, width);
-                        if row.hovered() {
-                            *requested = Some(family);
-                        }
-                        if row.clicked() {
-                            style.font_family = family;
-                            *requested = Some(family);
-                            ui.close();
-                        }
+    // 候选列表在面板内部向下展开，不向右侧凸出到画布。
+    // 它位于滚动区内，因此不会覆盖页脚的「应用/取消」。
+    let popup_id = egui::Popup::default_response_id(&response);
+    let mut open = ui
+        .memory(|m| m.data.get_temp::<bool>(popup_id))
+        .unwrap_or(false);
+    if response.clicked() {
+        open = !open;
+        ui.memory_mut(|m| m.data.insert_temp(popup_id, open));
+    }
+    if open {
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::ScrollArea::vertical()
+            .id_salt("font_picker_inline_list")
+            .max_height(FONT_LIST_MAX)
+            .show(ui, |ui| {
+                ui.set_width(width);
+                for &family in fonts {
+                    let selected = selection_style
+                        .as_deref()
+                        .and_then(|s| s.font_family)
+                        .unwrap_or(style.font_family)
+                        == family;
+                    let row = font_row(ui, family, selected, width);
+                    if row.hovered() {
+                        *requested = Some(family);
                     }
-                });
-        });
+                    if row.clicked() {
+                        if let Some(selection) = selection_style.as_deref_mut() {
+                            selection.font_family = Some(family);
+                        } else {
+                            style.font_family = family;
+                        }
+                        *requested = Some(family);
+                        ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
+                    }
+                }
+            });
+    }
 }
 
 /// 单行截断到给定宽度；放不下的尾巴用省略号，不换行也不溢出。
@@ -266,7 +356,12 @@ fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn font_weight_buttons(ui: &mut egui::Ui, style: &mut Style) {
+fn font_weight_buttons(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    selection_style: Option<&mut TextStyle>,
+) {
+    let mut selection_style = selection_style;
     for weight in [FontWeight::Normal, FontWeight::Bold] {
         let label = match weight {
             FontWeight::Normal => "常规",
@@ -275,12 +370,20 @@ fn font_weight_buttons(ui: &mut egui::Ui, style: &mut Style) {
         if ui_style::button(
             ui,
             label,
-            style.font_weight == weight,
+            selection_style
+                .as_deref()
+                .and_then(|s| s.font_weight)
+                .unwrap_or(style.font_weight)
+                == weight,
             egui::vec2(66.0, 32.0),
         )
         .clicked()
         {
-            style.font_weight = weight;
+            if let Some(selection) = selection_style.as_deref_mut() {
+                selection.font_weight = Some(weight);
+            } else {
+                style.font_weight = weight;
+            }
         }
     }
 }
@@ -388,6 +491,7 @@ mod tests {
                         PropertyKind::Text,
                         &[FontFamily::Sans, FontFamily::Song],
                         requested,
+                        None,
                     );
                 },
             )

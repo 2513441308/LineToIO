@@ -43,7 +43,14 @@ fn frame(
 ) {
     ctx.run_ui(raw_input(events), |ui| {
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            view.show(ui, session, &mut Toolbar { active: tool })
+            view.show(
+                ui,
+                session,
+                &mut Toolbar {
+                    active: tool,
+                    ..Default::default()
+                },
+            )
         });
     })
     .drop_without_applying_deltas();
@@ -596,6 +603,7 @@ fn connection_drag_has_full_preview_matching_final_endpoints_and_color() {
                 &mut s,
                 &mut Toolbar {
                     active: Tool::Connect,
+                    ..Default::default()
                 },
             )
         });
@@ -775,6 +783,7 @@ fn drag_creation_previews_in_both_directions_then_selects_eight_handles() {
                             &mut s,
                             &mut Toolbar {
                                 active: Tool::Place(kind),
+                                ..Default::default()
                             },
                         )
                     });
@@ -796,6 +805,7 @@ fn drag_creation_previews_in_both_directions_then_selects_eight_handles() {
                 preview.drop_without_applying_deltas();
                 let mut toolbar = Toolbar {
                     active: Tool::Place(kind),
+                    ..Default::default()
                 };
                 ctx.run_ui(raw_input(vec![button(b, false)]), |ui| {
                     egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
@@ -840,6 +850,7 @@ fn creation_cancellation_focus_tool_change_and_pan_do_not_commit() {
         let b = egui::pos2(350.0, 390.0);
         let mut tool = Toolbar {
             active: Tool::Place(ShapeKind::Diamond),
+            ..Default::default()
         };
         let run = |v: &mut CanvasView, s: &mut Session, t: &mut Toolbar, input| {
             ctx.run_ui(input, |ui| {
@@ -899,6 +910,7 @@ fn long_creation_is_one_history_step_and_small_drag_has_minimum_size() {
         let mut s = Session::new();
         let mut tool = Toolbar {
             active: Tool::Place(ShapeKind::Ellipse),
+            ..Default::default()
         };
         let run = |v: &mut CanvasView, s: &mut Session, t: &mut Toolbar, events| {
             ctx.run_ui(raw_input(events), |ui| {
