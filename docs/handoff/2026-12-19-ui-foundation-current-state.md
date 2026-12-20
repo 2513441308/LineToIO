@@ -57,3 +57,11 @@
 - 12-20 复审追补：没有粗体字库的字族（宋体等）改为受控单侧/上下偏移 + 字距补偿，保证不叠字；成品与编辑态文字高度超出形状时改为围绕形状中心对称溢出显示，不再裁到形状内容区。详见 `docs/changes/2026-12-20-bold-and-overflow-followup.md`。
 - 验证：93 项 UI 测试通过，release 构建成功。
 - 仍未完成：真实 release 窗口目视复验（粗体、超高溢出、面板交互）；字体下拉弹层打开时的面板宽度告警（前序遗留，已去重不循环）。
+
+## 2026-12-20 字体候选宽度根因修复更新
+
+- 已确认并修复字体候选展开时属性面板逐帧膨胀（254.2→260.0）的根因：嵌套纵向 ScrollArea 在横向禁用且 `auto_shrink([false,false])` 时把滚动条占用叠加到外框，经 `min_rect` 反向撑大外层滚动内容与 Card 面板；滚动条渐显动画导致逐帧增长。
+- 修复：`ui_style::scroll_bar_width(ctx)` 统一扣除滚动条占用；面板与字体列表滚动区使用 `auto_shrink([true,false])`；新增 `font_list` 布局节点与 11 字族×3 字号×2 次展开收起回归测试；release 窗口实测无 `[ui-layout]`。
+- `can't open file for write !` 独立调查结论：字符串只在搜狗输入法组件中存在，运行目录 `debug.log` 亦为搜狗输入法日志；与 LineToIO 字体/布局无因果关系，未为本项改代码。
+- 根因报告见 `docs/issues/2026-12-20-font-list-width-feedback.md`，变更见 `docs/changes/2026-12-20-font-list-width-feedback.md`。
+- 仍待完成：粗体与超高文字溢出的 release 像素级目视复验；本次 release 实测已覆盖文字工具与字体候选展开/收起。

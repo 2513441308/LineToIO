@@ -3,6 +3,15 @@ use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
 use lineto_theme::Theme;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 pub(crate) const PANEL_WIDTH: f32 = 216.0;
+/// 纵向滚动条实际占用的横向宽度；视口和内容宽度都必须扣除它，
+/// 否则滚动区会把自己的外框撑得比分配宽度更宽，并反向撑大父容器。
+pub(crate) fn scroll_bar_width(ctx: &egui::Context) -> f32 {
+    ctx.style_of(egui::Theme::Light)
+        .spacing
+        .scroll
+        .allocated_width()
+        .max(0.0)
+}
 pub(crate) fn color(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }

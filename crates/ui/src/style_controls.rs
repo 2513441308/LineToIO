@@ -259,44 +259,63 @@ fn font_picker(
         ui.spacing_mut().item_spacing.y = 2.0;
         // 内层候选列表必须获得自己的最大矩形，否则会被外层滚动内容的
         // max_rect 截成很矮的视口，候选行滚到屏内后仍会被裁掉。
+        // 纵向滚动区只处理垂直滚动：横向不随内容扩张，且内容宽度扣除滚动条占用，
+        // 这样滚动区外框始终不超过分配宽度，不会把外层滚动内容反向撑大。
+        let list_content_width = (width - ui_style::scroll_bar_width(ui.ctx())).max(1.0);
         let list_rect =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, FONT_LIST_MAX));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .id_salt("font_picker_inline_list_scope")
-                .max_rect(list_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(list_rect));
-                egui::ScrollArea::vertical()
-                    .id_salt("font_picker_inline_list")
-                    .max_width(width)
-                    .max_height(FONT_LIST_MAX)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        for &family in fonts {
-                            let selected = selection_style
-                                .as_deref()
-                                .and_then(|s| s.font_family)
-                                .unwrap_or(style.font_family)
-                                == family;
-                            let row = font_row(ui, family, selected, width);
-                            if row.hovered() {
-                                *requested = Some(family);
-                            }
-                            if row.clicked() {
-                                if let Some(selection) = selection_style.as_deref_mut() {
-                                    selection.font_family = Some(family);
-                                } else {
-                                    style.font_family = family;
+        let list_actual = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("font_picker_inline_list_scope")
+                    .max_rect(list_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(list_rect));
+                    egui::ScrollArea::vertical()
+                        .id_salt("font_picker_inline_list")
+                        .max_width(width)
+                        .max_height(FONT_LIST_MAX)
+                        .auto_shrink([true, false])
+                        .show(ui, |ui| {
+                            ui.set_width(list_content_width);
+                            for &family in fonts {
+                                let selected = selection_style
+                                    .as_deref()
+                                    .and_then(|s| s.font_family)
+                                    .unwrap_or(style.font_family)
+                                    == family;
+                                let row = font_row(ui, family, selected, list_content_width);
+                                if row.hovered() {
+                                    *requested = Some(family);
                                 }
-                                *requested = Some(family);
-                                ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
+                                if row.clicked() {
+                                    if let Some(selection) = selection_style.as_deref_mut() {
+                                        selection.font_family = Some(family);
+                                    } else {
+                                        style.font_family = family;
+                                    }
+                                    *requested = Some(family);
+                                    ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
+                                }
                             }
-                        }
-                    });
-            },
+                        });
+                    ui.min_rect()
+                },
+            )
+            .inner;
+        crate::ui_diagnostics::record(
+            ui.ctx(),
+            crate::ui_diagnostics::LayoutNode::new(
+                "font_list",
+                crate::ui_diagnostics::NodeKind::LayoutControl,
+                list_actual,
+            )
+            .parent("property_scroll")
+            .allocated(list_rect)
+            .content(list_rect)
+            .actual(list_actual)
+            .clip(list_rect),
         );
         // 内层候选列表结束后再设置滚动目标，才能作用于外层主滚动视口。
         response
@@ -355,14 +374,14 @@ fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -
         );
     }
     let px_size = t.typography.ui_size;
-    let galley = crate::fonts::UiText::layout(
+    let galley = truncate_to_width(
         ui.painter(),
         crate::fonts::label(family),
         family,
         FontWeight::Normal,
         px_size,
         ink,
-        f32::INFINITY,
+        (width - ROW_PAD * 2.0).max(1.0),
     );
     let pos = egui::pos2(
         rect.left() + ROW_PAD,
@@ -676,5 +695,33 @@ mod tests {
         click(&mut style, &mut requested, song);
         assert_eq!(style.font_family, FontFamily::Song);
         assert_eq!(requested, Some(FontFamily::Song));
+    }
+
+    #[test]
+    fn long_font_candidate_name_is_ellipsized_within_row_width() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = truncate_to_width(
+                ui.painter(),
+                "一个名字特别特别长的字体候选名称",
+                FontFamily::Sans,
+                FontWeight::Normal,
+                14.0,
+                egui::Color32::BLACK,
+                120.0,
+            );
+            assert!(
+                galley.size().x <= 120.5,
+                "长候选名称必须收在行宽内: {}",
+                galley.size().x
+            );
+            assert!(
+                galley.text().contains('…'),
+                "超宽候选名称应以省略号收尾: {}",
+                galley.text()
+            );
+        });
+        out.textures_delta.clear();
+        out.drop_without_applying_deltas();
     }
 }

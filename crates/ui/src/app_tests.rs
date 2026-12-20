@@ -1891,3 +1891,165 @@ fn right_click_picks_group_variant_and_left_click_uses_it() {
             .collect::<Vec<_>>()
     );
 }
+
+/// 面板、字体列表和布局告警的共同核对：任一项不满足就带上阶段信息失败，避免只凭单帧通过。
+fn assert_font_list_layout_clean(
+    app: &mut LineToIoApp,
+    ctx: &egui::Context,
+    phase: &str,
+) -> (f32, Option<(f32, f32)>) {
+    let out = workspace_frame(ctx, app, vec![]);
+    out.drop_without_applying_deltas();
+    let warning = ctx.data(|d| d.get_temp::<Option<String>>(egui::Id::new("ui_layout_warning")));
+    assert!(
+        warning.as_ref().is_none_or(|w| w.is_none()),
+        "{phase} 不应出现布局告警: {warning:?}"
+    );
+    let log = ctx
+        .data(|d| d.get_temp::<String>(egui::Id::new("ui_layout_last_log")))
+        .unwrap_or_default();
+    assert!(log.is_empty(), "{phase} 不应产生布局告警日志: {log}");
+    let audit = ctx
+        .data(|d| {
+            d.get_temp::<crate::ui_diagnostics::LayoutAudit>(egui::Id::new("ui_layout_audit"))
+        })
+        .unwrap_or_default();
+    let panel = audit.nodes().iter().find(|n| n.id == "property_panel");
+    assert!(panel.is_some(), "{phase} 必须记录 property_panel 节点");
+    let Some(panel) = panel else {
+        return (0.0, None);
+    };
+    assert!(
+        panel.actual.max.x <= panel.allocated.max.x + 0.5,
+        "{phase} 属性面板右缘超出分配区域: actual {:?} allocated {:?}",
+        panel.actual,
+        panel.allocated
+    );
+    assert!(
+        panel.actual.width() <= crate::ui_style::PANEL_WIDTH + 34.5,
+        "{phase} 属性面板宽度异常: {:.1}",
+        panel.actual.width()
+    );
+    let list = audit
+        .nodes()
+        .iter()
+        .find(|n| n.id == "font_list")
+        .map(|list| {
+            assert!(
+                list.actual.max.x <= list.allocated.max.x + 0.5
+                    && list.actual.width() <= list.allocated.width() + 0.5,
+                "{phase} 字体列表超出自身分配宽度: actual {:?} allocated {:?}",
+                list.actual,
+                list.allocated
+            );
+            (list.actual.width(), list.allocated.width())
+        });
+    (panel.actual.width(), list)
+}
+
+fn topmost_text_position(
+    ctx: &egui::Context,
+    app: &mut LineToIoApp,
+    label: &str,
+) -> Option<egui::Pos2> {
+    let mut out = workspace_frame(ctx, app, vec![]);
+    out.textures_delta.clear();
+    let pos = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.y.total_cmp(&b.y));
+    out.drop_without_applying_deltas();
+    pos
+}
+
+#[test]
+fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_sizes() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let families = app.font_choices.clone();
+    assert!(
+        families.len() >= 5,
+        "回归需要覆盖多个字族和不同名称长度: {families:?}"
+    );
+    app.toolbar.active = Tool::Place(ShapeKind::Rect);
+
+    let mut opened_min = f32::INFINITY;
+    let mut opened_max = 0.0_f32;
+    let mut list_widths = (0.0_f32, 0.0_f32);
+    let mut cases = 0_usize;
+    for size in [14.0, 36.0, 96.0] {
+        for family in &families {
+            let label = crate::fonts::label(*family);
+            let mut style = app.tool_styles.get(Tool::Place(ShapeKind::Rect));
+            style.font_size = size;
+            style.font_family = *family;
+            app.tool_styles.set(Tool::Place(ShapeKind::Rect), style);
+            for _ in 0..2 {
+                assert_font_list_layout_clean(&mut app, &ctx, &format!("展开前 {label}/{size}"));
+            }
+            let before = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")))
+                .map_or(0.0, |r| r.width());
+            for cycle in 0..2 {
+                let header = topmost_text_position(&ctx, &mut app, label)
+                    .unwrap_or_else(|| egui::pos2(-100.0, -100.0));
+                workspace_click(&ctx, &mut app, header);
+                let mut opened_widths = Vec::new();
+                for frame in 0..10 {
+                    let (width, list) = assert_font_list_layout_clean(
+                        &mut app,
+                        &ctx,
+                        &format!("展开中 {label}/{size} 第 {cycle} 次第 {frame} 帧"),
+                    );
+                    assert!(
+                        list.is_some(),
+                        "字体 {label}/{size} 第 {cycle} 次展开后必须记录并约束字体列表"
+                    );
+                    if let Some((actual, allocated)) = list {
+                        list_widths.0 = list_widths.0.max(actual);
+                        list_widths.1 = list_widths.1.max(allocated);
+                    }
+                    opened_min = opened_min.min(width);
+                    opened_max = opened_max.max(width);
+                    opened_widths.push(width);
+                }
+                assert!(
+                    opened_widths
+                        .iter()
+                        .all(|w| (w - before).abs() <= 0.5 && (w - opened_widths[0]).abs() <= 0.5),
+                    "字体 {label} 字号 {size} 第 {cycle} 次展开后宽度发生逐帧变化: 展开前 {before:.1} 展开后 {opened_widths:?}"
+                );
+                let close = topmost_text_position(&ctx, &mut app, label)
+                    .unwrap_or_else(|| egui::pos2(-100.0, -100.0));
+                workspace_click(&ctx, &mut app, close);
+                for frame in 0..6 {
+                    let (width, list) = assert_font_list_layout_clean(
+                        &mut app,
+                        &ctx,
+                        &format!("收起后 {label}/{size} 第 {cycle} 次第 {frame} 帧"),
+                    );
+                    assert!(
+                        list.is_none(),
+                        "字体 {label}/{size} 第 {cycle} 次收起后不应再记录字体列表"
+                    );
+                    assert!(
+                        (width - before).abs() <= 0.5,
+                        "字体 {label}/{size} 第 {cycle} 次收起后宽度未恢复: 展开前 {before:.1} 收起后 {width:.1}"
+                    );
+                }
+            }
+            cases += 1;
+        }
+    }
+    println!(
+        "[font-list-metrics] cases={cases} opened_panel_width={opened_min:.1}..={opened_max:.1} list_actual={:.1} list_allocated={:.1} warnings=0",
+        list_widths.0, list_widths.1
+    );
+}

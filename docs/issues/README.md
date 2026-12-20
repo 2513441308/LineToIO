@@ -6,4 +6,6 @@
 
 - 问题登记模板：`project-development/assets/incident.md`
 - 根因报告模板：`project-development/assets/cause.md`
-- 当前记录：`2026-12-17-env-incidents.md`（环境与工具链的三个问题）
+- 当前记录：
+  - `2026-12-17-env-incidents.md`（环境与工具链的三个问题）
+  - `2026-12-20-font-list-width-feedback.md`（字体候选展开时的面板宽度反馈；含 `can't open file for write !` 独立调查）

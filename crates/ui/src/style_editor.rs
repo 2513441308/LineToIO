@@ -152,12 +152,7 @@ impl StyleEditor {
         let header_height = ctx
             .data(|d| d.get_temp::<f32>(header_height_id()))
             .unwrap_or(56.0);
-        let scrollbar_width = ctx
-            .style_of(egui::Theme::Light)
-            .spacing
-            .scroll
-            .allocated_width()
-            .max(0.0);
+        let scrollbar_width = crate::ui_style::scroll_bar_width(ctx);
         let viewport_width = (content_width - scrollbar_width).max(1.0);
 
         // 面板低于菜单浮层（菜单用 Foreground），否则展开主菜单时会被面板盖住半截。
@@ -232,13 +227,15 @@ impl StyleEditor {
                                     .layout(egui::Layout::top_down(egui::Align::Min)),
                                 |ui| {
                                     ui.set_clip_rect(scroll_rect);
+                                    // 纵向滚动区不能沿横向随内容扩张：横向只收缩到约束宽度，
+                                    // 滚动条占用独立宽度，内容宽度已按视口扣除；避免撑大面板。
                                     egui::ScrollArea::vertical()
                                         .id_salt("object_properties_scroll")
                                         .max_width(scroll_rect.width())
                                         .max_height(scroll_rect.height())
                                         .min_scrolled_width(0.0)
                                         .min_scrolled_height(0.0)
-                                        .auto_shrink([false, false])
+                                        .auto_shrink([true, false])
                                         .animated(false)
                                         .show(ui, |ui| {
                                             ui.set_width(viewport_width);
