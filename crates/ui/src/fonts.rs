@@ -98,22 +98,11 @@ impl CanvasText {
             lineto_doc::TextAlign::Center => rect.center().x - galley.rect.center().x,
             lineto_doc::TextAlign::Right => rect.max.x - galley.rect.max.x,
         };
-        let pos = egui::pos2(
-            x,
-            rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
-        );
-        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-        clipped.galley(pos, galley.clone(), color);
-        Self::paint_bold_runs(
-            &clipped,
-            pos,
-            &galley,
-            text,
-            runs,
-            style,
-            zoom,
-            rect.width(),
-        );
+        // 文字高于形状时以形状中心上下对称溢出并完整显示，不再裁到内容矩形；
+        // 水平仍按 rect 宽度换行，视口裁剪交给画布自身裁剪。
+        let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+        painter.galley(pos, galley.clone(), color);
+        Self::paint_bold_runs(painter, pos, &galley, text, runs, style, zoom, rect.width());
     }
 
     /// 在已画好基础字形的画面上只补画降级粗体字形；供 `TextEdit` 正文沿用同一套粗体。
@@ -167,22 +156,22 @@ fn text_color(style: Style) -> egui::Color32 {
     )
 }
 
-/// 没有真实粗体字库时的降级强度：偏移不超过笔画宽度，
-/// 避免微软雅黑 Light 这类细笔画被拆成多条平行重影；随字号与缩放一起变化。
+/// 没有真实粗体字库时的降级强度：偏移不超过笔画宽度，避免细笔画被拆成平行重影；
+/// 随字号与缩放一起变化，并设上限防止大字号过粗。
 fn bold_strength(px_size: f32) -> f32 {
-    (px_size * 0.05).clamp(0.5, 2.2)
+    (px_size * 0.03).clamp(0.4, 1.6)
 }
 
-/// 降级叠画时的字距补偿，避免相邻字的墨迹互相压边。
+/// 降级叠画时的字距补偿：不小于横向偏移再加保护间距，从规则上保证邻字墨迹不重叠。
 fn fake_bold_tracking(px_size: f32) -> f32 {
-    bold_strength(px_size) * 0.6
+    bold_strength(px_size) + 0.35
 }
 
-fn bold_offsets(px_size: f32) -> [egui::Vec2; 4] {
+/// 降级粗体只向右与上下微偏移：不向左侧扩张，配合字距补偿即可杜绝邻字压边。
+fn bold_offsets(px_size: f32) -> [egui::Vec2; 3] {
     let r = bold_strength(px_size);
     [
         egui::vec2(r, 0.0),
-        egui::vec2(-r, 0.0),
         egui::vec2(0.0, r * 0.7),
         egui::vec2(0.0, -r * 0.7),
     ]
@@ -908,7 +897,10 @@ mod tests {
         out.textures_delta.clear();
         let count = out.shapes.len();
         out.drop_without_applying_deltas();
-        assert_eq!(count, 5, "基础字形 1 次 + 粗体区间 4 个偏移，实际 {count}");
+        assert_eq!(
+            count, 4,
+            "基础字形 1 次 + 粗体区间 3 个受控偏移，实际 {count}"
+        );
     }
     #[test]
     fn startup_reads_one_font_and_hover_preload_is_deduplicated() {
@@ -1081,8 +1073,88 @@ mod tests {
     #[test]
     fn fake_bold_strength_scales_with_glyph_size() {
         assert!(super::bold_strength(14.0) <= 0.8);
-        assert!(super::bold_strength(14.0 * 0.5) >= 0.5);
-        assert!(super::bold_strength(96.0) <= 2.2);
+        assert!(super::bold_strength(14.0 * 0.5) >= 0.4);
+        assert!(super::bold_strength(96.0) <= 1.6);
         assert!(super::fake_bold_tracking(14.0) > 0.0);
+    }
+    #[test]
+    fn fake_bold_never_expands_into_next_glyph_cell() {
+        for px in [10.0, 14.0, 24.0, 36.0, 72.0, 144.0] {
+            let strength = super::bold_strength(px);
+            let tracking = super::fake_bold_tracking(px);
+            assert!(
+                tracking >= strength + 0.3,
+                "px={px} 字距 {tracking} 必须不小于横向偏移 {strength}"
+            );
+            for offset in super::bold_offsets(px) {
+                assert!(offset.x >= 0.0, "降级粗体不应向左扩张: {offset:?}");
+                assert!(offset.x <= strength + 0.01);
+                assert!(offset.y.abs() <= strength);
+            }
+        }
+    }
+    #[test]
+    fn song_bold_glyphs_are_spaced_without_overlap() {
+        let ctx = egui::Context::default();
+        let mut loader = FontLoader::install(&ctx);
+        loader.request(FontFamily::Song, &ctx);
+        assert!(super::wait_loaded(&mut loader, &ctx, FontFamily::Song));
+        let style = lineto_doc::Style {
+            font_family: FontFamily::Song,
+            font_size: 36.0,
+            font_weight: FontWeight::Bold,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = CanvasText::layout(ui.painter(), "我好大个好人", style, 1.0, 400.0);
+            let row = &galley.rows[0];
+            let xs: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).collect();
+            for pair in xs.windows(2) {
+                assert!(
+                    pair[1] - pair[0] >= 36.0 + super::bold_strength(36.0) - 0.6,
+                    "宋体 36 粗体相邻字符步进过小，可能叠字: {xs:?}"
+                );
+            }
+        });
+        out.textures_delta.clear();
+        out.drop_without_applying_deltas();
+    }
+    #[test]
+    fn overflowing_text_is_centered_and_not_clipped_to_shape() {
+        let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(200.0, 60.0));
+        let content = bounds.shrink(8.0);
+        let style = lineto_doc::Style {
+            font_size: 36.0,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            CanvasText::paint_runs(ui.painter(), bounds, "第一行\n第二行", &[], style, 1.0);
+        });
+        out.textures_delta.clear();
+        let mut checked = false;
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let galley = &text.galley;
+                if galley.rows.len() == 2 {
+                    let size = galley.size();
+                    assert!(size.y > content.height(), "用例应高于形状内容区");
+                    let top = text.pos.y;
+                    let center = top + size.y / 2.0;
+                    assert!(
+                        (center - content.center().y).abs() <= 0.5,
+                        "溢出文字应以形状中心对称显示: center={center:?} content={content:?}"
+                    );
+                    assert!(
+                        clipped.clip_rect.height() >= size.y,
+                        "文字不应再被裁到形状内容区: clip={:?} size={size:?}",
+                        clipped.clip_rect
+                    );
+                    checked = true;
+                }
+            }
+        }
+        out.drop_without_applying_deltas();
+        assert!(checked, "未找到两行溢出的文字绘制");
     }
 }

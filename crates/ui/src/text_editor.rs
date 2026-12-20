@@ -254,13 +254,15 @@ impl TextEditor {
         }
         let content = outer.shrink(8.0 * zoom);
         let style = d.style;
+        // 以形状内容区左边中点为锚点：文字高于形状时上下对称溢出，与成品绘制一致；
+        // 不再裁剪到形状内容区，只保留窗口/画布自身的视口裁剪。
         egui::Area::new(egui::Id::new("inline_text_area"))
             .order(egui::Order::Foreground)
-            .fixed_pos(content.min)
+            .pivot(egui::Align2::LEFT_CENTER)
+            .fixed_pos(egui::pos2(content.min.x, content.center().y))
             .constrain(false)
             .movable(false)
             .show(ctx, |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(content));
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
                     crate::fonts::CanvasText::layout_runs(
@@ -855,5 +857,55 @@ mod tests {
             bold_texts > regular_texts,
             "编辑态粗体应增加可见叠画：常规 {regular_texts}，粗体 {bold_texts}"
         );
+    }
+    #[test]
+    fn overflowing_inline_text_is_centered_and_not_clipped_to_shape() {
+        let ctx = egui::Context::default();
+        let mut editor = TextEditor::default();
+        let mut session = Session::new();
+        let outer = egui::Rect::from_min_size(egui::pos2(260.0, 150.0), egui::vec2(240.0, 80.0));
+        let style = Style {
+            font_size: 36.0,
+            ..Default::default()
+        };
+        let text = "第一行\n第二行\n第三行";
+        editor.begin(None, Rect::default(), text.into(), style);
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {
+                editor.show_at(&ctx, &mut session, outer, 1.0)
+            })
+            .drop_without_applying_deltas();
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+            editor.show_at(&ctx, &mut session, outer, 1.0)
+        });
+        out.textures_delta.clear();
+        let found = out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some((t.pos, t.galley.rect, t.galley.size(), c.clip_rect))
+            }
+            _ => None,
+        });
+        assert!(found.is_some(), "未找到编辑文字绘制");
+        let Some((pos, galley_rect, size, clip_rect)) = found else {
+            out.drop_without_applying_deltas();
+            return;
+        };
+        let content = outer.shrink(8.0);
+        assert!(
+            size.y > content.height(),
+            "用例应高于形状内容区: size={size:?} content={content:?}"
+        );
+        let center = pos + galley_rect.center().to_vec2();
+        assert!(
+            (center - content.center()).length() < 1.0,
+            "溢出编辑文字应围绕形状中心: {center:?} vs {:?}",
+            content.center()
+        );
+        assert!(
+            clip_rect.height() >= size.y,
+            "编辑文字不应被裁到形状内容区: clip={clip_rect:?} size={size:?}"
+        );
+        out.drop_without_applying_deltas();
     }
 }

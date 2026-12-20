@@ -34,7 +34,8 @@
 | `proposals/` | `2026-12-18-connectors.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-18-desktop-verification.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-19-ui-foundation-stage.md` UI 基础层改造当前阶段草案 | 已确认，实施中 |
-| `proposals/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已完成（release 目视待验） |
+| `proposals/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已被追补草案部分替代 |
+| `proposals/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已完成（release 目视待验） |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
@@ -55,7 +56,8 @@
 | `changes/` | `2026-12-19-font-picker-release-v1.md` 字体选择器、11 种字体与文件入口 | 已完成，桌面观感待确认 |
 | `changes/` | `2026-12-19-panel-fixes-icon-tool-groups.md` 面板浮层遮挡修复、应用图标与形状分组工具栏 | 已完成，桌面观感待确认 |
 | `changes/` | `2026-12-19-ui-foundation-in-progress.md` UI 基础层改造当前变更记录 | 实施中，未提交 |
-| `changes/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已实施，待 release 目视复验 |
+| `changes/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已被追补批次部分替代 |
+| `changes/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已实施，待 release 目视复验 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `handoff/` | `2026-12-17-current-state.md` 旧状态交接 | 已被替代 |
 | `handoff/` | `2026-12-19-ui-foundation-current-state.md` UI 基础层改造当前状态 | 最新 |

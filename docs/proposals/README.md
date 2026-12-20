@@ -17,4 +17,5 @@
   - `2026-12-18-ui-consistency.md` UI 统一与渐进字体规范（已确认，自动验证通过）
   - `2026-12-18-ai-drawing.md` 智能绘图模式（草稿，暂缓实施）
   - `2026-12-19-ui-foundation-stage.md` UI 基础层改造当前阶段（已确认，实施中）
-  - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复（已确认，实施中）
+  - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复（已被追补草案部分替代）
+  - `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（已确认，实施中）

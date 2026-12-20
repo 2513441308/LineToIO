@@ -22,4 +22,5 @@
   - `2026-12-18-panel-layout.md` 属性面板与底部工具条自适应布局
   - `2026-12-18-save-open-clipboard.md` 保存/打开与复制粘贴、框选
   - `2026-12-19-ui-foundation-in-progress.md` UI 基础层改造当前变更记录
-  - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复
+  - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复（已被追补批次部分替代）
+  - `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补）
