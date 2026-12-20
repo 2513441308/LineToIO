@@ -177,7 +177,7 @@ impl TextEditor {
     }
     pub fn paint_suspended(&self, painter: &egui::Painter, bounds: egui::Rect, zoom: f32) {
         if let Some(d) = &self.draft {
-            paint(painter, bounds, &d.text, d.style, zoom);
+            paint_runs(painter, bounds, &d.text, &d.text_runs, d.style, zoom);
         }
     }
     pub fn properties_mut(&mut self) -> Option<(Option<ElementId>, &mut Style)> {
@@ -289,9 +289,13 @@ impl TextEditor {
                     .show(ui);
                 // TextEdit 只负责正文基础字形；粗体沿用画布同一套偏移叠画，
                 // 常规字重不追加任何绘制，避免编辑态出现重复叠字。
+                // egui 正文用 `galley_pos - galley.rect.left()` 作为 TextShape 原点；
+                // 居中/右对齐时 galley.rect.left() 为负，叠画必须使用同一原点，
+                // 否则偏左半个/整个文本宽度，与正文错位重叠。
+                let galley_origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
                 crate::fonts::CanvasText::paint_bold_runs(
                     ui.painter(),
-                    out.galley_pos,
+                    galley_origin,
                     &out.galley,
                     &d.text,
                     &d.text_runs,
@@ -322,6 +326,7 @@ impl TextEditor {
     }
 }
 
+#[cfg(test)]
 pub(super) fn paint(
     painter: &egui::Painter,
     rect: egui::Rect,

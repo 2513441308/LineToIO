@@ -743,6 +743,26 @@ pub(crate) fn install(ctx: &egui::Context) -> Result<Vec<FontFamily>, String> {
 }
 
 #[cfg(test)]
+pub(crate) fn has_bold_file_for_test(family: FontFamily) -> bool {
+    bold_font_file(family).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn bold_strength_for_test(px_size: f32) -> f32 {
+    bold_strength(px_size)
+}
+
+#[cfg(test)]
+pub(crate) fn fake_bold_tracking_for_test(px_size: f32) -> f32 {
+    fake_bold_tracking(px_size)
+}
+
+#[cfg(test)]
+pub(crate) fn bold_offsets_for_test(px_size: f32) -> [egui::Vec2; 3] {
+    bold_offsets(px_size)
+}
+
+#[cfg(test)]
 pub(crate) fn wait_loaded(
     loader: &mut FontLoader,
     ctx: &egui::Context,

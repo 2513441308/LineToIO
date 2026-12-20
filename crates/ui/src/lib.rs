@@ -11,6 +11,8 @@ mod color_picker;
 mod fonts;
 mod shape_paint;
 mod style_editor;
+#[cfg(all(test, target_os = "windows"))]
+mod text_ink;
 #[cfg(target_os = "windows")]
 mod titlebar;
 mod toolbar;

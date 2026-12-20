@@ -65,3 +65,11 @@
 - `can't open file for write !` 独立调查结论：字符串只在搜狗输入法组件中存在，运行目录 `debug.log` 亦为搜狗输入法日志；与 LineToIO 字体/布局无因果关系，未为本项改代码。
 - 根因报告见 `docs/issues/2026-12-20-font-list-width-feedback.md`，变更见 `docs/changes/2026-12-20-font-list-width-feedback.md`。
 - 仍待完成：粗体与超高文字溢出的 release 像素级目视复验；本次 release 实测已覆盖文字工具与字体候选展开/收起。
+
+## 2026-12-20 内联编辑降级粗体错位重叠修复更新
+
+- 用户截图暴露除微软雅黑/等线外所有降级粗体字族编辑态重叠。根因：egui `TextEdit` 正文用 `galley_pos - galley.rect.left()` 作 `TextShape` 原点，而 `text_editor::show_at` 叠画直接使用 `out.galley_pos`，居中/右对齐时向左错开约半个/整个文本宽度；成品阶段正文与叠画共用 `pos`，所以成品正常、只有编辑态出错。
+- 修复：`show_at` 叠画原点改为 `out.galley_pos - vec2(out.galley.rect.left(),0.0)`；`paint_suspended` 改为传入 `text_runs` 复用 `paint_runs`。未改字体映射、偏移/字距公式、依赖。
+- 新增测试 `crates/ui/src/text_ink.rs`：由 TextShape + 字体图集 alpha 生成像素墨迹掩码，覆盖 11 字族（9 降级 + 微软雅黑/等线）× 14/24/36/48px × 左/中/右对齐 × 常规/粗体 × 编辑/成品，共 132 例 / 528 渲染状态；另覆盖 ppp 1.0/1.25/1.5、zoom 1/2、叠画偏移与字距缩放、失败 BMP 留图。临时恢复旧 `out.galley_pos` 时首例 `Hei 14 Center ppp1.25` 失败（iou=0.5083），证明测试有效。
+- 验证：UI 测试 98 passed；Release 重新构建并真实窗口复现黑体 24px 粗体居中场景；编辑/成品画布区域像素差异由 7571/257600 降为 0/257600，编辑态深色像素 7758→6757 与成品一致，stderr 无 `[ui-layout]`。
+- 文档：`docs/issues/2026-12-20-inline-bold-overlap-edit-origin.md`、`docs/changes/2026-12-20-inline-bold-overlap-edit-origin.md`、`docs/data/2026-12-20-inline-bold-overlap-edit-origin/`；真实窗口对比图 `compare.png`。
