@@ -31,6 +31,24 @@ const TOOL_GLYPH_RATIO: f32 = 0.45;
 type TestSavePicker =
     Box<dyn FnMut(Option<&std::path::Path>, &CanvasView) -> Option<std::path::PathBuf>>;
 
+/// Ctrl+V 组合键状态。
+///
+/// egui-winit 在系统剪贴板为空时会吞掉 V 的按下事件，只留下 V 释放事件；
+/// 因此需要记住 Ctrl 是否曾在普通 V 未按下时按下，并结合 V 释放识别一次 Ctrl+V。
+#[derive(Clone, Copy, Debug, Default)]
+struct PasteChord {
+    /// Ctrl 按下后进入待匹配状态，即使 Ctrl 先于 V 释放也保留到 V 释放或清理条件出现。
+    armed: bool,
+    /// 进入待匹配状态的时间，用于过期清理，避免状态长期残留。
+    armed_at: f64,
+    /// 上一事件时刻 Ctrl 是否处于按下状态。
+    command_down: bool,
+    /// 当前是否观察到不带 command 的普通 V 按下。
+    plain_v_down: bool,
+    /// 本次 Ctrl+V 是否已由真实 Paste 事件或按键按下路径处理。
+    paste_handled: bool,
+}
+
 /// 主应用状态。
 pub struct LineToIoApp {
     session: Session,
@@ -53,6 +71,8 @@ pub struct LineToIoApp {
     file_path: Option<std::path::PathBuf>,
     /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
     clipboard: Vec<lineto_doc::Element>,
+    /// Ctrl+V 组合键的跨帧状态，见 [`PasteChord`]。
+    paste_chord: PasteChord,
     /// 最近一次文件操作的提示，显示在底栏并自动消失。
     file_notice: Option<(String, f64)>,
     /// 上一次已展示的布局告警；只在告警内容变化时写入提示条，避免每帧续期重绘。
@@ -90,6 +110,7 @@ impl LineToIoApp {
             titlebar_tinted: false,
             file_path: None,
             clipboard: Vec::new(),
+            paste_chord: PasteChord::default(),
             file_notice: None,
             layout_warning_shown: None,
             #[cfg(test)]
@@ -854,7 +875,6 @@ impl LineToIoApp {
         {
             ctx.input(|i| {
                 let context_changes = i.key_pressed(egui::Key::T)
-                    || i.key_pressed(egui::Key::V)
                     || i.key_pressed(egui::Key::Delete)
                     || i.key_pressed(egui::Key::Backspace)
                     || (i.modifiers.command
@@ -884,17 +904,139 @@ impl LineToIoApp {
                 }
             });
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
-            let (save, save_as, open, new, copy, paste, select_all) = ctx.input(|i| {
+            let mut chord = self.paste_chord;
+            let (
+                save,
+                save_as,
+                open,
+                new,
+                copy,
+                paste_event,
+                paste_pressed,
+                fallback_v_release,
+                pointer_release_with_command,
+                select_all,
+            ) = ctx.input(|i| {
+                let now = i.time;
+                let mut copy_event = false;
+                let mut copy_key = false;
+                let mut paste_event = false;
+                let mut paste_key = false;
+                let mut fallback_v_release = false;
+                let mut pointer_release_with_command = false;
+
+                for event in &i.events {
+                    match event {
+                        egui::Event::ModifiersChanged(modifiers) => {
+                            if modifiers.command && !chord.command_down && !chord.plain_v_down {
+                                chord.armed = true;
+                                chord.armed_at = now;
+                                chord.paste_handled = false;
+                            }
+                            chord.command_down = modifiers.command;
+                        }
+                        egui::Event::Copy => {
+                            copy_event = true;
+                            chord.armed = false;
+                        }
+                        egui::Event::Paste(_) => {
+                            paste_event = true;
+                            chord.armed = false;
+                            chord.paste_handled = true;
+                        }
+                        egui::Event::Key {
+                            key: egui::Key::C,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command => {
+                            copy_key = true;
+                            chord.armed = false;
+                        }
+                        egui::Event::Key {
+                            key: egui::Key::V,
+                            pressed,
+                            repeat,
+                            modifiers,
+                            ..
+                        } => {
+                            if *pressed {
+                                if modifiers.command {
+                                    paste_key = true;
+                                    chord.plain_v_down = false;
+                                    chord.armed = false;
+                                    chord.paste_handled = true;
+                                } else if !*repeat {
+                                    chord.plain_v_down = true;
+                                    chord.armed = false;
+                                    chord.paste_handled = false;
+                                }
+                            } else if chord.plain_v_down {
+                                chord.plain_v_down = false;
+                            } else if chord.paste_handled {
+                                chord.paste_handled = false;
+                            } else if chord.command_down || modifiers.command || chord.armed {
+                                // 空系统剪贴板下 V 按下被 egui-winit 吞掉，V 释放完成本次 Ctrl+V。
+                                fallback_v_release = true;
+                                chord.armed = false;
+                                chord.armed_at = 0.0;
+                            }
+                        }
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } if !matches!(
+                            key,
+                            egui::Key::V
+                                | egui::Key::C
+                                | egui::Key::ControlLeft
+                                | egui::Key::ControlRight
+                                | egui::Key::ShiftLeft
+                                | egui::Key::ShiftRight
+                                | egui::Key::AltLeft
+                                | egui::Key::AltRight
+                                | egui::Key::SuperLeft
+                                | egui::Key::SuperRight
+                        ) =>
+                        {
+                            chord.armed = false;
+                        }
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            ..
+                        } if modifiers.command || chord.command_down => {
+                            // 空剪贴板且 Ctrl+V 未产生 Key/Paste 事件时，Ctrl 仍按着就先取消草稿，
+                            // 防止鼠标先于 V 释放时提交旧拖动。
+                            pointer_release_with_command = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !i.focused {
+                    chord = PasteChord::default();
+                } else if chord.armed && now - chord.armed_at > 2.0 {
+                    chord.armed = false;
+                }
+                // 兼容旧测试只注入 Key 事件、不带 Key.modifiers 的路径。
+                let legacy_paste = i.modifiers.command && i.key_pressed(egui::Key::V);
                 (
                     i.modifiers.command && i.key_pressed(egui::Key::S) && !i.modifiers.shift,
                     i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S),
                     i.modifiers.command && i.key_pressed(egui::Key::O),
                     i.modifiers.command && i.key_pressed(egui::Key::N),
-                    i.modifiers.command && i.key_pressed(egui::Key::C),
-                    i.modifiers.command && i.key_pressed(egui::Key::V),
+                    copy_event || copy_key || (i.modifiers.command && i.key_pressed(egui::Key::C)),
+                    paste_event,
+                    paste_key || legacy_paste,
+                    fallback_v_release,
+                    pointer_release_with_command,
                     i.modifiers.command && i.key_pressed(egui::Key::A),
                 )
             });
+            self.paste_chord = chord;
+            if pointer_release_with_command {
+                self.canvas.cancel_shape_drag();
+            }
             if new {
                 self.new_document(&ctx);
             }
@@ -907,7 +1049,13 @@ impl LineToIoApp {
             if copy {
                 self.copy_selection();
             }
+            let paste = paste_event || paste_pressed;
             if paste {
+                self.canvas.cancel_shape_drag();
+                self.paste_clipboard();
+                self.paste_chord.paste_handled = true;
+            }
+            if fallback_v_release && !paste {
                 self.canvas.cancel_shape_drag();
                 self.paste_clipboard();
             }

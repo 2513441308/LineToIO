@@ -1,11 +1,12 @@
 # LineToIO 系统架构现状
 
-- 状态：现状说明（基于当前代码核验；不是功能承诺）
+- 状态：系统架构基线快照（主体基于 `b35119d` 核验）并包含反向吸附实现注记
 - 日期：2026-12-20
 - 分支：`feat/font-picker`
-- 核验基线：`b35119d92e333b19e57b8a9d862f13fe2b29d9e5`
+- 核验基线：`b35119d92e333b19e57b8a9d862f13fe2b29d9e5`（主体结构核验；反向吸附为基线后新增，见实现注记）
 - 关联设计草案：[图形拖动反向吸附自由箭头端点](../proposals/2026-12-20-arrow-reverse-snap.md)
-- 阅读约定：本文图表中**实线为当前代码已存在的结构**，**虚线或标注「建议·未实现」的部分仅为设计建议**，不可视为已实现。历史文档状态问题只在本文章节 8 给审计建议，本轮不改写历史记录。
+- 关联变更记录：[图形拖动反向吸附自由箭头端点（第一版）](../changes/2026-12-20-arrow-reverse-snap.md)
+- 阅读约定：本文主体保留 `b35119d` 基线核验时的结构说明（实线为基线现状，虚线或「建议·未实现」为当时设计建议，不可当时视为已实现）；反向吸附已完成实施，涉及该功能的段落已标注“已实现”并以变更记录为准。历史文档状态问题只在本文章节 8 给审计建议，本轮不改写其他历史文档。
 
 ## 1. Workspace 与 crate 职责
 
@@ -47,8 +48,9 @@ flowchart TD
     IO["lineto-io<br/>.lto JSON / 文件对话框"]
     THEME["lineto-theme<br/>设计令牌"]
   end
-  subgraph proposed["[建议·未实现] 仅存在于草案，不在当前代码"]
-    SNAP["Engine 吸附候选查找 / 绑定决策 / 原子事务<br/>候选接口仍待评估"]
+  subgraph implemented["[现状·已实现] 反向吸附模块（b35119d 基线之后加入）"]
+    SNAP["lineto-engine::snap<br/>候选规划 / 绑定校验 / 原子复合命令"]
+    OUTLINE["lineto-doc::outline_proximity<br/>六种形状真实轮廓距离"]
   end
   APP --> UI
   UI --> ENGINE
@@ -66,13 +68,14 @@ flowchart TD
   IO --> DOC
   IO --> GEOM
   IO --> RENDER
-  ENGINE -.->|建议：扩展事务/决策入口| SNAP
+  ENGINE --> SNAP
+  DOC --> OUTLINE
 ```
 
 - 实线关系均可在 crate 清单核验：`doc→geom`；`render→geom/doc`；`io→doc/geom/render`；`engine→doc/geom/render`；`ui→doc/engine/geom/io/render/theme`；`app→doc/engine/geom/render/ui`。
 - `lineto-theme`、`lineto-geom` 无内部依赖；`lineto-ui` 及 `apps/lineto` 是唯一允许 egui/eframe 的位置。
 - 现有门禁 `scripts/check-layers.sh` 按显式允许表检查 crate 依赖方向，并逐个检查 `lineto-theme/geom/doc/render/io/engine` 的 `cargo tree` 不含 `egui`；`scripts/check-layers-test.sh` 用注入方式覆盖 `clean`、`resolution-error`、`forbidden-layer`、`forbidden-egui` 四个回归。后续反向吸附不需要新建另一套门禁，只需继续扩展这套既有检查。
-- 建议边界（未实现）：吸附候选与决策放在 `lineto-engine`，文档绑定/轮廓放 `lineto-doc`，基础距离原语放 `lineto-geom`；`lineto-ui` 只做输入和 `14/zoom` 的阈值换算。不得把屏幕坐标或 UI 状态写进 `doc`。
+- 已实现边界（b35119d 基线后新增）：吸附候选与决策放在 `lineto-engine::snap`，文档绑定/轮廓距离放在 `lineto-doc::outline_proximity`，基础距离原语由 `lineto-geom` 提供；`lineto-ui` 的 `ShapeDragDraft` 只做草稿、输入、预览和 `14.0/locked_zoom` 阈值换算，释放时调用一次 `Command::TranslateShapeAndSnap`。没有把屏幕坐标或 UI 状态写进 `doc`，Render 未参与绑定决策。
 
 ## 3. 应用启动和每帧执行流程
 
@@ -100,8 +103,8 @@ flowchart LR
     K --> L["空画布提示 / zoom_pill / history_controls / file_notice"]
     L --> M["workspace_dialogs.show；字体草稿延迟请求"]
   end
-  subgraph future["[建议·未实现] 反向吸附未来接入点"]
-    R["形状拖动释放：UI 换算 14/zoom 文档阈值"] -.-> T["Engine 原子事务：位置 + 绑定一次提交"]
+  subgraph snap["[现状·已实现] 反向吸附接入点（b35119d 基线后）"]
+    R["ShapeDragDraft 释放：UI 按 14.0/锁定 zoom 换算文档阈值"] -.-> T["Command::TranslateShapeAndSnap 原子提交"]
     T -.-> J
   end
 ```
@@ -150,9 +153,9 @@ flowchart LR
     PAINT --> SCREEN["窗口画面"]
     CV -->|"每帧 draw_elements"| BUILD
   end
-  subgraph suggested["[建议·未实现] 反向吸附的数据流"]
-    RELEASE["形状拖动释放（UI 文档坐标 + 14/zoom）"] -.-> DECISION["Engine 候选查找/绑定决策"]
-    DECISION -.-> TX["同一快照事务提交位置与绑定"]
+  subgraph suggested["[现状·已实现] 反向吸附的数据流（b35119d 基线后）"]
+    RELEASE["ShapeDragDraft 释放（UI 文档坐标 + 14/锁定 zoom）"] -.-> DECISION["Engine plan_reverse_snap 候选与绑定校验"]
+    DECISION -.-> TX["execute_translate_shape_and_snap 同一快照提交位置与绑定"]
     TX -.-> MUT
   end
 ```
@@ -160,7 +163,7 @@ flowchart LR
 关键入口：
 
 - 新建形状：`CanvasView` 放置工具/单击 `Command::AddShape`；`LineToIoApp` 的属性面板修改通过命令/预览路径进入（`style_preview` 仅用于本帧预览，提交时由 `Session` 记录）。
-- 形状拖动：`CanvasView` 在按下命中形状后 `session.begin_translation(id)`，拖动帧连续执行 `Command::Translate { ids: [id], dx, dy }`；当前松手只 `session.end_translation()`。
+- 形状拖动（反向吸附已实现）：`CanvasView` 命中形状后创建本地 `ShapeDragDraft`（不修改文档、不逐帧发命令）；拖动期间克隆预览文档并锁定 zoom；释放时非零位移只执行一次 `Command::TranslateShapeAndSnap`，零位移不提交；文字/箭头等非形状对象仍走既有 `begin_translation` + `Command::Translate` 路径。
 - 拉伸：UI 维护 `ResizeDraft` 预览，松手由 `finish_resize` 提交 `Command::Resize`，一次一步。
 - 箭头创建与端点编辑：`arrow_canvas.rs` 的 `arrow_endpoint_at`/`snap_shape_at` 只对箭头端点做屏幕 14 像素形状吸附；释放时提交 `Command::AddArrow` 或 `Command::SetArrowEndpoints`。
 - 文字编辑：`text_editor.rs` 草稿保存在 UI；确认时已有目标发 `Command::EditText`，新建发 `Command::AddText`；取消直接丢弃草稿。
@@ -189,7 +192,7 @@ flowchart LR
 - `begin_translation(id)` 仅对形状、文字或含 `Free` 端的箭头设置 `Translation { id, recorded: false }`；`end_translation` 清空。
 - `translate` 本身只改变形状/文字的 `bounds` 和箭头自由端点；`ArrowEndpoint::Bound` 经 `translated` 保持绑定。
 - 因此“形状拖动后自动吸附自由箭头”不能靠现有连续命令直接完成：若 UI 松手后再发 `SetArrowEndpoints`，第 1 步会因命令不是 `Translate` 而结束平移，第 3 步会再记录一份快照，造成两步撤销；若绕过 `Session` 直接改 `doc`，则绕过分层、校验和撤销。
-- 设计草案提出在 `lineto-engine` 增加统一的拖动事务或复合命令，使“位置变化 + 绑定决策”在一次快照内提交；具体采用 `Session` 拖动事务扩展还是复合 `Command`，在阶段 3 实施前评估，本文不把建议接口写成已有实现。
+- 反向吸附已采用方案 B 实现（b35119d 基线后）：新增 `Command::TranslateShapeAndSnap` 与 `Session::execute_translate_shape_and_snap`，在临时文档上完成候选规划、位移应用、绑定校验后只记录一次 History 并替换正式 Document；UI 使用本地 `ShapeDragDraft`，拖动中不修改正式文档，释放时只提交一次该复合命令。失败时文档、History 与 Redo 均保持不变。
 
 ### 5.3 撤销重做流程（当前 `History`）
 
@@ -207,7 +210,7 @@ flowchart TD
   G --> H["undo()：end_translation；弹出 undo 快照；当前 doc 压入 redo；替换 doc；selection.clear"]
   H --> I["redo()：end_translation；弹出 redo 快照；当前 doc 压入 undo；替换 doc；selection.clear"]
   I --> J["下一次有效 record 清空 redo（新历史分支）"]
-  F -.->|建议·未实现：反向吸附释放| K["同一事务快照内应用 Translate + 绑定<br/>撤销/重做同时恢复位置与绑定；取消恢复起始文档"]
+  F -.->|已实现：反向吸附释放（独立复合命令，非 Translate 分组）| K["execute_translate_shape_and_snap：同一快照内应用位移 + 绑定<br/>一次 History 记录；撤销/重做同时恢复位置与绑定；取消恢复起始文档"]
 ```
 
 ## 6. Render 与 UI 的边界
@@ -250,13 +253,13 @@ flowchart TD
 
 ### 7.3 当前代码事实与文档描述的差异（核验结论）
 
-1. `ArrowEndpoint`、`Translate`、`History` 以当前源码核验：`Translate` 不产生绑定；`History` 是快照式；`Session` 只有单元素 `Translate` 分组，没有通用事务/复合命令。`docs/proposals/2026-12-18-connectors.md` 的 V2 描述与当前实现一致，但未描述反向吸附，不能把未实现能力当作已有规格。
+1. `b35119d` 基线核验时：`ArrowEndpoint`、`Translate`、`History` 中 `Translate` 不产生绑定；`History` 是快照式；`Session` 只有单元素 `Translate` 分组，没有通用事务/复合命令。反向吸附完成后（b35119d 之后）新增 `Command::TranslateShapeAndSnap` 与 `execute_translate_shape_and_snap`，由专用原子路径一次提交位移和多箭头绑定；`docs/proposals/2026-12-18-connectors.md` 的 V2 描述仍为旧箭头连接规格，反向吸附由 [2026-12-20-arrow-reverse-snap.md](../proposals/2026-12-20-arrow-reverse-snap.md) 与 [对应变更记录](../changes/2026-12-20-arrow-reverse-snap.md) 说明。
 2. `docs/proposals/2026-12-19-ui-foundation-stage.md` 和 `docs/changes/2026-12-19-ui-foundation-in-progress.md` 把 UI 基础层和粗体修复写成“实施中/未提交”，与 `530b2fa` 实际入库不一致；其中“粗体不再带额外字距”的描述也被 `fac6c67` 的 `fake_bold_tracking` 取代，只能作为历史记录保留。
-3. 当前 `lineto-engine` 的 `Cargo.toml` 声明 `lineto-render` 但源码未使用（阶段 5 可核对清理）；`lineto-geom` 尚无形状轮廓距离；`lineto-doc` 的 `boundary_point` 是径向交点而非最近距离。2026-12-20 评审后反向吸附草案已修订为设计基线：采用 `Command::TranslateShapeAndSnap` + UI `ShapeDragDraft` 方案 B、`doc::outline_proximity` 真实轮廓距离和引擎候选规划；`SnapCandidate`/`SnapConfig`/`SnapResult` 仍仅是后续统一决策机制的待评估方向，以上均**未实现**。
+3. `b35119d` 基线核验时 `lineto-engine` 的 `Cargo.toml` 声明 `lineto-render` 但源码未使用（阶段 5 可核对清理）；`lineto-geom` 尚无形状轮廓距离；`lineto-doc` 的 `boundary_point` 是径向交点而非最近距离。反向吸附第一版已实现 `Command::TranslateShapeAndSnap` + UI `ShapeDragDraft`（`crates/ui/src/shape_drag.rs`）、`doc::outline_proximity` 真实轮廓距离和 `engine::snap` 候选规划/校验；`SnapCandidate`/`SnapConfig`/`SnapResult` 及统一交互状态机仍是后续待评估方向，未在第一版实现，详见变更记录。
 
 ## 8. 文档状态审计建议
 
-以下仅为审计建议；按用户要求本轮**不删除、不大范围重写历史文档**，保留失败尝试与证据，后续阶段 4 再按确认范围更新状态/关联链接。
+以下保留 `b35119d` 基线核验时的历史文档审计建议；按范围要求**不删除、不大范围重写历史文档**，保留失败尝试与证据。反向吸附相关的提案、README、架构说明和对应变更记录已在 2026-12-20 实现完成后同步；表中其他历史文档状态仍留待后续阶段 4 审计。
 
 | 文档 | 当前问题（核验时） | 建议处理 |
 |---|---|---|
@@ -266,22 +269,24 @@ flowchart TD
 | `docs/proposals/2026-12-20-bold-and-overflow-followup.md`、对应 change | 状态“已完成（release 目视待验）”，与后续验证脱节 | 补充后续验证入口与仍待确认项，不把后续修复混写成本提交已完成 |
 | `docs/changes/2026-12-20-font-list-width-feedback.md` | 状态末尾“待提交” | 补记已提交 `a1b0976`，保留原根因与测试证据 |
 | `docs/changes/2026-12-20-inline-bold-overlap-edit-origin.md` | 状态末尾“待提交” | 补记已提交 `b35119d`，保留原像素对比与失败尝试 |
-| `docs/proposals/README.md` | 原先列表缺少 `2026-12-20-inline-bold-overlap-edit-origin.md`；多个绘图规格仍标“未实施”，与已入库提交（如 `403b4dc`、`f050182`、`ccb45c3`）不一致 | 本轮已补登 inline-bold 与新增反向吸附草案；其余状态留待阶段 4 统一审计，保留原条目 |
+| `docs/proposals/README.md` | 原先列表缺少 `2026-12-20-inline-bold-overlap-edit-origin.md`；多个绘图规格仍标“未实施”，与已入库提交（如 `403b4dc`、`f050182`、`ccb45c3`）不一致 | 已补登 inline-bold 与反向吸附草案，并将反向吸附状态同步为已实施；其余状态留待阶段 4 统一审计，保留原条目 |
 | `docs/changes/README.md`、`docs/issues/README.md` | 列表缺少部分 12-20 新增记录（如 `2026-12-20-inline-bold-overlap-edit-origin.md` 变更/问题） | 统一补登记；不改历史文件正文 |
-| `docs/README.md` | 索引存在但部分状态滞后（如“待提交/待验证”）；本轮新增反向吸附草案和架构目录 | 本轮同步新增条目；阶段 4 统一刷新旧条目状态 |
+| `docs/README.md` | 索引存在但部分状态滞后（如“待提交/待验证”）；新增反向吸附草案、实现变更记录和架构目录 | 已同步反向吸附状态与实现变更记录条目；阶段 4 统一刷新其余旧条目状态 |
 | `docs/handoff/2026-12-19-ui-foundation-current-state.md` | 已追加最新进展，但标题/基线仍是 `f098d57`，下一步待办与 12-20 之后事实混排 | 在下一批次开始时按最新 HEAD 更新交接单，旧条目仅追加不改写 |
 
 ## 9. 当前实现与建议设计对照及后续优先级
 
-| 能力/项 | 当前代码（已核验） | 设计基线（未实现，不在本批文档修订中实施） |
-|---|---|---|
-| 箭头绑定 | `ArrowEndpoint::Free/Bound`；`arrow_points` 解析绑定轮廓并跟随形状 | 保持模型和文件格式不变，第一版只处理 Free 端点的释放期自动绑定，不抢占 Bound |
-| 吸附方向 | UI `arrow_canvas.rs` 只在箭头创建/端点编辑时吸附形状，阈值 14 个 egui 逻辑点 | 增加图形拖动释放时吸附自由箭头端点；拖动期间锁定 zoom，UI 按 `14.0/zoom` 换算文档阈值；旧箭头创建/端点编辑吸附保持原行为，不在本版重构 |
-| 事务/历史 | `History` 快照；`Session` 仅同 id `Translate` 分组；无 Batch/复合命令 | 方案 B：新增 `Command::TranslateShapeAndSnap` + UI 本地 `ShapeDragDraft`，释放时一次原子提交；一次拖动一步撤销/重做；取消丢弃草稿，不改文档/历史/redo |
-| 决策/几何 | `doc::boundary_point` 径向交点；`geom::Segment::distance_to_point`；无引擎候选查找 | `lineto-doc` 新增 `outline_proximity` 真实轮廓距离（内部/边界/外部）；`lineto-engine` 负责候选规划与绑定决策；`SnapCandidate/SnapConfig/SnapResult` 仍为后续待评估方向 |
-| 端点解析与格式 | `Bound(ElementId)` + 径向 `boundary_point`/`arrow_points`；`.lto` 已支持 Free/Bound | 第一版不改 `ArrowEndpoint`/`.lto`；不承诺绑定瞬间端点位置不变，但要求轮廓有效、无 NaN/Inf、`valid_arrow` 合法、无自连接、无方向反转；无法满足则暂停并重新评审模型 |
-| 统一连接点/空间索引/交互状态机 | 无统一连接点；元素遍历为简单 `Vec` 遍历；交互草稿分散在 `CanvasView` | 仅列为长期预留；不先引入 R-tree 或新框架；旧箭头吸附与新决策统一列为后续事项 |
-| 测试体系 | `cargo test` 单元/集成测试 + `text_ink.rs` 像素回归；门禁含分层、docs、流程文档 | 反向吸附按 Geometry/Document/Engine/UI Integration 四层补测，含边界/负面/Go-No-Go 前置验证；沿用 `check-layers.sh` 扩展 egui 隔离，不另建门禁 |
-| 本批交付 | 已核验仓库、历史提交和代码，产出系统架构与反向吸附设计文档 | 仅文档修订与索引更新；不实施阶段 3，不改生产/测试代码，不引入依赖，不 Git commit |
+说明：下表左栏为 `b35119d` 基线核验事实，右栏记录设计基线在后续反向吸附第一版中的实际落地状态；未完成项已明确标注为后续/未实现。
 
-后续顺序：阶段 1 现状核验（已完成）→ 阶段 2 设计评审并修订为设计基线（已完成文档修订，等待人工批准）→ 阶段 3 在批准后实施反向吸附 → 阶段 4 历史文档状态审计与架构维护 → 阶段 5 依赖方向、重复逻辑、UI/Engine 边界与完整发布检查。只有人工批准设计基线和阶段 3 范围后，才进入阶段 3。
+| 能力/项 | `b35119d` 基线代码（已核验） | 反向吸附第一版当前实现状态 |
+|---|---|---|
+| 箭头绑定 | `ArrowEndpoint::Free/Bound`；`arrow_points` 解析绑定轮廓并跟随形状 | **已实现**：保持模型和文件格式不变，只处理 Free 端点的释放期自动绑定，不抢占 Bound |
+| 吸附方向 | UI `arrow_canvas.rs` 只在箭头创建/端点编辑时吸附形状，阈值 14 个 egui 逻辑点 | **已实现**：Shape 拖动释放时通过 `Command::TranslateShapeAndSnap` 吸附自由箭头端点；拖动期间锁定 zoom，UI 按 `14.0/locked_zoom` 换算文档阈值；旧箭头创建/端点编辑吸附保持原行为 |
+| 事务/历史 | `History` 快照；`Session` 仅同 id `Translate` 分组；无 Batch/复合命令 | **已实现**：方案 B，`Command::TranslateShapeAndSnap` + UI 本地 `ShapeDragDraft`，释放时一次原子提交；一次拖动一步撤销/重做；取消丢弃草稿，不改文档/历史/redo；失败不写入 History/不破坏 Redo |
+| 决策/几何 | `doc::boundary_point` 径向交点；`geom::Segment::distance_to_point`；无引擎候选查找 | **已实现**：`lineto-doc::outline_proximity` 真实轮廓距离（内部/边界/外部）；`lineto-engine::snap` 负责候选规划与绑定决策；`SnapCandidate/SnapConfig/SnapResult` 仍仅为后续待评估方向，未实现 |
+| 端点解析与格式 | `Bound(ElementId)` + 径向 `boundary_point`/`arrow_points`；`.lto` 已支持 Free/Bound | **已保持约束**：不改 `ArrowEndpoint`/`.lto`；不承诺绑定瞬间端点位置不变，但要求轮廓有效、无 NaN/Inf、`valid_arrow` 合法、无自连接、无方向反转；无法满足时跳过该绑定或整体拒绝 |
+| 统一连接点/空间索引/交互状态机 | 无统一连接点；元素遍历为简单 `Vec` 遍历；交互草稿分散在 `CanvasView` | **未实现（长期预留）**：不引入 R-tree 或新框架；旧箭头创建吸附与反向吸附决策统一仍列为后续事项 |
+| 测试体系 | `cargo test` 单元/集成测试 + `text_ink.rs` 像素回归；门禁含分层、docs、流程文档 | **已实现**：反向吸附补齐 Doc/Engine/UI 测试与六种形状 Go/No-Go；完整命令与真实 GUI 验收见变更记录；未引入新门禁 |
+| 交付状态 | 已完成仓库、历史提交和代码核验，产出系统架构与设计文档 | 反向吸附第一版已完成实现、Save/SaveAs 与真实 Ctrl+C/V 边界修复、形状预览/选中框/控制点同步、自动化与真实 Windows GUI 验收；文档已同步（尚未执行 Git commit） |
+
+后续顺序：阶段 1 现状核验（已完成）→ 阶段 2 设计评审并修订为设计基线（已完成）→ 阶段 3 反向吸附第一版实施与真实 GUI 验收（已完成）→ 阶段 4 历史文档状态审计与架构维护（反向吸附相关同步已完成，其余历史文档待后续审计）→ 阶段 5 依赖方向、重复逻辑、UI/Engine 边界与完整发布检查（待后续批次）。

@@ -2104,6 +2104,35 @@ fn app_key(modifiers: egui::Modifiers, key: egui::Key) -> Vec<egui::Event> {
     ]
 }
 
+fn app_key_release(modifiers: egui::Modifiers, key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn app_ctrl_key(pressed: bool) -> egui::Event {
+    let modifiers = if pressed {
+        egui::Modifiers {
+            command: true,
+            ctrl: true,
+            ..Default::default()
+        }
+    } else {
+        egui::Modifiers::NONE
+    };
+    egui::Event::Key {
+        key: egui::Key::ControlLeft,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
 #[test]
 fn global_actions_cancel_shape_drag_without_dropping_concurrent_operation() {
     let ctx = egui::Context::default();
@@ -2591,4 +2620,760 @@ fn ctrl_s_and_action_save_share_cancel_semantics_without_path() {
     assert!(probe.current_seen.borrow().is_none());
     assert!(!app.canvas.is_shape_dragging());
     assert_eq!(app_session_shape_bounds(&app), Some(original));
+}
+
+#[test]
+fn real_copy_and_paste_events_use_internal_clipboard_once() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+
+    // 真实桌面 Ctrl+C 通过 Event::Copy 进入现有内部剪贴板。
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    assert_eq!(app.clipboard.len(), 1, "Copy 事件应复制当前选中的单个形状");
+    assert_eq!(app.clipboard[0].id, id);
+    assert_eq!(app.session.doc().elements().len(), 1);
+    assert!(!app.session.history().can_redo(), "复制不应产生文档历史");
+
+    // 同时存在真实 Paste 事件与旧 Key 路径时，只粘贴一次。
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let mut paste_events = vec![egui::Event::Paste("外部剪贴板文本".to_string())];
+    paste_events.extend(app_key(cmd, egui::Key::V));
+    workspace_frame(&ctx, &mut app, paste_events).drop_without_applying_deltas();
+    assert_eq!(
+        app.session.doc().elements().len(),
+        2,
+        "一次 Ctrl+V 只应生成一个副本"
+    );
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    let pasted = app
+        .session
+        .doc()
+        .elements()
+        .iter()
+        .find(|element| element.id != id);
+    assert!(pasted.is_some(), "应存在粘贴副本");
+    if let Some(pasted) = pasted {
+        assert_eq!(
+            pasted.bounds(),
+            lineto_geom::Rect::new(316.0, 166.0, 456.0, 230.0)
+        );
+    }
+    assert!(!app.session.history().can_redo());
+
+    // 真实 Ctrl+V 后续到达的 V 释放事件不得再次粘贴。
+    workspace_frame(&ctx, &mut app, vec![app_key_release(cmd, egui::Key::V)])
+        .drop_without_applying_deltas();
+    assert_eq!(app.session.doc().elements().len(), 2);
+
+    // Event::Copy 与旧 Ctrl+C 同帧时剪贴板仍只保留一份当前选择。
+    let mut copy_events = vec![egui::Event::Copy];
+    copy_events.extend(app_key(cmd, egui::Key::C));
+    workspace_frame(&ctx, &mut app, copy_events).drop_without_applying_deltas();
+    assert_eq!(app.clipboard.len(), 1);
+    assert_eq!(app.session.doc().elements().len(), 2);
+
+    // 旧 Key 路径单独仍可用，并且后续释放不重复粘贴。
+    let mut legacy_app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut legacy_app);
+    workspace_frame(&ctx, &mut legacy_app, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut legacy_app, app_key(cmd, egui::Key::C))
+        .drop_without_applying_deltas();
+    assert_eq!(legacy_app.clipboard.len(), 1);
+    workspace_frame(&ctx, &mut legacy_app, app_key(cmd, egui::Key::V))
+        .drop_without_applying_deltas();
+    assert_eq!(legacy_app.session.doc().elements().len(), 2);
+    workspace_frame(
+        &ctx,
+        &mut legacy_app,
+        vec![app_key_release(cmd, egui::Key::V)],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(legacy_app.session.doc().elements().len(), 2);
+
+    // 历史语义：一次 Undo 只撤销一次粘贴，一次 Redo 只恢复一个副本。
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Paste("再次粘贴".to_string())],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.session.doc().elements().len(), 3);
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().len(), 2);
+    app.session.redo();
+    assert_eq!(app.session.doc().elements().len(), 3);
+}
+
+#[test]
+fn empty_and_invalid_paste_events_are_safe_without_internal_clipboard() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    assert!(app.clipboard.is_empty());
+
+    for text in ["", "不是线图剪贴板格式", "{invalid json"] {
+        workspace_frame(&ctx, &mut app, vec![egui::Event::Paste(text.to_string())])
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc().elements().len(), 1);
+        assert_eq!(
+            app.session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(original)
+        );
+        assert!(!app.session.history().can_redo());
+    }
+}
+
+#[test]
+fn paste_event_cancels_shape_draft_before_pasting_and_release_does_not_commit() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    assert_eq!(app.clipboard.len(), 1);
+
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Paste("真实粘贴触发".to_string())],
+    )
+    .drop_without_applying_deltas();
+    assert!(
+        !app.canvas.is_shape_dragging(),
+        "Paste 必须先取消 ShapeDragDraft"
+    );
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    assert_eq!(
+        app.session.doc().elements().len(),
+        2,
+        "取消草稿后应正常粘贴副本"
+    );
+    assert!(!app.session.history().can_redo());
+
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original),
+        "释放鼠标不得提交旧拖动"
+    );
+    assert_eq!(app.session.doc().elements().len(), 2);
+
+    app.session.undo();
+    assert_eq!(
+        app.session.doc().elements().len(),
+        1,
+        "一次 Undo 只撤销粘贴"
+    );
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    app.session.undo();
+    assert!(
+        app.session.doc().is_empty(),
+        "再 Undo 直接清空 AddShape，证明取消拖动未新增历史"
+    );
+}
+
+#[test]
+fn empty_and_invalid_paste_events_cancel_shape_drag_without_changes() {
+    let ctx = egui::Context::default();
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+    for text in ["", "无效剪贴板文本", "not-valid"] {
+        let mut app = LineToIoApp::new();
+        let id = app_shape_for_drag(&mut app);
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        app_drag_shape_to(&ctx, &mut app, start, end);
+        workspace_frame(&ctx, &mut app, vec![egui::Event::Paste(text.to_string())])
+            .drop_without_applying_deltas();
+        assert!(
+            !app.canvas.is_shape_dragging(),
+            "空或无效 Paste 也必须取消 ShapeDragDraft"
+        );
+        assert_eq!(app.session.doc().elements().len(), 1);
+        assert_eq!(
+            app.session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(original)
+        );
+        assert!(!app.session.history().can_redo());
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(end),
+                app_pointer_button(end, false),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(original)
+        );
+        app.session.undo();
+        assert!(app.session.doc().is_empty(), "取消的拖动不得写入历史");
+    }
+}
+
+#[test]
+fn ctrl_v_release_fallback_cancels_drag_when_system_clipboard_is_empty() {
+    let ctx = egui::Context::default();
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    // 系统剪贴板为空时 egui-winit 不发送 Paste 事件，只会在 Ctrl+V 释放时留下 Key 释放事件。
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::ModifiersChanged(cmd),
+            app_key_release(cmd, egui::Key::V),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(
+        !app.canvas.is_shape_dragging(),
+        "空剪贴板 Ctrl+V 仍必须取消草稿"
+    );
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    assert_eq!(app.session.doc().elements().len(), 1);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    app.session.undo();
+    assert!(app.session.doc().is_empty());
+
+    // 内部剪贴板已有内容而系统剪贴板为空时，释放回退也不能重复粘贴，只能补一次粘贴。
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::ModifiersChanged(cmd),
+            app_key_release(cmd, egui::Key::V),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(
+        app.session.doc().elements().len(),
+        2,
+        "释放回退只补一次内部粘贴"
+    );
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    let pasted = app
+        .session
+        .doc()
+        .elements()
+        .iter()
+        .find(|element| element.id != id);
+    assert!(pasted.is_some());
+    if let Some(pasted) = pasted {
+        assert_eq!(
+            pasted.bounds(),
+            lineto_geom::Rect::new(316.0, 166.0, 456.0, 230.0)
+        );
+    }
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.session.doc().elements().len(), 2);
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+}
+
+#[test]
+fn ctrl_v_release_orders_with_real_modifier_key_events_cancel_drag() {
+    let ctx = egui::Context::default();
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    for ctrl_released_first in [false, true] {
+        let mut app = LineToIoApp::new();
+        let id = app_shape_for_drag(&mut app);
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        app_drag_shape_to(&ctx, &mut app, start, end);
+
+        // 真实 winit 会同时产生 ModifiersChanged 和 ControlLeft 按键事件。
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::ModifiersChanged(cmd), app_ctrl_key(true)],
+        )
+        .drop_without_applying_deltas();
+        if ctrl_released_first {
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                    app_ctrl_key(false),
+                ],
+            )
+            .drop_without_applying_deltas();
+            assert!(app.canvas.is_shape_dragging());
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+            )
+            .drop_without_applying_deltas();
+        } else {
+            workspace_frame(&ctx, &mut app, vec![app_key_release(cmd, egui::Key::V)])
+                .drop_without_applying_deltas();
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                    app_ctrl_key(false),
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+        assert!(!app.canvas.is_shape_dragging());
+        assert_eq!(
+            app.session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(original)
+        );
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(end),
+                app_pointer_button(end, false),
+            ],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(original)
+        );
+        assert_eq!(app.session.doc().elements().len(), 1);
+        app.session.undo();
+        assert!(app.session.doc().is_empty());
+    }
+}
+
+#[test]
+fn ctrl_v_release_order_variants_cancel_drag_and_paste_once() {
+    let ctx = egui::Context::default();
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    for ctrl_released_first in [false, true] {
+        for with_internal_clipboard in [false, true] {
+            let mut app = LineToIoApp::new();
+            let id = app_shape_for_drag(&mut app);
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+            if with_internal_clipboard {
+                workspace_frame(&ctx, &mut app, vec![egui::Event::Copy])
+                    .drop_without_applying_deltas();
+                assert_eq!(app.clipboard.len(), 1);
+            }
+            app_drag_shape_to(&ctx, &mut app, start, end);
+
+            // Ctrl 按下；系统剪贴板为空时 egui-winit 会吞掉 V 按下事件。
+            workspace_frame(&ctx, &mut app, vec![egui::Event::ModifiersChanged(cmd)])
+                .drop_without_applying_deltas();
+            assert!(app.canvas.is_shape_dragging());
+            if ctrl_released_first {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+                )
+                .drop_without_applying_deltas();
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+                )
+                .drop_without_applying_deltas();
+            } else {
+                workspace_frame(&ctx, &mut app, vec![app_key_release(cmd, egui::Key::V)])
+                    .drop_without_applying_deltas();
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+                )
+                .drop_without_applying_deltas();
+            }
+
+            assert!(
+                !app.canvas.is_shape_dragging(),
+                "任意 Ctrl/V 释放顺序都必须取消草稿"
+            );
+            assert_eq!(
+                app.session.doc().elements().get(id).map(|e| e.bounds()),
+                Some(original)
+            );
+            let expected_len = if with_internal_clipboard { 2 } else { 1 };
+            assert_eq!(
+                app.session.doc().elements().len(),
+                expected_len,
+                "空系统剪贴板下最多按内部剪贴板补一次粘贴"
+            );
+
+            // 组合键完成后普通 V 不得继续被当成 Ctrl+V，也不得粘贴。
+            workspace_frame(&ctx, &mut app, app_key(egui::Modifiers::NONE, egui::Key::V))
+                .drop_without_applying_deltas();
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(
+                app.session.doc().elements().len(),
+                expected_len,
+                "组合键状态必须已复位，后续普通 V 不得粘贴"
+            );
+            assert_eq!(
+                app.session.doc().elements().get(id).map(|e| e.bounds()),
+                Some(original)
+            );
+
+            app.session.undo();
+            assert_eq!(
+                app.session.doc().elements().len(),
+                if with_internal_clipboard { 1 } else { 0 },
+                "一次 Undo 只撤销内部粘贴，证明取消拖动未写历史"
+            );
+            if with_internal_clipboard {
+                app.session.undo();
+            }
+            assert!(app.session.doc().is_empty());
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(end),
+                    app_pointer_button(end, false),
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn mouse_release_before_ctrl_v_releases_cancels_drag_without_commit() {
+    let ctx = egui::Context::default();
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    for with_internal_clipboard in [false, true] {
+        for v_released_first in [false, true] {
+            let mut app = LineToIoApp::new();
+            let id = app_shape_for_drag(&mut app);
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+            if with_internal_clipboard {
+                workspace_frame(&ctx, &mut app, vec![egui::Event::Copy])
+                    .drop_without_applying_deltas();
+                assert_eq!(app.clipboard.len(), 1);
+            }
+            app_drag_shape_to(&ctx, &mut app, start, end);
+
+            // 真实空系统剪贴板序列：Ctrl 按下可见，V 按下被 egui-winit 吞掉。
+            workspace_frame(&ctx, &mut app, vec![egui::Event::ModifiersChanged(cmd)])
+                .drop_without_applying_deltas();
+            assert!(app.canvas.is_shape_dragging());
+
+            // 鼠标先于 V 释放；此时 Ctrl 仍按下，必须先取消草稿。
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(end),
+                    egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: cmd,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+            assert!(!app.canvas.is_shape_dragging(), "鼠标先释放时必须取消草稿");
+            assert_eq!(
+                app.session.doc().elements().get(id).map(|e| e.bounds()),
+                Some(original),
+                "鼠标先释放不得提交旧拖动"
+            );
+            assert_eq!(app.session.doc().elements().len(), 1);
+
+            if v_released_first {
+                workspace_frame(&ctx, &mut app, vec![app_key_release(cmd, egui::Key::V)])
+                    .drop_without_applying_deltas();
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+                )
+                .drop_without_applying_deltas();
+            } else {
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+                )
+                .drop_without_applying_deltas();
+                workspace_frame(
+                    &ctx,
+                    &mut app,
+                    vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+                )
+                .drop_without_applying_deltas();
+            }
+
+            assert_eq!(
+                app.session.doc().elements().get(id).map(|e| e.bounds()),
+                Some(original)
+            );
+            assert_eq!(
+                app.session.doc().elements().len(),
+                if with_internal_clipboard { 2 } else { 1 },
+                "后续 V 释放最多补一次内部粘贴"
+            );
+            app.session.undo();
+            assert_eq!(
+                app.session.doc().elements().len(),
+                if with_internal_clipboard { 1 } else { 0 }
+            );
+            if with_internal_clipboard {
+                app.session.undo();
+            }
+            assert!(app.session.doc().is_empty(), "不得产生拖动历史");
+        }
+    }
+}
+
+#[test]
+fn plain_v_does_not_cancel_shape_drag_or_paste() {
+    let ctx = egui::Context::default();
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    assert_eq!(app.clipboard.len(), 1);
+    app_drag_shape_to(&ctx, &mut app, start, end);
+
+    workspace_frame(&ctx, &mut app, app_key(egui::Modifiers::NONE, egui::Key::V))
+        .drop_without_applying_deltas();
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+    )
+    .drop_without_applying_deltas();
+
+    assert!(
+        app.canvas.is_shape_dragging(),
+        "普通 V 不得取消 ShapeDragDraft"
+    );
+    assert_eq!(app.session.doc().elements().len(), 1, "普通 V 不得意外粘贴");
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    app.session.undo();
+    assert!(app.session.doc().is_empty());
+}
+
+#[test]
+fn paste_event_and_repeated_ctrl_v_chords_do_not_duplicate_or_leak() {
+    let ctx = egui::Context::default();
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    // 有效 Paste 事件与 Ctrl+V 按键同帧出现时只粘贴一次。
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    let mut events = vec![egui::Event::Paste("外部文本".to_string())];
+    events.extend(app_key(cmd, egui::Key::V));
+    workspace_frame(&ctx, &mut app, events).drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app.session.doc().elements().len(), 2);
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(original)
+    );
+    workspace_frame(&ctx, &mut app, vec![app_key_release(cmd, egui::Key::V)])
+        .drop_without_applying_deltas();
+    assert_eq!(app.session.doc().elements().len(), 2);
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().len(), 1);
+
+    // 连续两次空系统剪贴板 Ctrl+V：每次各自粘贴一次，状态正确复位。
+    let mut repeated = LineToIoApp::new();
+    let repeated_id = app_shape_for_drag(&mut repeated);
+    workspace_frame(&ctx, &mut repeated, vec![]).drop_without_applying_deltas();
+    workspace_frame(&ctx, &mut repeated, vec![egui::Event::Copy]).drop_without_applying_deltas();
+    for expected_len in [2usize, 3usize] {
+        workspace_frame(
+            &ctx,
+            &mut repeated,
+            vec![egui::Event::ModifiersChanged(cmd)],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut repeated,
+            vec![app_key_release(cmd, egui::Key::V)],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut repeated,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(
+            repeated.session.doc().elements().len(),
+            expected_len,
+            "连续 Ctrl+V 每次只应增加一个粘贴副本"
+        );
+    }
+    assert_eq!(
+        repeated
+            .session
+            .doc()
+            .elements()
+            .get(repeated_id)
+            .map(|e| e.bounds()),
+        Some(original)
+    );
+
+    // 两次 Ctrl+V 后普通 V 不得继续被当作 Ctrl+V。
+    workspace_frame(
+        &ctx,
+        &mut repeated,
+        app_key(egui::Modifiers::NONE, egui::Key::V),
+    )
+    .drop_without_applying_deltas();
+    workspace_frame(
+        &ctx,
+        &mut repeated,
+        vec![app_key_release(egui::Modifiers::NONE, egui::Key::V)],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(repeated.session.doc().elements().len(), 3);
+
+    repeated.session.undo();
+    repeated.session.undo();
+    assert_eq!(repeated.session.doc().elements().len(), 1);
+    repeated.session.undo();
+    assert!(repeated.session.doc().is_empty());
 }

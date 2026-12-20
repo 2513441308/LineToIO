@@ -21,4 +21,4 @@
   - `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（已确认，已完成，release 目视待验）
   - `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复（已确认，已执行）
   - `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复与像素级回归（已确认，已执行）
-  - `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版，已确认设计基线，待人工批准进入阶段 3，未实现）
+  - `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版，已实施，自动化与真实 GUI 验收完成；见 `docs/changes/2026-12-20-arrow-reverse-snap.md`）

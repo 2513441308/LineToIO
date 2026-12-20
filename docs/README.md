@@ -39,7 +39,7 @@
 | `proposals/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已完成（release 目视待验） |
 | `proposals/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已确认并已执行 |
 | `proposals/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复与像素级回归 | 已确认并已执行 |
-| `proposals/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版） | 已确认设计基线，待人工批准进入阶段 3（未实现） |
+| `proposals/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版） | 已实施，自动化与真实 GUI 验收完成 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
@@ -64,6 +64,7 @@
 | `changes/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已实施，待 release 目视复验 |
 | `changes/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已验证，待提交 |
 | `changes/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复 | 已验证，待提交 |
+| `changes/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版）实施与回归修复 | 已完成，自动化与真实 GUI 验收通过 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `issues/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈（含文件写入错误独立调查） | 字体宽度已解决；写文件错误已定位为外部输入法 |
 | `issues/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠 | 已解决 |
@@ -75,5 +76,5 @@
 
 ## 架构文档
 
-- [系统架构现状](architecture/system-architecture.md)：基于 `b35119d` 核验的 workspace/crate 职责、依赖图、启动与每帧流程、UI/Engine/Document 数据流、Command/History/事务机制、Render/UI 边界、历史提交核验与文档状态审计建议。
-- 说明见 [architecture/README.md](architecture/README.md)。架构图中实线为现状，虚线或标注「建议·未实现」为设计建议。
+- [系统架构现状](architecture/system-architecture.md)：基于 `b35119d` 基线核验并更新反向吸附实现注记的 workspace/crate 职责、依赖图、启动与每帧流程、UI/Engine/Document 数据流、Command/History/事务机制、Render/UI 边界、历史提交核验与文档状态审计建议；反向吸附实施详见 [2026-12-20-arrow-reverse-snap.md](changes/2026-12-20-arrow-reverse-snap.md)。
+- 说明见 [architecture/README.md](architecture/README.md)。架构图中实线为现状；`b35119d` 基线保留的“建议·未实现”标注仅代表当时快照，反向吸附相关现状已按实现注记更新。

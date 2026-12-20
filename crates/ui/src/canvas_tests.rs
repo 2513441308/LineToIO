@@ -34,14 +34,14 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
     }
 }
 
-fn frame(
+fn frame_output(
     ctx: &egui::Context,
     view: &mut CanvasView,
     session: &mut Session,
     tool: Tool,
     events: Vec<egui::Event>,
-) {
-    ctx.run_ui(raw_input(events), |ui| {
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(raw_input(events), |ui| {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             view.show(
                 ui,
@@ -52,8 +52,64 @@ fn frame(
                 },
             )
         });
+    });
+    output.textures_delta.clear();
+    output
+}
+
+fn frame(
+    ctx: &egui::Context,
+    view: &mut CanvasView,
+    session: &mut Session,
+    tool: Tool,
+    events: Vec<egui::Event>,
+) {
+    frame_output(ctx, view, session, tool, events).drop_without_applying_deltas();
+}
+
+fn has_selection_border(output: &egui::FullOutput, expected: ERect, accent: egui::Color32) -> bool {
+    let expanded = expected.expand(4.0);
+    output.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Rect(rect)
+            if rect.rect.min.distance(expanded.min) < 0.01
+                && rect.rect.max.distance(expanded.max) < 0.01
+                && rect.stroke.width == 1.0
+                && rect.stroke.color == accent)
     })
-    .drop_without_applying_deltas();
+}
+
+fn assert_painted_selection(output: &egui::FullOutput, expected: ERect, accent: egui::Color32) {
+    assert!(
+        has_selection_border(output, expected, accent),
+        "选中框应按预期 bounds 绘制：{expected:?}"
+    );
+    let centers: Vec<Pos2> = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect)
+                if rect.rect.size() == egui::Vec2::splat(resize::HANDLE_SIZE)
+                    && rect.stroke.width > 0.0 =>
+            {
+                Some(rect.rect.center())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(centers.len(), 8, "应绘制且只绘制 8 个缩放控制点");
+    for handle in resize::HANDLES {
+        let expected_center = resize::handle_position(expected, handle);
+        assert!(
+            centers
+                .iter()
+                .any(|center| center.distance(expected_center) < 0.01),
+            "控制点 {handle:?} 应在 {expected_center:?}，实际 {centers:?}"
+        );
+    }
+}
+
+fn drop_output(output: egui::FullOutput) {
+    output.drop_without_applying_deltas();
 }
 
 #[test]
@@ -1773,4 +1829,214 @@ fn arrow_line_width_and_head_size_are_visibly_different() {
         head.is_some_and(|points| points[0].distance(points[1]) >= 8.0),
         "箭头头应随线宽放大"
     );
+}
+
+#[test]
+fn shape_drag_preview_selection_border_and_eight_handles_follow_preview_bounds() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let formal = Rect::new(100.0, 100.0, 240.0, 164.0);
+    let accent = color32(view.theme.palette.selection);
+    let formal_screen = view.screen_rect(Pos2::ZERO, formal);
+
+    // 无 ShapeDragDraft：选中框和控制点使用正式 bounds。
+    let out = frame_output(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    assert_painted_selection(&out, formal_screen, accent);
+    drop_output(out);
+
+    let start = egui::pos2(170.0, 132.0);
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    drop_output(out);
+
+    // 向右下拖动：选中框、8 个控制点和形状预览全部使用同一份 preview_bounds。
+    let moved = egui::pos2(230.0, 172.0);
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(moved)],
+    );
+    let preview = Rect::new(160.0, 140.0, 300.0, 204.0);
+    assert_eq!(shape_draft(&view).preview_bounds(), preview);
+    let preview_screen = view.screen_rect(Pos2::ZERO, preview);
+    assert_painted_selection(&out, preview_screen, accent);
+    assert!(
+        !has_selection_border(&out, formal_screen, accent),
+        "选中框不得继续留在原始位置"
+    );
+    drop_output(out);
+
+    // 位移回到零：preview_bounds 与正式 bounds 完全一致，控制点也回到正式位置。
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    assert_eq!(shape_draft(&view).preview_bounds(), formal);
+    assert_painted_selection(&out, formal_screen, accent);
+    drop_output(out);
+
+    // 向左上拖动：选中框和控制点同步向左上移动。
+    let upper_left = egui::pos2(120.0, 102.0);
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(upper_left)],
+    );
+    let preview_left_up = Rect::new(50.0, 70.0, 190.0, 134.0);
+    assert_eq!(shape_draft(&view).preview_bounds(), preview_left_up);
+    let preview_left_up_screen = view.screen_rect(Pos2::ZERO, preview_left_up);
+    assert_painted_selection(&out, preview_left_up_screen, accent);
+    assert!(
+        !has_selection_border(&out, formal_screen, accent),
+        "左上拖动时选中框不得留在原始位置"
+    );
+    drop_output(out);
+
+    // Esc 取消：形状、选中框和 8 个控制点全部恢复正式 bounds。
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![key_event(egui::Key::Escape)],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(
+        session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(formal)
+    );
+    assert_painted_selection(&out, formal_screen, accent);
+    assert!(
+        !has_selection_border(&out, preview_left_up_screen, accent),
+        "Esc 取消后不得残留预览选中框"
+    );
+    drop_output(out);
+}
+
+#[test]
+fn shape_drag_release_aligns_selection_border_and_handles_with_final_bounds() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let formal = Rect::new(100.0, 100.0, 240.0, 164.0);
+    let accent = color32(view.theme.palette.selection);
+    let formal_screen = view.screen_rect(Pos2::ZERO, formal);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(230.0, 172.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    drop_output(out);
+    let final_bounds = Rect::new(160.0, 140.0, 300.0, 204.0);
+    assert_eq!(shape_draft(&view).preview_bounds(), final_bounds);
+
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end), button(end, false)],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(
+        session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(final_bounds)
+    );
+    let final_screen = view.screen_rect(Pos2::ZERO, final_bounds);
+    assert_painted_selection(&out, final_screen, accent);
+    assert!(
+        !has_selection_border(&out, formal_screen, accent),
+        "释放后选中框应与最终正式 bounds 一致"
+    );
+    drop_output(out);
+}
+
+#[test]
+fn non_drag_resize_and_selection_keep_their_existing_geometry() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let _ = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let formal = Rect::new(100.0, 100.0, 240.0, 164.0);
+    let accent = color32(view.theme.palette.selection);
+    let formal_screen = view.screen_rect(Pos2::ZERO, formal);
+
+    let out = frame_output(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    assert!(view.shape_drag.is_none());
+    assert_painted_selection(&out, formal_screen, accent);
+    drop_output(out);
+
+    // 普通缩放控制点拖动仍使用 resizing 草稿 bounds，不受本次修复影响。
+    let handle = resize::handle_position(formal_screen, (-1, -1));
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(handle), button(handle, true)],
+    );
+    let end = egui::pos2(80.0, 90.0);
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(
+        view.resizing.is_some(),
+        "普通拖动控制点应进入 resizing 草稿"
+    );
+    let resizing_bounds = Rect::new(80.0, 90.0, 240.0, 164.0);
+    let resizing_screen = view.screen_rect(Pos2::ZERO, resizing_bounds);
+    assert_painted_selection(&out, resizing_screen, accent);
+    assert!(
+        !has_selection_border(&out, formal_screen, accent),
+        "resizing 预览期间选中框应跟随 resizing 草稿"
+    );
+    drop_output(out);
+
+    let out = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end), button(end, false)],
+    );
+    assert!(view.resizing.is_none());
+    assert_eq!(
+        session.doc().elements().bounds(),
+        Some(resizing_bounds),
+        "普通调整大小仍应正常提交"
+    );
+    assert_painted_selection(&out, resizing_screen, accent);
+    drop_output(out);
 }

@@ -815,6 +815,19 @@ impl CanvasView {
         resize::hit(self.screen_rect(origin, bounds), pointer).map(|h| (id, bounds, h))
     }
 
+    /// 正在编辑的形状当前可见 bounds：形状拖动预览优先于缩放草稿与正式文档。
+    fn edited_shape_bounds(&self, id: ElementId, original: Rect) -> Rect {
+        if let Some(draft) = &self.shape_drag
+            && draft.shape_id == id
+        {
+            return draft.preview_bounds();
+        }
+        self.resizing
+            .as_ref()
+            .filter(|draft| draft.id == id)
+            .map_or(original, |draft| draft.bounds)
+    }
+
     fn draw_resize_handles(
         &self,
         painter: &egui::Painter,
@@ -831,11 +844,7 @@ impl CanvasView {
         else {
             return;
         };
-        let bounds = self
-            .resizing
-            .as_ref()
-            .filter(|d| d.id == e.id)
-            .map_or(e.bounds(), |d| d.bounds);
+        let bounds = self.edited_shape_bounds(e.id, e.bounds());
         let rect = self.screen_rect(origin, bounds);
         let color = color32(self.theme.palette.selection);
         for h in resize::HANDLES {

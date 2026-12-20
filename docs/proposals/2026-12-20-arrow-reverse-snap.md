@@ -1,10 +1,11 @@
 # 开发草案 · 图形拖动反向吸附自由箭头端点（第一版）
 
-- 状态：已确认设计基线（待人工批准进入阶段 3；本文档修订不实施代码）
+- 状态：第一版已实施，自动化测试与真实 Windows GUI 验收完成（保留原设计基线讨论与已知限制）
 - 日期：2026-12-20
 - 分支：`feat/font-picker`
 - 基线提交：`b35119d92e333b19e57b8a9d862f13fe2b29d9e5`
 - 关联架构文档：[系统架构现状](../architecture/system-architecture.md)
+- 关联变更记录：[反向吸附第一版实施](../changes/2026-12-20-arrow-reverse-snap.md)
 - 关联既有规格：[connectors V1/V2](2026-12-18-connectors.md)、[shape-transform](2026-12-18-shape-transform.md)、[drawing-capabilities](2026-12-18-drawing-capabilities.md)
 
 ## 目标与当前现状
@@ -14,12 +15,23 @@
 1. 文档模型：`crates/doc/src/element.rs` 中 `ArrowEndpoint` 为 `Free(Point)` 或 `Bound(ElementId)`；`ArrowEndpoint::translated` 只平移 `Free`，`Bound` 原样保留；`binding()` 返回绑定目标。绑定关系已随 `.lto` JSON 序列化（`crates/io/src/json.rs` 的 `write_endpoint` / `read_endpoint` 和 `arrow_bindings_survive_round_trip` 测试）。
 2. 端点解析：`crates/doc/src/arrow.rs` 的 `arrow_points` 对绑定端读取形状当前几何并调用 `crates/doc/src/outline.rs::boundary_point` 求轮廓交点；**已绑定端会跟随形状移动/拉伸**，显示、边界和渲染共用同一解析结果。`boundary_point` 是**径向交点**，不是最近轮廓点。
 3. 引擎命令：`crates/engine/src/command.rs` 的 `Command::Translate` 在 `crates/engine/src/session.rs` 中只平移形状/文字包围盒和箭头自由端点，不扫描其他箭头，也不会把 `Free` 改成 `Bound`。`Connect`/`AddArrow`/`SetArrowEndpoints` 才写入绑定。
-4. UI 交互：`crates/ui/src/arrow_canvas.rs` 的 `ARROW_SNAP_RADIUS = 14.0` 是 egui 逻辑点；`snap_shape_at` 在创建箭头或拖动箭头端点时寻找形状（形状内部直接命中，外部检查中心与四边中点），再转成 `Bound`。**旧箭头创建和端点编辑吸附在本版保持原行为，不在本次功能中重构。** 当前形状拖动在 `CanvasView` 的 `dragging` 分支每帧发送 `Command::Translate`，松手只调用 `session.end_translation()`，没有“图形释放 → 绑定自由端点”的流程。
+4. UI 交互：`crates/ui/src/arrow_canvas.rs` 的 `ARROW_SNAP_RADIUS = 14.0` 是 egui 逻辑点；`snap_shape_at` 在创建箭头或拖动箭头端点时寻找形状（形状内部直接命中，外部检查中心与四边中点），再转成 `Bound`。**旧箭头创建和端点编辑吸附在本版保持原行为，不在本次功能中重构。** `b35119d` 基线时形状拖动在 `CanvasView` 的 `dragging` 分支每帧发送 `Command::Translate`，松手只调用 `session.end_translation()`，没有“图形释放 → 绑定自由端点”的流程；阶段 3 已改为 `ShapeDragDraft` 本地草稿 + 释放一次 `TranslateShapeAndSnap`。
 5. 粘贴：`Session::paste` 只重绑选区内部箭头；指向选区外形状的 `Bound` 通过 `endpoint_position` 退化为 `Free` 快照（当前位置取形状中心）并整体偏移，不会自动重新绑定。
 6. 事务现状：`Session` 只对同一元素的连续 `Command::Translate` 做拖动合并（`begin_translation`/`end_translation`），`History` 是整份 `Document` 快照；没有通用事务/批处理接口。`end_translation()` 在失焦、切换工具、撤销/重做、加载等多个退出路径上被调用，语义只是“停止合并”。
 7. 几何现状：`crates/geom` 有 `Point`、`Vec2`、`Rect`、`Segment`（含 `Segment::distance_to_point`）；`lineto-doc` 有径向轮廓交点 `boundary_point`，但还没有“点到形状真实轮廓的最近距离”，引擎里也没有吸附候选查找。
 
 本次设计评审后的基线结论：**采用方案 B（新增复合命令 `Command::TranslateShapeAndSnap` + UI 本地 `ShapeDragDraft` 草稿）**；`lineto-doc` 新增真实轮廓距离查询，`lineto-engine` 负责候选规划、绑定决策和原子修改；第一版不修改 `ArrowEndpoint` 和 `.lto` 持久化格式，接受现有径向解析造成的端点位移，但必须满足下文的产品约束和安全校验。
+
+## 实施状态（2026-12-20 最终更新）
+
+以下为最终实现事实，详细文件、取消路径、测试和验收证据见[变更记录](../changes/2026-12-20-arrow-reverse-snap.md)：
+
+- **Doc**：`lineto_doc::outline_proximity` 已实现 Rect、RoundedRect、Terminator、Circle、Ellipse、Diamond 六种形状的真实轮廓最近距离查询（`crates/doc/src/outline.rs`），返回 `OutlineProximity { distance, inside }`，无效输入返回 `None`；`boundary_point`、`arrow_points`、`valid_arrow`、`ArrowEndpoint` 和 `.lto` 格式保持不变。
+- **Engine**：`crates/engine/src/snap.rs` 已实现候选扫描、内部/边界与外部排序、同箭头双端冲突、`Bound` 保护、方向和合法性校验；`Command::TranslateShapeAndSnap` 与 `Session::execute_translate_shape_and_snap` 已在临时文档上完成规划、应用、整体校验后一次记录 History 并替换正式文档（`crates/engine/src/command.rs`、`session.rs`）。
+- **UI**：`crates/ui/src/shape_drag.rs` 的 `ShapeDragDraft` 已接入选择工具的形状拖动：拖动期间不改正式 Document，预览使用克隆文档；释放时非零位移只提交一次 `TranslateShapeAndSnap`，阈值使用 `14.0 / locked_zoom`；拖动期间锁定 zoom；预览形状、选中框和 8 个缩放控制点统一使用 `preview_bounds()`。
+- **取消与文件/剪贴板边界**：Esc、失焦、PointerGone、切换工具、中键平移、Delete、Undo/Redo、New/Open/SaveAs、无路径 Save、Paste、Overlay、文字编辑等路径均取消草稿且不写历史/不清 Redo；已有路径 Save 保留草稿并保存正式 Document；真实 egui `Event::Copy` / `Event::Paste(String)` 已接入，空剪贴板通过 Ctrl/V 组合键状态回退取消草稿，覆盖正常、反向和鼠标先释放顺序且不重复粘贴。
+- **验证**：六种形状 Go/No-Go、Doc/Engine/UI 自动化测试和真实 Windows GUI 验收已完成；数值限制与第一版未支持场景见下文“已知限制与未验证项”。
+- **后续项未实现**：统一连接点模型、空间索引、统一交互状态机、旧箭头吸附与新决策统一、`SnapCandidate`/`SnapConfig`/`SnapResult` 公共接口定型仍为后续评估方向，不在第一版实现。
 
 ## 第一版功能范围
 
@@ -94,16 +106,16 @@
 
 ### ShapeDragDraft 最小职责
 
-`ShapeDragDraft` 只保存拖动所需的最小交互状态，例如：
+`ShapeDragDraft` 只保存拖动所需的最小交互状态，最终实现字段如下（`crates/ui/src/shape_drag.rs`）：
 
 ```rust
-// 设计建议，未实现；不是文档模型的一部分
-struct ShapeDragDraft {
-    id: ElementId,
-    original_bounds: Rect,
-    press_doc: (f64, f64),
-    current_doc: (f64, f64),
-    moved: bool,
+// 已实现；不是文档模型的一部分
+pub(super) struct ShapeDragDraft {
+    pub shape_id: ElementId,
+    pub original_bounds: Rect,
+    pub press_doc: Point,
+    pub current_doc: Point,
+    pub locked_zoom: f64,
 }
 ```
 
@@ -119,7 +131,7 @@ struct ShapeDragDraft {
 |---|---|---|---|
 | `Idle` | 选择工具下拖动阈值越过、命中形状且无其他交互阻挡 | 创建 `ShapeDragDraft`，选中该形状（保持原有选择行为） | 文档/历史/绑定不变 |
 | `Idle` | 单击形状、空白、控制点、箭头端点或旧箭头吸附 | 走既有路径，不创建形状拖动草稿 | 无反向吸附 |
-| `DraggingShape` | 指针移动 | 更新 `current_doc`/`moved`，绘制预览；不执行命令 | 文档不变，不逐帧记历史 |
+| `DraggingShape` | 指针移动 | 更新 `current_doc`，通过 `delta()`/`preview_bounds()` 绘制预览；不执行命令 | 文档不变，不逐帧记历史 |
 | `DraggingShape` | 指针回到按下点、最终 bounds 不变 | 视为无有效位移；释放时不产生命令 | 无历史、无绑定 |
 | `DraggingShape` | 主按键释放，窗口仍聚焦 | 计算总位移与当前锁定 zoom 下的 `14.0 / zoom`，执行一次 `TranslateShapeAndSnap`，然后清草稿 | 有效则一步快照、移动形状并绑定合法端点；无效/无变化不记历史、不清 redo |
 | `DraggingShape` | Esc | 清草稿并抑制本次按键释放前的点击/提交 | 文档不变、redo 不变 |
@@ -142,7 +154,7 @@ struct ShapeDragDraft {
 ### 命令数据与校验顺序
 
 ```rust
-// 设计建议，未实现
+// 已实现（crates/engine/src/command.rs）
 Command::TranslateShapeAndSnap {
     shape_id: ElementId,
     dx: f64,
@@ -175,10 +187,10 @@ Command::TranslateShapeAndSnap {
 
 ## 轮廓距离要求
 
-`lineto-doc` 提供纯文档坐标的真实轮廓距离查询（设计基线，未实现）；`lineto-geom` 提供不依赖 `ShapeKind` 的基础几何原语（已有 `Segment::distance_to_point` 等，不反向依赖 `doc`）。
+`lineto-doc` 已提供纯文档坐标的真实轮廓距离查询（`crates/doc/src/outline.rs`）；`lineto-geom` 提供不依赖 `ShapeKind` 的基础几何原语（已有 `Segment::distance_to_point` 等，不反向依赖 `doc`）。
 
 ```rust
-// 设计建议，未实现；纯文档坐标 f64，不含 zoom/egui 状态
+// 已实现；纯文档坐标 f64，不含 zoom/egui 状态
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutlineProximity {
     /// 到真实轮廓的非负欧氏距离；内部/边界上为 0
@@ -216,17 +228,17 @@ pub fn outline_proximity(
 | `lineto-render` | 把最终文档通过 `arrow_points` 转成显示列表 | 不参与绑定决策，不反向修改文档 |
 
 - 旧 `arrow_canvas.rs` 的箭头创建/端点编辑吸附**保持现有行为，不在本版重构**，因此第一版可能存在“旧入口采用 UI 5 点吸附、反向吸附采用真实轮廓距离”的暂时差异；文档要如实记录，不把两套算法宣称为已统一。后续统一连接决策服务列为后续事项，不在阶段 3 扩大范围。
-- 建议引擎内部接口（设计建议，未实现）：
+- 引擎内部接口已实现（`crates/engine/src/snap.rs`，crate 内可见，不进入公共 API）：
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EndpointSide {
+pub(crate) enum EndpointSide {
     Start,
     End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SnapBinding {
+pub(crate) struct SnapBinding {
     pub arrow_id: ElementId,
     pub side: EndpointSide,
     pub target_shape_id: ElementId,
@@ -235,37 +247,44 @@ pub struct SnapBinding {
     pub inside: bool,
 }
 
-pub struct ReverseSnapPlan {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReverseSnapPlan {
     pub bindings: Vec<SnapBinding>,
+    pub changed: bool,
 }
 
-/// 纯规划函数，不修改文档，供引擎命令和单测共用
+/// 纯规划函数，不修改文档，供引擎命令和单测共用；参数无效返回 None
 pub(crate) fn plan_reverse_snap(
     doc: &Document,
     moved_shape: ElementId,
     final_bounds: Rect,
     snap_threshold: f64,
-) -> ReverseSnapPlan;
+) -> Option<ReverseSnapPlan>;
 ```
 
 - `SnapCandidate`、`SnapConfig`、`SnapResult` 仍只作为未来统一决策机制的评估方向，**不作为本版必须实现的公开接口，不提前定型**；`anchor` 不写回 `.lto` 或文档。
 
 ## 验证矩阵（四层测试体系）
 
-第一版实施时按以下矩阵建立测试；本轮文档修订不新增测试代码。
+以下为第一版设计时确定的验证矩阵，实施后对应的自动化测试与验收结果见[变更记录](../changes/2026-12-20-arrow-reverse-snap.md)；原矩阵保留作为覆盖依据。
 
 | 层 | 覆盖目标 | 必备用例（含边界与负面测试） |
 |---|---|---|
 | Geometry Tests（`lineto-geom` / `lineto-doc`） | 轮廓距离、阈值、退化输入 | 各形状内部/边界/外部点；矩形四角、圆角半径 0/最大/中间、起止框全圆端、菱形边界、圆/椭圆长宽不等；椭圆数值迭代收敛与迭代上限；距离等于阈值/略小/略大；非有限点/bounds、零宽高、负尺寸返回 `None`；距离函数与密集采样轮廓对比；既有 `boundary_point` 径向解析回归 |
 | Document Tests（`lineto-doc` / `lineto-io`） | 模型、解析、序列化 | `Free`/`Bound` 端点解析；绑定端跟随移动/拉伸；`.lto` JSON 往返（不改格式版本）；`Document::delete` 级联删除箭头；`ElementStore` 绘制顺序/最上层候选与 `ElementId` 排序；`valid_arrow` 拒绝自连接、同一目标两端、零长度；文档结构不引入 egui/zoom/草稿字段 |
 | Engine Tests（`lineto-engine`） | 规则、事务、撤销重做 | 自由端点在阈值内/边界/外；内部/边界优先于外部；多个内部候选取最上层；多个外部候选取最近；平局按绘制顺序和 `ElementId`；胜出非拖动形状时不绑到其他形状；多条箭头同时绑定；已 `Bound` 不修改；同一箭头双自由端同目标两端均不绑；一端已绑目标形状时自由端跳过；文字/箭头/无效形状跳过；绑定结果通过轮廓/有限性/`valid_arrow`/方向反转校验；非法参数（不存在/非形状/NaN/Inf/负阈值）、零位移/拖回原点、无候选时无变化/无历史/不清 redo；有效命令一步 undo 同时恢复位置和 `Free`，一步 redo 恢复位置和 `Bound`；取消/无效不污染 redo；保存加载与粘贴现有语义回归 |
-| UI Integration Tests（`lineto-ui`） | 草稿、释放、异常中断、坐标换算 | 拖动期间文档/历史/绑定不变且只绘制预览；单击不触发；释放只发一次 `TranslateShapeAndSnap`；阈值内/外（14 逻辑点边界）；zoom 0.5/1.0/2.0 下 `14/zoom` 屏幕等价；拖动中锁定 zoom；DPI ppp 1.0/1.25/1.5 逻辑点阈值一致；Esc、失焦、指针丢失、切换工具、中键平移、对话框、文字编辑、Delete、撤销/重做、打开/新建均取消草稿且无绑定残留；删除形状后释放不提交；选择框/手柄/命中预览跟随草稿；旧箭头创建与端点编辑吸附回归；多箭头同屏与保存加载回归；真实 Release 窗口人工验收在阶段 3 完成后补齐 |
+| UI Integration Tests（`lineto-ui`） | 草稿、释放、异常中断、坐标换算 | 拖动期间文档/历史/绑定不变且只绘制预览；单击不触发；释放只发一次 `TranslateShapeAndSnap`；阈值内/外（14 逻辑点边界）；zoom 0.5/1.0/2.0 下 `14/zoom` 屏幕等价；拖动中锁定 zoom；DPI ppp 1.0/1.25/1.5 逻辑点阈值一致；Esc、失焦、指针丢失、切换工具、中键平移、对话框、文字编辑、Delete、撤销/重做、打开/新建均取消草稿且无绑定残留；删除形状后释放不提交；选择框/手柄/命中预览跟随草稿；旧箭头创建与端点编辑吸附回归；多箭头同屏与保存加载回归；真实 Release/GUI 窗口人工验收已在阶段 3 完成（触控板硬件捏合未验证） |
 
-**阶段 3 实施前置 Go/No-Go 验证**：在实现引擎绑定前，用几何/文档测试覆盖所有 `ShapeKind` 的常规几何（含内部、近边界、近角点、不同宽高比、圆角），验证现有 `boundary_point`/`arrow_points` 解析结果满足“轮廓上、有限、非自连接、无方向反转”；若无法满足且需要绕过任一约束，必须暂停阶段 3 并重新评审模型/格式，不得先放宽校验或删除失败用例。
+**Go/No-Go 与架构门禁（已执行）**：实施前已用几何/文档测试覆盖六种 `ShapeKind` 的常规几何（内部、近边界、近角点、不同宽高比、圆角），验证 `boundary_point`/`arrow_points` 解析满足“轮廓上、有限、非自连接、无方向反转”；Go/No-Go 用例保留在 `crates/engine/tests/reverse_snap_go_no_go.rs`。架构门禁继续沿用 `scripts/check-all.sh`、`scripts/check-layers.sh` 和 `scripts/check-layers-test.sh`，未引入新依赖或反向依赖。
 
-架构门禁：沿用 `scripts/check-all.sh` 中的分层步骤、`scripts/check-layers.sh` 的允许依赖/egui 隔离检查和 `scripts/check-layers-test.sh` 的 `forbidden-egui` 负向用例；新增轮廓/候选逻辑不得引入新依赖，不改变 crate 依赖方向。
+**真实窗口验收（已完成，保留验收边界）**：已在真实 Windows GUI 验证六种形状右/左/下方向吸附、远离不误绑、目标移动后绑定保持、多箭头同时绑定、候选优先级、Undo/Redo、主要取消路径、Save/SaveAs 原生对话框、滚轮缩放锁定、形状预览/选中框/8 个控制点同步，以及空系统剪贴板下 Ctrl+V 正常/反向/鼠标先释放顺序。触控板硬件双指捏合未在本机验证；原生文件对话框通过真实窗口人工/脚本操作验证，不作为自动化无头测试。
 
-真实窗口验收：阶段 3 完成后重新构建 Release 并在真实窗口验证：拖动图形靠近一条/多条自由箭头，释放后合法端点贴合目标轮廓、已绑定端点不被改绑、附近无关箭头不被误绑、方向和有限性正确、撤销/重做同步恢复位置与绑定、保存重开保持一致；自动化测试通过不能替代窗口实测。
+**已知数值限制（保留设计假设，不宣称已完全证明）**：
+
+- 圆角矩形和菱形使用保守边界容差，极靠近轮廓外侧的点可能按内部处理（距离 0）以保证边界稳定；常规与边界样例已有测试，未严格证明所有极端舍入输入。
+- 椭圆最近点使用归一化迭代（200 次上限、区间容差和残差检查）；极端长宽比、下溢或未收敛时返回 `None`（不吸附），不返回近似错误距离。
+- 极大坐标相对极小尺寸导致中心/尺寸舍入不可分时返回 `None`，属于保守拒绝。
+- 绑定端点继续由 `boundary_point` 径向解析，绑定瞬间不承诺端点位置不变；这是第一版明确接受的产品语义。
 
 ## 保存、加载、复制粘贴兼容性
 
@@ -274,7 +293,8 @@ pub(crate) fn plan_reverse_snap(
 | `.lto` 保存/加载 | 第一版**不修改 `ArrowEndpoint` 和 `.lto` 格式/版本**；`Bound` 继续写为既有 `{"bound": id}`；加载后由 `arrow_points` 解析。 |
 | 保存时机 | 采用 `ShapeDragDraft` 后，拖动期间文档未变化，保存不会写入半途位置；释放提交后才写入最终位置和绑定。 |
 | 撤销/重做 | 复合命令只记录一次整份快照；undo/redo 同时恢复图形位置和端点 `Free/Bound`；`Session::undo/redo` 现有清空选择行为保持不变。 |
-| 复制/粘贴 | 选区内部绑定经 `Session::paste` 重映射后保持；选区外绑定按既有语义退化为 `Free`，且 `endpoint_position` 当前取形状 `bounds().center()` 而非轮廓点。第一版不自动重新绑定粘贴后的自由端点，测试按此既有行为断言并在变更记录说明。 |
+| 复制/粘贴 | 选区内部绑定经 `Session::paste` 重映射后保持；选区外绑定按既有语义退化为 `Free`，且 `endpoint_position` 当前取形状 `bounds().center()` 而非轮廓点。第一版不自动重新绑定粘贴后的自由端点，测试按此既有行为断言并在变更记录说明。剪贴板仍为内部 `Vec<Element>`，不解析系统文本剪贴板格式。 |
+| 真实 Ctrl+C / Ctrl+V 事件 | 已接入 egui `Event::Copy` / `Event::Paste(String)`，与旧 Key 路径去重；Paste 先取消 `ShapeDragDraft` 再执行内部粘贴；空系统剪贴板下通过 `PasteChord` 组合键状态在 V 释放时回退取消并最多补一次内部粘贴，覆盖正常、先释放 Ctrl、鼠标先释放和连续两次 Ctrl+V。 |
 | 删除形状 | `Document::delete` 级联删除引用该形状的箭头；undo 快照恢复形状和箭头绑定。 |
 | 加载异常绑定 | 现有 `json.rs` 不校验 `Bound` 目标存在；缺失目标时 `arrow_points` 返回 `None`，显示层跳过该箭头。第一版不改格式，作为既有行为记录并覆盖测试边界。 |
 | 端点跳变 | 不修改模型意味着绑定后按现有径向解析显示；保存/加载、撤销/重做后解析结果一致；不承诺绑定瞬间位置不变。 |
@@ -283,9 +303,9 @@ pub(crate) fn plan_reverse_snap(
 
 1. 阶段 1（已完成）：核验仓库、提交和核心代码；证据见系统架构文档。
 2. 阶段 2（已完成）：反向吸附草案与系统架构文档修订为设计基线，等待人工批准。
-3. 阶段 3（尚未授权）：先做 Go/No-Go 局部解析验证，再实施 `outline_proximity`、引擎规划/复合命令、UI `ShapeDragDraft` 接入、四层测试、Release 窗口实测与提交。
-4. 阶段 4：架构文档维护与历史文档状态审计落地（本文档仅给出审计建议，不大范围改写历史记录）。
-5. 阶段 5：依赖方向、重复逻辑、UI/Engine 边界、测试与 Release 检查。
+3. 阶段 3（已完成）：Go/No-Go 局部解析验证、`outline_proximity`、Engine 反向吸附规划与 `TranslateShapeAndSnap` 原子复合命令、UI `ShapeDragDraft` 接入、Save/SaveAs 与 Ctrl+C/V 边界修复、形状预览/选中框/控制点统一、自动化测试和真实 Windows GUI 验收均已完成。
+4. 阶段 4（进行中/本次已同步）：架构文档维护与历史文档状态审计；本次更新反向吸附提案、README、架构说明并新增变更记录，其余历史文档状态仍按后续审计处理。
+5. 阶段 5（待后续批次）：依赖方向、重复逻辑、UI/Engine 边界、测试与 Release 检查。
 
 长期优化（本轮不实施，架构设计预留空间）：
 
@@ -298,8 +318,8 @@ pub(crate) fn plan_reverse_snap(
 
 ## 明确排除项
 
-- 本轮只修订文档，不实施代码、不新增依赖、不修改文档格式、不修改字体/渲染逻辑，不执行 Git commit。
-- 不实现箭头端点抢占已绑定形状、不实现拖动箭头反向绑定新规则、不实现粘贴后自动重绑、不实现拖动过程中实时吸附预览、不实现形状拉伸后吸附。
+- 第一版不实现箭头端点抢占已绑定形状、不实现拖动箭头反向绑定新规则、不实现粘贴后自动重绑、不实现拖动过程中实时吸附预览、不实现形状拉伸后吸附；其中设计阶段“仅修订文档、不实施代码”的批次说明已被后续阶段 3 实施取代，保留在修订历史中。
+- 不新增依赖、不修改 `.lto` 格式版本、不修改字体/渲染逻辑；本轮文档同步不执行 Git commit。
 - 不修改 `ArrowEndpoint` 或 `.lto` 格式以保存端口/锚点；如未来要求零跳变/端口连接，另行设计并评审兼容性。
 - 不重构旧箭头创建和端点编辑吸附，不引入正交接线、自动绕障、自由曲线、手动折点。
 - 不将历史失败尝试（如 `fac6c67`）改写为成功记录；历史提交核验结果见系统架构文档。
@@ -308,3 +328,4 @@ pub(crate) fn plan_reverse_snap(
 
 - 2026-12-20：依据当前代码和 `b35119d` 基线建立第一版反向吸附草案（方案比较阶段，仅文档）。
 - 2026-12-20：根据设计评审报告修订为可实施设计基线：确定方案 B（`Command::TranslateShapeAndSnap` + UI `ShapeDragDraft`）；补充真实轮廓距离、内部/边界/外部候选排序与平局规则、同箭头双端冲突、端点跳变产品约束与方向校验、拖动状态转换、缩放锁定、保存/加载/复制粘贴兼容性、四层测试矩阵和 Go/No-Go 前置验证；保留方案 A 的取舍记录，不删除任何历史文档/失败尝试。本轮未修改生产/测试代码，未提交。
+- 2026-12-20：阶段 3 实施完成并同步状态：Doc `outline_proximity`、Engine 规划/原子复合命令、UI `ShapeDragDraft`、Save/SaveAs 草稿取消边界、真实 Windows Ctrl+C/Ctrl+V 事件接入及空剪贴板释放顺序修复、形状预览/选中框/8 个缩放控制点统一均已完成；补齐自动化测试与真实 Windows GUI 验收。详细文件、测试命令和已知限制见 `docs/changes/2026-12-20-arrow-reverse-snap.md`。
