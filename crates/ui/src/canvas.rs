@@ -6,7 +6,7 @@ use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 use lineto_doc::ShapeKind;
 use lineto_doc::{ArrowEndpoint, ArrowHead, ElementId, ElementKind, StrokeStyle, Style};
 use lineto_engine::{Command, Session};
-use lineto_geom::Rect;
+use lineto_geom::{Point, Rect};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
 
@@ -19,6 +19,8 @@ mod arrow_edit;
 mod placement;
 #[path = "resize.rs"]
 mod resize;
+#[path = "shape_drag.rs"]
+mod shape_drag;
 #[path = "text_editor.rs"]
 pub(crate) mod text_editor;
 
@@ -59,7 +61,9 @@ pub struct CanvasView {
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
     pub(crate) overlay_input_blocked: bool,
-    /// 正在拖动形状时，鼠标上一帧的文档坐标。
+    /// 普通形状拖动草稿：只改本地状态，释放时一次提交。
+    shape_drag: Option<shape_drag::ShapeDragDraft>,
+    /// 正在拖动非形状元素时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
     /// 框选：选择工具在空白处拖动时拉出的文档坐标矩形。
     marquee: Option<Marquee>,
@@ -115,6 +119,7 @@ impl CanvasView {
             text_editor: Default::default(),
             text_input_blocked: false,
             overlay_input_blocked: false,
+            shape_drag: None,
             dragging: None,
             marquee: None,
             panning: false,
@@ -144,22 +149,41 @@ impl CanvasView {
 
     /// 平滑归位到 100%，保持当前可见视口中心的文档点不动。
     pub fn reset_zoom(&mut self) {
+        if self.shape_drag.is_some() {
+            return;
+        }
         let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
         self.set_zoom_target_at(cx, cy, 1.0 / self.zoom_target);
     }
 
     /// 以当前可见视口中心为锚点，累加目标缩放，供胶囊 +/− 按钮使用。
     pub fn nudge_zoom(&mut self, factor: f64) {
+        if self.shape_drag.is_some() {
+            return;
+        }
         let (cx, cy) = (self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
         self.set_zoom_target_at(cx, cy, factor);
     }
 
     /// 立即回到原点并重置为 100%。
     pub fn reset_view(&mut self) {
+        if self.shape_drag.is_some() {
+            return;
+        }
         self.zoom = 1.0;
         self.zoom_target = 1.0;
         self.offset_x = 0.0;
         self.offset_y = 0.0;
+    }
+
+    /// 丢弃形状拖动草稿（不提交命令、不改文档或历史）。
+    pub(crate) fn cancel_shape_drag(&mut self) {
+        self.shape_drag = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_shape_dragging(&self) -> bool {
+        self.shape_drag.is_some()
     }
 
     /// 把滚轮输入换算成目标缩放，锚定在光标处。
@@ -226,6 +250,7 @@ impl CanvasView {
             self.resizing = None;
             self.arrow_edit = None;
             self.connecting_from = None;
+            self.shape_drag = None;
             self.dragging = None;
             self.marquee = None;
             self.panning = false;
@@ -245,6 +270,7 @@ impl CanvasView {
             return;
         }
         if self.text_input_blocked || self.text_editor.is_open() {
+            self.shape_drag = None;
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
@@ -252,8 +278,11 @@ impl CanvasView {
             self.show_text_editor(ui.ctx(), session, origin);
             return;
         }
-        let mut repaint =
-            self.tick_zoom(ui.ctx().input(|i| f64::from(i.stable_dt)).clamp(0.001, 0.1));
+        let mut repaint = if self.shape_drag.is_none() {
+            self.tick_zoom(ui.ctx().input(|i| f64::from(i.stable_dt)).clamp(0.001, 0.1))
+        } else {
+            false
+        };
 
         // 滚轮缩放：滚轮只设定目标值，动画在每帧向目标收敛，
         // 因此连续滚动会自然叠加成顺滑的放大/缩小，而不是逐事件跳变。
@@ -264,7 +293,8 @@ impl CanvasView {
                 i.pointer.hover_pos(),
             )
         });
-        if response.contains_pointer()
+        if self.shape_drag.is_none()
+            && response.contains_pointer()
             && let Some(pos) = pointer_hover
         {
             let mut factor = 1.0_f64;
@@ -303,6 +333,7 @@ impl CanvasView {
             self.resizing = None;
             self.arrow_edit = None;
             self.placement = None;
+            self.shape_drag = None;
             self.cancel_placement_until_release = primary_down;
             self.connecting_from = None;
             self.suppress_click = true;
@@ -316,6 +347,9 @@ impl CanvasView {
         {
             self.placement = None;
             self.cancel_placement_until_release |= primary_down;
+        }
+        if want_pan || !ui.ctx().input(|i| i.focused) {
+            self.shape_drag = None;
         }
         let focused = ui.input(|i| i.focused);
         if want_pan || !focused {
@@ -341,6 +375,7 @@ impl CanvasView {
             }
         } else if want_pan && response.contains_pointer() {
             self.panning = true;
+            self.shape_drag = None;
             self.dragging = None;
             self.connecting_from = None;
             self.marquee = None;
@@ -356,6 +391,7 @@ impl CanvasView {
         }
 
         if !matches!(toolbar.active, Tool::Select) {
+            self.shape_drag = None;
             self.dragging = None;
             self.marquee = None;
             session.end_translation();
@@ -423,8 +459,21 @@ impl CanvasView {
                         } else {
                             match self.hit_test(session, start_x, start_y) {
                                 Some(id) => {
-                                    self.dragging = Some((id, start_x, start_y));
-                                    session.begin_translation(id);
+                                    if let Some(element) =
+                                        session.doc().elements().get(id).filter(|e| e.is_shape())
+                                    {
+                                        self.dragging = None;
+                                        self.shape_drag = Some(shape_drag::ShapeDragDraft::new(
+                                            id,
+                                            element.bounds(),
+                                            Point::new(start_x, start_y),
+                                            self.zoom,
+                                        ));
+                                    } else {
+                                        self.shape_drag = None;
+                                        self.dragging = Some((id, start_x, start_y));
+                                        session.begin_translation(id);
+                                    }
                                     session.selection_mut().set(vec![id]);
                                 }
                                 None => {
@@ -474,6 +523,11 @@ impl CanvasView {
                     marquee.current = (doc_x, doc_y);
                     repaint = true;
                 } else if matches!(toolbar.active, Tool::Select)
+                    && let Some(draft) = &mut self.shape_drag
+                {
+                    draft.update(doc_x, doc_y);
+                    repaint = true;
+                } else if matches!(toolbar.active, Tool::Select)
                     && let Some((id, last_x, last_y)) = self.dragging
                 {
                     let dx = doc_x - last_x;
@@ -489,11 +543,33 @@ impl CanvasView {
                 }
             }
 
+            let pointer_gone = ui.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerGone))
+            });
+            if pointer_gone {
+                self.shape_drag = None;
+            }
             if response.drag_stopped_by(egui::PointerButton::Primary)
                 || (!primary_down
                     && self.placement.is_some()
                     && !self.cancel_placement_until_release)
             {
+                if let Some(draft) = &mut self.shape_drag {
+                    draft.update(doc_x, doc_y);
+                }
+                if let Some(draft) = self.shape_drag.take() {
+                    let (dx, dy) = draft.delta();
+                    if dx != 0.0 || dy != 0.0 {
+                        session.execute(Command::TranslateShapeAndSnap {
+                            shape_id: draft.shape_id,
+                            dx,
+                            dy,
+                            snap_threshold: draft.snap_threshold(),
+                        });
+                    }
+                }
                 if !self.placement_moved {
                     self.placement = None;
                 }
@@ -607,6 +683,7 @@ impl CanvasView {
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !ui.ctx().input(|i| i.focused) {
             self.arrow_edit = None;
+            self.shape_drag = None;
             self.finish_resize(session);
             self.connecting_from = None;
             self.dragging = None;
@@ -868,6 +945,7 @@ impl CanvasView {
         let mut preview;
         let doc = if self.style_preview.is_some()
             || self.resizing.is_some()
+            || self.shape_drag.is_some()
             || self.arrow_edit.is_some()
             || self.text_editor.is_open()
         {
@@ -876,6 +954,12 @@ impl CanvasView {
                 && let Some(e) = preview.elements_mut().get_mut(id)
             {
                 e.style = style;
+            }
+            if let Some(draft) = &self.shape_drag
+                && let Some(e) = preview.elements_mut().get_mut(draft.shape_id)
+                && let ElementKind::Shape { bounds, .. } = &mut e.kind
+            {
+                *bounds = draft.preview_bounds();
             }
             if let Some(draft) = &self.resizing
                 && let Some(e) = preview.elements_mut().get_mut(draft.id)

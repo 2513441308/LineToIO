@@ -296,7 +296,7 @@ fn valid_fast_connection_uses_press_origin_and_follows_move_and_delete() {
 }
 
 #[test]
-fn drag_interruptions_finish_history_group_without_losing_position() {
+fn drag_interruptions_discard_shape_draft_without_changing_document() {
     for interruption in [0, 1, 2] {
         let ctx = egui::Context::default();
         let mut view = CanvasView::new();
@@ -319,15 +319,15 @@ fn drag_interruptions_finish_history_group_without_losing_position() {
             Tool::Select,
             vec![egui::Event::PointerMoved(end)],
         );
-        let moved_x = shape_x(&session, id);
-        assert!(moved_x > 100.0);
+        assert!(view.shape_drag.is_some(), "拖动中应存在草稿");
+        assert_eq!(shape_x(&session, id), 100.0, "拖动中正式文档不得改变");
         match interruption {
             0 => frame(
                 &ctx,
                 &mut view,
                 &mut session,
                 Tool::Select,
-                vec![button(end, false), egui::Event::PointerGone],
+                vec![egui::Event::PointerGone],
             ),
             1 => frame(
                 &ctx,
@@ -349,16 +349,20 @@ fn drag_interruptions_finish_history_group_without_losing_position() {
                 }],
             ),
         }
+        assert!(view.shape_drag.is_none());
         assert_eq!(view.dragging, None);
-        session.execute(Command::Translate {
-            ids: vec![id],
-            dx: 1.0,
-            dy: 0.0,
-        });
-        session.undo();
-        assert_eq!(shape_x(&session, id), moved_x);
-        session.undo();
         assert_eq!(shape_x(&session, id), 100.0);
+        // 释放后也不得补交：一次undo直接撤销最初的AddShape。
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![button(end, false)],
+        );
+        assert_eq!(shape_x(&session, id), 100.0);
+        session.undo();
+        assert!(session.doc().is_empty(), "中断取消不应产生History记录");
     }
 }
 
@@ -1155,6 +1159,582 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
     assert_eq!(inside, Some(ArrowEndpoint::Bound(shape)));
     let outside = v.arrow_endpoint_at(&s, 262.0, 132.0, None);
     assert!(matches!(outside, Some(ArrowEndpoint::Free(_))));
+}
+
+fn shape_bounds(session: &Session, id: ElementId) -> Rect {
+    session
+        .doc()
+        .elements()
+        .get(id)
+        .map_or(Rect::default(), |e| e.bounds())
+}
+
+fn arrow_endpoints(session: &Session, id: ElementId) -> (ArrowEndpoint, ArrowEndpoint) {
+    let mut endpoints = None;
+    if let Some(element) = session.doc().elements().get(id)
+        && let ElementKind::Arrow { start, end, .. } = &element.kind
+    {
+        endpoints = Some((*start, *end));
+    }
+    assert!(endpoints.is_some(), "箭头应存在");
+    endpoints.unwrap_or((
+        ArrowEndpoint::Free(lineto_geom::Point::new(0.0, 0.0)),
+        ArrowEndpoint::Free(lineto_geom::Point::new(0.0, 0.0)),
+    ))
+}
+
+fn shape_draft(view: &CanvasView) -> shape_drag::ShapeDragDraft {
+    assert!(view.shape_drag.is_some(), "应存在形状拖动草稿");
+    view.shape_drag.unwrap_or_else(|| {
+        shape_drag::ShapeDragDraft::new(
+            ElementId(0),
+            Rect::default(),
+            lineto_geom::Point::new(0.0, 0.0),
+            1.0,
+        )
+    })
+}
+
+fn add_shape_bounds(session: &mut Session, bounds: Rect) -> ElementId {
+    session.execute(Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds,
+        style: Style::default(),
+    });
+    session.selection().ids()[0]
+}
+
+fn add_bound_arrow_to_free(
+    session: &mut Session,
+    shape: ElementId,
+    free: lineto_geom::Point,
+) -> ElementId {
+    let before = session.doc().elements().len();
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(shape),
+        end: ArrowEndpoint::Free(free),
+        style: Style::default(),
+    });
+    assert_eq!(
+        session.doc().elements().len(),
+        before + 1,
+        "AddArrow 应添加"
+    );
+    session.selection().ids()[0]
+}
+
+fn key_event(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn shape_drag_creates_draft_previews_and_keeps_document_and_redo_unchanged() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    session.execute(Command::Translate {
+        ids: vec![id],
+        dx: 10.0,
+        dy: 0.0,
+    });
+    session.undo();
+    assert!(session.history().can_redo());
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    let moved = egui::pos2(320.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(moved)],
+    );
+    let draft = shape_draft(&view);
+    assert_eq!(draft.shape_id, id);
+    assert_eq!(draft.original_bounds, Rect::new(100.0, 100.0, 240.0, 164.0));
+    assert_eq!(draft.press_doc, lineto_geom::Point::new(170.0, 132.0));
+    assert_eq!(draft.current_doc, lineto_geom::Point::new(320.0, 132.0));
+    assert_eq!(draft.locked_zoom, 1.0);
+    assert_eq!(
+        draft.preview_bounds(),
+        Rect::new(250.0, 100.0, 390.0, 164.0)
+    );
+    assert_eq!(shape_x(&session, id), 100.0, "拖动中正式文档不得修改");
+    assert!(session.history().can_redo(), "拖动中已有 Redo 不得被清空");
+
+    let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+    });
+    out.textures_delta.clear();
+    let preview_centers: Vec<Pos2> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.width() == 140.0 && r.rect.height() == 64.0 => {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .collect();
+    out.drop_without_applying_deltas();
+    assert!(
+        preview_centers
+            .iter()
+            .any(|c| c.distance(egui::pos2(320.0, 132.0)) < 0.01),
+        "预览应绘制在草稿位置：{preview_centers:?}"
+    );
+    assert!(
+        preview_centers
+            .iter()
+            .all(|c| c.distance(egui::pos2(170.0, 132.0)) > 0.01),
+        "预览不应仍绘制在原始位置：{preview_centers:?}"
+    );
+    assert_eq!(shape_x(&session, id), 100.0, "预览不得修改正式文档");
+
+    // 预览随第二次移动更新。
+    let moved_again = egui::pos2(350.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(moved_again)],
+    );
+    assert_eq!(
+        shape_draft(&view).preview_bounds(),
+        Rect::new(280.0, 100.0, 420.0, 164.0)
+    );
+    // 回到起点释放：零位移不记录历史且保留 Redo。
+    let start = egui::pos2(170.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(start, false)],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(shape_x(&session, id), 100.0);
+    assert!(session.history().can_redo());
+    session.undo();
+    assert!(session.doc().is_empty(), "拖动过程不得写入 History");
+}
+
+#[test]
+fn shape_drag_release_commits_once_with_snap_and_undo_redo_restores_both() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
+    let free = lineto_geom::Point::new(395.0, 132.0);
+    let arrow = add_bound_arrow_to_free(&mut session, b, free);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(320.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.shape_drag.is_some());
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(b), ArrowEndpoint::Free(free))
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert!(view.shape_drag.is_none(), "释放后草稿必须清除");
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(250.0, 100.0, 390.0, 164.0),
+        "释放后形状应在预览最终位置"
+    );
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(b), ArrowEndpoint::Bound(a)),
+        "释放后应按 Engine 规划结果绑定箭头"
+    );
+    assert!(!session.history().can_redo());
+    session.undo();
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(b), ArrowEndpoint::Free(free)),
+        "一次 Undo 应同时恢复形状和箭头"
+    );
+    assert!(session.history().can_redo());
+    session.redo();
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(250.0, 100.0, 390.0, 164.0)
+    );
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(b), ArrowEndpoint::Bound(a)),
+        "一次 Redo 应同时恢复移动与绑定"
+    );
+}
+
+#[test]
+fn shape_drag_zero_displacement_release_adds_no_history() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let moved = egui::pos2(210.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(moved)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(start, false)],
+    );
+    assert_eq!(shape_x(&session, id), 100.0);
+    session.undo();
+    assert!(session.doc().is_empty(), "零位移释放不得写入 History");
+}
+
+#[test]
+fn shape_drag_escape_cancels_without_document_change() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(230.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.shape_drag.is_some());
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![key_event(egui::Key::Escape)],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(shape_x(&session, id), 100.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert_eq!(shape_x(&session, id), 100.0);
+    session.undo();
+    assert!(session.doc().is_empty());
+}
+
+#[test]
+fn shape_drag_focus_loss_cancels_without_document_change() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(230.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.shape_drag.is_some());
+    let mut input = raw_input(vec![]);
+    input.focused = false;
+    ctx.run_ui(input, |ui| {
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            view.show(
+                ui,
+                &mut session,
+                &mut Toolbar {
+                    active: Tool::Select,
+                    ..Default::default()
+                },
+            )
+        });
+    })
+    .drop_without_applying_deltas();
+    assert!(view.shape_drag.is_none());
+    assert_eq!(shape_x(&session, id), 100.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert_eq!(shape_x(&session, id), 100.0);
+    session.undo();
+    assert!(session.doc().is_empty());
+}
+
+#[test]
+fn shape_drag_pointer_gone_cancels_without_document_change() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(230.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.shape_drag.is_some());
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerGone],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(shape_x(&session, id), 100.0);
+    session.undo();
+    assert!(session.doc().is_empty());
+}
+
+#[test]
+fn shape_drag_threshold_uses_locked_zoom_for_wide_and_tall_shapes() {
+    let cases = [
+        // (宽/高, zoom, 自由端到最终轮廓距离, 是否应吸附)
+        (false, 2.0, 10.0, false),
+        (false, 1.0, 10.0, true),
+        (false, 0.5, 20.0, true),
+        (false, 0.5, 30.0, false),
+        (true, 2.0, 10.0, false),
+        (true, 1.0, 10.0, true),
+        (true, 0.5, 20.0, true),
+        (true, 0.5, 30.0, false),
+    ];
+    for (tall, zoom, distance, should_bind) in cases {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        view.zoom = zoom;
+        view.zoom_target = zoom;
+        let mut session = Session::new();
+        let (initial, final_bounds, press_doc, free, b_bounds) = if tall {
+            (
+                Rect::new(0.0, 0.0, 60.0, 240.0),
+                Rect::new(100.0, 100.0, 160.0, 340.0),
+                lineto_geom::Point::new(30.0, 120.0),
+                lineto_geom::Point::new(160.0 + distance, 220.0),
+                Rect::new(600.0, 100.0, 740.0, 340.0),
+            )
+        } else {
+            (
+                Rect::new(0.0, 0.0, 240.0, 60.0),
+                Rect::new(100.0, 100.0, 340.0, 160.0),
+                lineto_geom::Point::new(120.0, 30.0),
+                lineto_geom::Point::new(340.0 + distance, 130.0),
+                Rect::new(600.0, 100.0, 740.0, 160.0),
+            )
+        };
+        let a = add_shape_bounds(&mut session, initial);
+        let b = add_shape_bounds(&mut session, b_bounds);
+        let arrow = add_bound_arrow_to_free(&mut session, b, free);
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+        let start = egui::pos2((press_doc.x * zoom) as f32, (press_doc.y * zoom) as f32);
+        let end_doc = lineto_geom::Point::new(press_doc.x + 100.0, press_doc.y + 100.0);
+        let end = egui::pos2((end_doc.x * zoom) as f32, (end_doc.y * zoom) as f32);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        let draft = shape_draft(&view);
+        assert_eq!(draft.locked_zoom, zoom);
+        assert_eq!(draft.snap_threshold(), 14.0 / zoom);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![button(end, false)],
+        );
+        assert_eq!(shape_bounds(&session, a), final_bounds);
+        let expected_end = if should_bind {
+            ArrowEndpoint::Bound(a)
+        } else {
+            ArrowEndpoint::Free(free)
+        };
+        assert_eq!(
+            arrow_endpoints(&session, arrow),
+            (ArrowEndpoint::Bound(b), expected_end),
+            "tall={tall} zoom={zoom} distance={distance}"
+        );
+    }
+}
+
+#[test]
+fn shape_drag_zoom_change_during_drag_does_not_change_locked_threshold() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 600.0);
+    // 距最终 A 右边界 10：zoom=1 锁定阈值 14 会吸附；若误用拖动后的 zoom=2（阈值 7）不会吸附。
+    let free = lineto_geom::Point::new(400.0, 132.0);
+    let arrow = add_bound_arrow_to_free(&mut session, b, free);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(320.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    let draft = shape_draft(&view);
+    assert_eq!(draft.locked_zoom, 1.0);
+    assert_eq!(draft.snap_threshold(), 14.0);
+    // 拖动期间缩放按钮/滚轮被忽略，外部强制改 zoom 也不改变锁定阈值。
+    view.nudge_zoom(1.25);
+    assert_eq!(view.zoom_target, 1.0);
+    view.zoom = 2.0;
+    view.zoom_target = 2.0;
+    let doc_point = lineto_geom::Point::new(320.0, 132.0);
+    let release_screen = egui::pos2(
+        (doc_point.x * view.zoom) as f32,
+        (doc_point.y * view.zoom) as f32,
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![
+            egui::Event::PointerMoved(release_screen),
+            button(release_screen, false),
+        ],
+    );
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(250.0, 100.0, 390.0, 164.0)
+    );
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(b), ArrowEndpoint::Bound(a)),
+        "提交阈值必须使用 locked_zoom=1 的 14，而不是拖动中变化的 zoom=2"
+    );
 }
 
 #[test]

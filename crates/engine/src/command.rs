@@ -58,6 +58,15 @@ pub enum Command {
         dx: f64,
         dy: f64,
     },
+    /// 平移单个形状并在释放时一次性绑定附近自由箭头端点。
+    ///
+    /// 移动与全部绑定作为一次原子修改写入历史；任一步校验失败都不修改文档。
+    TranslateShapeAndSnap {
+        shape_id: ElementId,
+        dx: f64,
+        dy: f64,
+        snap_threshold: f64,
+    },
     /// 粘贴一批完整元素，整体偏移后分配新标识。
     ///
     /// 元素内部的箭头绑定会按 `remap` 改指向新标识，指向粘贴集合之外的

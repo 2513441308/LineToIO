@@ -2053,3 +2053,542 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
         list_widths.0, list_widths.1
     );
 }
+
+fn app_shape_for_drag(app: &mut LineToIoApp) -> lineto_doc::ElementId {
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: lineto_doc::ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0),
+        style: lineto_doc::Style::default(),
+    });
+    app.session.selection().ids()[0]
+}
+
+fn app_pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn app_drag_shape_to(
+    ctx: &egui::Context,
+    app: &mut LineToIoApp,
+    start: egui::Pos2,
+    end: egui::Pos2,
+) {
+    workspace_frame(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(start),
+            app_pointer_button(start, true),
+        ],
+    )
+    .drop_without_applying_deltas();
+    workspace_frame(ctx, app, vec![egui::Event::PointerMoved(end)]).drop_without_applying_deltas();
+    assert!(app.canvas.is_shape_dragging(), "拖动后应存在形状草稿");
+}
+
+fn app_key(modifiers: egui::Modifiers, key: egui::Key) -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(modifiers),
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        },
+    ]
+}
+
+#[test]
+fn global_actions_cancel_shape_drag_without_dropping_concurrent_operation() {
+    let ctx = egui::Context::default();
+    let start = egui::pos2(370.0, 182.0);
+    let end = egui::pos2(450.0, 182.0);
+
+    // Delete：先取消草稿，再按既有语义删除选中的形状；释放不会补交拖动。
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        app_key(egui::Modifiers::NONE, egui::Key::Delete),
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert!(app.session.doc().is_empty(), "Delete 应照常删除形状");
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(app.session.doc().is_empty(), "释放后不得重新出现/移动形状");
+    app.session.undo();
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0)),
+        "Delete 后 Undo 恢复原位置形状，说明拖动未提交"
+    );
+
+    // Undo：先取消草稿，再撤销此前 AddShape；释放不会补交拖动。
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::Z)).drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert!(app.session.doc().is_empty(), "Undo 应撤销 AddShape");
+    assert!(app.session.history().can_redo());
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(app.session.doc().is_empty(), "Undo 后释放不得提交拖动");
+
+    // Redo：先取消草稿，再重做此前平移；拖动位移不得混入。
+    let mut app = LineToIoApp::new();
+    let id = app_shape_for_drag(&mut app);
+    app.session.execute(lineto_engine::Command::Translate {
+        ids: vec![id],
+        dx: 10.0,
+        dy: 0.0,
+    });
+    app.session.undo();
+    assert!(app.session.history().can_redo());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::Y)).drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    let after_redo = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .map_or(0.0, |e| e.bounds().min_x);
+    assert_eq!(after_redo, 310.0, "Redo 应只恢复此前平移 10");
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    let after_release = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .map_or(0.0, |e| e.bounds().min_x);
+    assert_eq!(after_release, 310.0, "Redo 后释放不得提交拖动");
+    app.session.undo();
+    let after_undo = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .map_or(0.0, |e| e.bounds().min_x);
+    assert_eq!(after_undo, 300.0);
+
+    // New：取消草稿并清空文档；释放不得补交。
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::N)).drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert!(app.session.doc().is_empty(), "New 应创建新空白文档");
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(app.session.doc().is_empty());
+
+    // T 切换文字工具：取消草稿，不修改文档。
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(&ctx, &mut app, start, end);
+    workspace_frame(&ctx, &mut app, app_key(egui::Modifiers::NONE, egui::Key::T))
+        .drop_without_applying_deltas();
+    assert!(!app.canvas.is_shape_dragging());
+    assert!(matches!(app.toolbar.active, Tool::Text));
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .next()
+            .map(|e| e.bounds()),
+        Some(lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0))
+    );
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            app_pointer_button(end, false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .next()
+            .map(|e| e.bounds()),
+        Some(lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0))
+    );
+}
+
+#[test]
+fn open_and_file_context_actions_are_classified_as_cancelling_drag() {
+    assert!(!action_keeps_shape_drag(&Action::Open));
+    assert!(!action_keeps_shape_drag(&Action::New));
+    assert!(!action_keeps_shape_drag(&Action::SaveAs));
+    assert!(!action_keeps_shape_drag(&Action::Delete));
+    assert!(!action_keeps_shape_drag(&Action::Undo));
+    assert!(!action_keeps_shape_drag(&Action::Redo));
+    assert!(!action_keeps_shape_drag(&Action::Help));
+    assert!(!action_keeps_shape_drag(&Action::Commands));
+    assert!(action_keeps_shape_drag(&Action::ZoomIn));
+    assert!(action_keeps_shape_drag(&Action::ZoomOut));
+    assert!(action_keeps_shape_drag(&Action::ResetView));
+    assert!(action_keeps_shape_drag(&Action::Save));
+}
+
+fn app_temp_save_path(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("lineto-ui-save-tests");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{tag}-{}.lto", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn app_saved_shape_bounds(path: &std::path::Path) -> Option<lineto_geom::Rect> {
+    match lineto_io::open(path) {
+        Ok(doc) => doc.elements().iter().next().map(|e| e.bounds()),
+        Err(_) => None,
+    }
+}
+
+fn app_session_shape_bounds(app: &LineToIoApp) -> Option<lineto_geom::Rect> {
+    app.session
+        .doc()
+        .elements()
+        .iter()
+        .next()
+        .map(|e| e.bounds())
+}
+
+struct SavePickerProbe {
+    called: std::rc::Rc<std::cell::Cell<bool>>,
+    saw_dragging: std::rc::Rc<std::cell::Cell<bool>>,
+    current_seen: std::rc::Rc<std::cell::RefCell<Option<std::path::PathBuf>>>,
+}
+
+fn app_install_save_picker(
+    app: &mut LineToIoApp,
+    result: Option<std::path::PathBuf>,
+) -> SavePickerProbe {
+    let called = std::rc::Rc::new(std::cell::Cell::new(false));
+    let saw_dragging = std::rc::Rc::new(std::cell::Cell::new(true));
+    let current_seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let called_capture = std::rc::Rc::clone(&called);
+    let dragging_capture = std::rc::Rc::clone(&saw_dragging);
+    let current_capture = std::rc::Rc::clone(&current_seen);
+    app.save_picker = Some(Box::new(move |current, canvas| {
+        called_capture.set(true);
+        dragging_capture.set(canvas.is_shape_dragging());
+        *current_capture.borrow_mut() = current.map(|p| p.to_path_buf());
+        result.clone()
+    }));
+    SavePickerProbe {
+        called,
+        saw_dragging,
+        current_seen,
+    }
+}
+
+#[test]
+fn save_with_existing_path_keeps_shape_drag_and_saves_formal_document() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let path = app_temp_save_path("existing-path");
+    app.file_path = Some(path.clone());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+
+    app.execute_action(&ctx, Action::Save);
+    assert!(
+        app.canvas.is_shape_dragging(),
+        "已有路径的 Action::Save 不得取消形状草稿"
+    );
+    assert_eq!(
+        app_saved_shape_bounds(&path),
+        Some(original),
+        "保存应写入正式文档，而不是未提交的拖动预览"
+    );
+
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::S)).drop_without_applying_deltas();
+    assert!(
+        app.canvas.is_shape_dragging(),
+        "已有路径的 Ctrl+S 不得取消形状草稿"
+    );
+    assert_eq!(app_saved_shape_bounds(&path), Some(original));
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn save_without_path_cancels_draft_before_picker_and_saves_formal_document() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let path = app_temp_save_path("without-path-success");
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+
+    let mut saw_dragging = None;
+    let mut current_seen = None;
+    let saved = app.save_with_picker(&ctx, false, |current, canvas| {
+        saw_dragging = Some(canvas.is_shape_dragging());
+        current_seen = current.map(|p| p.to_path_buf());
+        Some(path.clone())
+    });
+    assert!(saved);
+    assert_eq!(
+        saw_dragging,
+        Some(false),
+        "无路径 Save 应在调用保存对话框前取消草稿"
+    );
+    assert_eq!(current_seen, None);
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app_saved_shape_bounds(&path), Some(original));
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(450.0, 182.0)),
+            app_pointer_button(egui::pos2(450.0, 182.0), false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(
+        app_session_shape_bounds(&app),
+        Some(original),
+        "对话框返回后释放不得恢复旧草稿并提交拖动"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn cancelled_save_without_path_does_not_restore_draft_or_commit_displacement() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+
+    let mut picker_called = false;
+    let saved = app.save_with_picker(&ctx, false, |current, canvas| {
+        assert!(current.is_none());
+        assert!(
+            !canvas.is_shape_dragging(),
+            "保存对话框调用前草稿必须已经取消"
+        );
+        picker_called = true;
+        None
+    });
+    assert!(!saved);
+    assert!(picker_called);
+    assert!(!app.canvas.is_shape_dragging());
+    assert!(app.file_path.is_none());
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(450.0, 182.0)),
+            app_pointer_button(egui::pos2(450.0, 182.0), false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+    app.session.undo();
+    assert!(app.session.doc().is_empty(), "取消保存后不得提交旧拖动");
+}
+
+#[test]
+fn save_as_cancels_draft_before_picker_for_keyboard_and_action() {
+    let ctx = egui::Context::default();
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let existing = app_temp_save_path("save-as");
+    let cmd_shift = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    app.file_path = Some(existing.clone());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+    let probe = app_install_save_picker(&mut app, None);
+    workspace_frame(&ctx, &mut app, app_key(cmd_shift, egui::Key::S))
+        .drop_without_applying_deltas();
+    assert!(probe.called.get(), "Ctrl+Shift+S 应调用保存选择器");
+    assert!(!probe.saw_dragging.get(), "SaveAs 对话框调用前应取消草稿");
+    assert_eq!(
+        probe.current_seen.borrow().as_deref(),
+        Some(existing.as_path())
+    );
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app.file_path.as_deref(), Some(existing.as_path()));
+    assert!(app.save_picker.is_none());
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(450.0, 182.0)),
+            app_pointer_button(egui::pos2(450.0, 182.0), false),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    app.file_path = Some(existing.clone());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+    let probe = app_install_save_picker(&mut app, None);
+    app.execute_action(&ctx, Action::SaveAs);
+    assert!(probe.called.get(), "Action::SaveAs 应调用保存选择器");
+    assert!(
+        !probe.saw_dragging.get(),
+        "Action::SaveAs 对话框调用前应取消草稿"
+    );
+    assert_eq!(
+        probe.current_seen.borrow().as_deref(),
+        Some(existing.as_path())
+    );
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app.file_path.as_deref(), Some(existing.as_path()));
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+}
+
+#[test]
+fn ctrl_s_and_action_save_share_cancel_semantics_without_path() {
+    let original = lineto_geom::Rect::new(300.0, 150.0, 440.0, 214.0);
+    let cmd = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+    let probe = app_install_save_picker(&mut app, None);
+    workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::S)).drop_without_applying_deltas();
+    assert!(probe.called.get(), "Ctrl+S 应调用保存选择器");
+    assert!(!probe.saw_dragging.get(), "Ctrl+S 对话框调用前应取消草稿");
+    assert!(probe.current_seen.borrow().is_none());
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let _ = app_shape_for_drag(&mut app);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    app_drag_shape_to(
+        &ctx,
+        &mut app,
+        egui::pos2(370.0, 182.0),
+        egui::pos2(450.0, 182.0),
+    );
+    let probe = app_install_save_picker(&mut app, None);
+    app.execute_action(&ctx, Action::Save);
+    assert!(probe.called.get(), "Action::Save 应调用保存选择器");
+    assert!(
+        !probe.saw_dragging.get(),
+        "Action::Save 对话框调用前应取消草稿"
+    );
+    assert!(probe.current_seen.borrow().is_none());
+    assert!(!app.canvas.is_shape_dragging());
+    assert_eq!(app_session_shape_bounds(&app), Some(original));
+}

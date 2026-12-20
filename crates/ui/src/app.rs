@@ -27,6 +27,10 @@ const TOOL_BUTTON_SIZE: f32 = 40.0;
 /// 按钮符号字号相对边长比例。
 const TOOL_GLYPH_RATIO: f32 = 0.45;
 
+#[cfg(test)]
+type TestSavePicker =
+    Box<dyn FnMut(Option<&std::path::Path>, &CanvasView) -> Option<std::path::PathBuf>>;
+
 /// 主应用状态。
 pub struct LineToIoApp {
     session: Session,
@@ -53,6 +57,9 @@ pub struct LineToIoApp {
     file_notice: Option<(String, f64)>,
     /// 上一次已展示的布局告警；只在告警内容变化时写入提示条，避免每帧续期重绘。
     layout_warning_shown: Option<String>,
+    /// 测试用保存对话框注入点；生产路径始终使用系统原生对话框。
+    #[cfg(test)]
+    save_picker: Option<TestSavePicker>,
 }
 
 impl Default for LineToIoApp {
@@ -85,6 +92,8 @@ impl LineToIoApp {
             clipboard: Vec::new(),
             file_notice: None,
             layout_warning_shown: None,
+            #[cfg(test)]
+            save_picker: None,
         }
     }
 
@@ -99,9 +108,26 @@ impl LineToIoApp {
 
     /// 保存到当前路径；没有路径时走另存为。返回是否真的写盘。
     fn save(&mut self, ctx: &egui::Context, save_as: bool) -> bool {
-        let target = match (&self.file_path, save_as) {
-            (Some(path), false) => Some(path.clone()),
-            _ => crate::file_dialog_save(self.file_path.as_deref()),
+        #[cfg(test)]
+        if let Some(mut picker) = self.save_picker.take() {
+            return self.save_with_picker(ctx, save_as, |current, canvas| picker(current, canvas));
+        }
+        self.save_with_picker(ctx, save_as, |current, _| crate::file_dialog_save(current))
+    }
+
+    /// 统一保存入口：需要弹保存对话框时，先取消形状拖动草稿再调用选择器。
+    fn save_with_picker(
+        &mut self,
+        ctx: &egui::Context,
+        save_as: bool,
+        pick_save: impl FnOnce(Option<&std::path::Path>, &CanvasView) -> Option<std::path::PathBuf>,
+    ) -> bool {
+        let needs_dialog = save_as || self.file_path.is_none();
+        let target = if needs_dialog {
+            self.canvas.cancel_shape_drag();
+            pick_save(self.file_path.as_deref(), &self.canvas)
+        } else {
+            self.file_path.clone()
         };
         let Some(path) = target else {
             return false; // 用户取消对话框
@@ -127,6 +153,7 @@ impl LineToIoApp {
 
     /// 打开文件并替换当前文档。
     fn open(&mut self, ctx: &egui::Context) {
+        self.canvas.cancel_shape_drag();
         let Some(path) = crate::file_dialog_open() else {
             return;
         };
@@ -149,6 +176,7 @@ impl LineToIoApp {
 
     /// 新建空白画布。不清空文件路径之外的东西：撤销历史和选择随文档一起重置。
     fn new_document(&mut self, ctx: &egui::Context) {
+        self.canvas.cancel_shape_drag();
         self.session.load(lineto_doc::Document::new());
         self.canvas.reset_view();
         self.file_path = None;
@@ -323,6 +351,9 @@ impl LineToIoApp {
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
         if !action.enabled(&self.session, self.canvas.text_editor.is_open()) {
             return;
+        }
+        if !action_keeps_shape_drag(&action) {
+            self.canvas.cancel_shape_drag();
         }
         let return_focus = self
             .canvas
@@ -776,6 +807,13 @@ fn color32(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
+fn action_keeps_shape_drag(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::ZoomIn | Action::ZoomOut | Action::ResetView | Action::Save
+    )
+}
+
 impl eframe::App for LineToIoApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.ensure_fonts(ui.ctx());
@@ -815,6 +853,15 @@ impl LineToIoApp {
             && !ctx.egui_wants_keyboard_input()
         {
             ctx.input(|i| {
+                let context_changes = i.key_pressed(egui::Key::T)
+                    || i.key_pressed(egui::Key::V)
+                    || i.key_pressed(egui::Key::Delete)
+                    || i.key_pressed(egui::Key::Backspace)
+                    || (i.modifiers.command
+                        && (i.key_pressed(egui::Key::Z) || i.key_pressed(egui::Key::Y)));
+                if context_changes {
+                    self.canvas.cancel_shape_drag();
+                }
                 if i.key_pressed(egui::Key::T) {
                     self.toolbar.active = Tool::Text;
                 }
@@ -861,9 +908,11 @@ impl LineToIoApp {
                 self.copy_selection();
             }
             if paste {
+                self.canvas.cancel_shape_drag();
                 self.paste_clipboard();
             }
             if select_all {
+                self.canvas.cancel_shape_drag();
                 let all: Vec<_> = self.session.doc().elements().iter().map(|e| e.id).collect();
                 self.session.selection_mut().set(all);
             }

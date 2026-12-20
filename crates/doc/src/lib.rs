@@ -22,4 +22,4 @@ pub use id::{ElementId, IdGen};
 pub use store::ElementStore;
 
 mod outline;
-pub use outline::boundary_point;
+pub use outline::{OutlineProximity, boundary_point, outline_proximity};

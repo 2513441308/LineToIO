@@ -9,6 +9,7 @@
 | `issues/` | 问题登记与根因报告 | `YYYY-MM-DD-<主题>.md` | `assets/incident.md`、`assets/cause.md` |
 | `handoff/` | 任务交接：当前状态、已完成、下一步 | `YYYY-MM-DD-<主题>.md` | `assets/handoff.md` |
 | `data/` | 实测数据、调研原始结果、CSV 表格 | `YYYY-MM-DD-<批次>/` 每批一个目录，内含 `README.md` | 无固定模板 |
+| `architecture/` | 经过代码核验的系统架构说明 | `system-architecture.md` 等 | 无固定模板 |
 
 ## 规则
 
@@ -38,6 +39,7 @@
 | `proposals/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已完成（release 目视待验） |
 | `proposals/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已确认并已执行 |
 | `proposals/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复与像素级回归 | 已确认并已执行 |
+| `proposals/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版） | 已确认设计基线，待人工批准进入阶段 3（未实现） |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
@@ -70,3 +72,8 @@
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |
 | `data/` | `2026-12-17-stage0-egui/` 阶段 0 验证批次 | 待补验证结果 |
 | `data/` | `2026-12-20-inline-bold-overlap-edit-origin/` 修复前后真实窗口像素对比数据 | 已归档 |
+
+## 架构文档
+
+- [系统架构现状](architecture/system-architecture.md)：基于 `b35119d` 核验的 workspace/crate 职责、依赖图、启动与每帧流程、UI/Engine/Document 数据流、Command/History/事务机制、Render/UI 边界、历史提交核验与文档状态审计建议。
+- 说明见 [architecture/README.md](architecture/README.md)。架构图中实线为现状，虚线或标注「建议·未实现」为设计建议。

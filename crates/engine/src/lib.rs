@@ -11,6 +11,7 @@
 mod command;
 mod history;
 mod session;
+mod snap;
 
 pub use command::Command;
 pub use history::History;

@@ -124,6 +124,16 @@ impl Session {
         if !grouped {
             self.end_translation();
         }
+        if let Command::TranslateShapeAndSnap {
+            shape_id,
+            dx,
+            dy,
+            snap_threshold,
+        } = &command
+        {
+            self.execute_translate_shape_and_snap(*shape_id, *dx, *dy, *snap_threshold);
+            return;
+        }
         if !self.changes_document(&command) {
             return;
         }
@@ -276,8 +286,61 @@ impl Session {
                 }
             }
             Command::Paste { elements, dx, dy } => self.paste(&elements, dx, dy),
+            Command::TranslateShapeAndSnap { .. } => {}
         }
     }
+
+    /// 复合命令专用路径：校验、规划、临时文档应用、最终校验全部通过后一次记录并替换。
+    fn execute_translate_shape_and_snap(
+        &mut self,
+        shape_id: ElementId,
+        dx: f64,
+        dy: f64,
+        snap_threshold: f64,
+    ) {
+        if !dx.is_finite() || !dy.is_finite() || !snap_threshold.is_finite() || snap_threshold < 0.0
+        {
+            return;
+        }
+        let Some(original_bounds) =
+            self.doc
+                .elements()
+                .get(shape_id)
+                .and_then(|element| match &element.kind {
+                    lineto_doc::ElementKind::Shape { bounds, .. } => Some(*bounds),
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        let final_bounds = offset_rect(original_bounds, dx, dy);
+        if final_bounds == original_bounds {
+            return;
+        }
+        let Some(plan) =
+            crate::snap::plan_reverse_snap(&self.doc, shape_id, final_bounds, snap_threshold)
+        else {
+            return;
+        };
+        let mut final_doc = self.doc.clone();
+        let Some(element) = final_doc.elements_mut().get_mut(shape_id) else {
+            return;
+        };
+        let lineto_doc::ElementKind::Shape { bounds, .. } = &mut element.kind else {
+            return;
+        };
+        *bounds = final_bounds;
+        if !crate::snap::apply_plan(&mut final_doc, &plan) {
+            return;
+        }
+        let affected = plan.affected_arrows();
+        if !crate::snap::validate_affected_arrows(&final_doc, &affected) {
+            return;
+        }
+        self.history.record(self.doc.clone());
+        self.doc = final_doc;
+    }
+
     fn add_arrow(
         &mut self,
         start: ArrowEndpoint,
@@ -358,6 +421,7 @@ impl Session {
                 }
             }),
             Command::Paste{elements,dx,dy}=>!elements.is_empty()&&dx.is_finite()&&dy.is_finite(),
+            Command::TranslateShapeAndSnap { .. } => false,
         }
     }
 
