@@ -587,6 +587,38 @@ fn inline_editing_keeps_font_picker_reachable() {
     out.drop_without_applying_deltas();
 }
 #[test]
+fn bold_inline_editing_keeps_layout_clean_without_sticky_notice() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let bold = lineto_doc::Style {
+        font_weight: lineto_doc::FontWeight::Bold,
+        ..Default::default()
+    };
+    app.canvas.text_editor.begin(
+        None,
+        lineto_geom::Rect::new(350.0, 180.0, 600.0, 340.0),
+        "1111".into(),
+        bold,
+    );
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0));
+    for _ in 0..6 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.show_contents(ui),
+        )
+        .drop_without_applying_deltas();
+    }
+    let warning = ctx
+        .data(|d| d.get_temp::<Option<String>>(egui::Id::new("ui_layout_warning")))
+        .flatten();
+    assert!(warning.is_none(), "编辑态不应报告布局越界: {warning:?}");
+    assert!(app.file_notice.is_none(), "无布局告警时不应常驻提示条");
+}
+#[test]
 fn arrow_tool_overrides_old_selection_and_shows_only_arrow_properties() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();

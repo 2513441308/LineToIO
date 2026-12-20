@@ -51,6 +51,8 @@ pub struct LineToIoApp {
     clipboard: Vec<lineto_doc::Element>,
     /// 最近一次文件操作的提示，显示在底栏并自动消失。
     file_notice: Option<(String, f64)>,
+    /// 上一次已展示的布局告警；只在告警内容变化时写入提示条，避免每帧续期重绘。
+    layout_warning_shown: Option<String>,
 }
 
 impl Default for LineToIoApp {
@@ -82,6 +84,7 @@ impl LineToIoApp {
             file_path: None,
             clipboard: Vec::new(),
             file_notice: None,
+            layout_warning_shown: None,
         }
     }
 
@@ -786,12 +789,16 @@ impl LineToIoApp {
     fn show_contents(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         crate::ui_style::install(&ctx);
+        crate::ui_diagnostics::begin_frame(&ctx);
         if let Some(loader) = &mut self.font_loader {
             loader.poll(&ctx);
             for e in self.session.doc().elements().iter() {
                 if matches!(&e.kind, lineto_doc::ElementKind::Shape{text,..}|lineto_doc::ElementKind::Text{text,..} if !text.is_empty())
                 {
                     loader.request(e.style.font_family, &ctx);
+                    if e.style.font_weight == lineto_doc::FontWeight::Bold {
+                        loader.request_bold(e.style.font_family, &ctx);
+                    }
                 }
             }
             self.font_warning = loader.warning.clone();
@@ -922,13 +929,17 @@ impl LineToIoApp {
         if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("zoom_rect"))) {
             regions.push((crate::ui_diagnostics::Region::BottomControls, rect));
         }
-        let layout_warning = crate::ui_diagnostics::check_layout(
-            &ctx,
-            &regions,
-            crate::ui_style::PANEL_WIDTH + 32.0,
-        );
-        if let Some(warning) = layout_warning {
-            self.file_notice = Some((warning, ctx.input(|i| i.time)));
+        let layout_warning =
+            crate::ui_diagnostics::audit_frame(&ctx, crate::ui_style::PANEL_WIDTH + 32.0);
+        match layout_warning {
+            // 同一告警持续存在时不能每帧刷新时间戳，否则提示条的定时重绘会形成无限循环。
+            Some(warning) => {
+                if self.layout_warning_shown.as_deref() != Some(warning.as_str()) {
+                    self.layout_warning_shown = Some(warning.clone());
+                    self.file_notice = Some((warning, ctx.input(|i| i.time)));
+                }
+            }
+            None => self.layout_warning_shown = None,
         }
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
@@ -951,13 +962,19 @@ impl LineToIoApp {
             if let Some(family) = self.style_editor.take_font_request() {
                 loader.request(family, &ctx);
             }
-            if let Some(family) = self.style_editor.draft_font()
-                && family != lineto_doc::FontFamily::Sans
-            {
-                loader.request(family, &ctx);
+            if let Some((family, weight)) = self.style_editor.draft_font() {
+                if family != lineto_doc::FontFamily::Sans {
+                    loader.request(family, &ctx);
+                }
+                if weight == lineto_doc::FontWeight::Bold {
+                    loader.request_bold(family, &ctx);
+                }
             }
             if let Some((_, style)) = self.canvas.text_editor.properties_mut() {
                 loader.request(style.font_family, &ctx);
+                if style.font_weight == lineto_doc::FontWeight::Bold {
+                    loader.request_bold(style.font_family, &ctx);
+                }
             }
         }
     }

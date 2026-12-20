@@ -1,5 +1,5 @@
 //! 明确确认/取消的原生多行文字草稿，编辑期间不修改文档。
-use lineto_doc::{ElementId, FontWeight, Style, TextAlign, TextRun, TextStyle};
+use lineto_doc::{ElementId, Style, TextAlign, TextRun, TextStyle};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
 
@@ -263,7 +263,7 @@ impl TextEditor {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
-                    layout_runs(
+                    crate::fonts::CanvasText::layout_runs(
                         ui.painter(),
                         text.as_str(),
                         &d.text_runs,
@@ -285,18 +285,18 @@ impl TextEditor {
                     .vertical_align(egui::Align::Center)
                     .layouter(&mut layouter)
                     .show(ui);
-                if style.font_weight == FontWeight::Bold {
-                    // TextEdit 只画基础字形；粗体通过统一 TextRenderer 补叠画，
-                    // 保证编辑态和成品态使用同一套字重效果。
-                    crate::fonts::TextRenderer::paint_overlay(
-                        ui.painter(),
-                        out.galley_pos,
-                        out.galley.clone(),
-                        style,
-                        text_color(style),
-                        zoom,
-                    );
-                }
+                // TextEdit 只负责正文基础字形；粗体沿用画布同一套偏移叠画，
+                // 常规字重不追加任何绘制，避免编辑态出现重复叠字。
+                crate::fonts::CanvasText::paint_bold_runs(
+                    ui.painter(),
+                    out.galley_pos,
+                    &out.galley,
+                    &d.text,
+                    &d.text_runs,
+                    style,
+                    zoom,
+                    out.galley.job.wrap.max_width,
+                );
                 if let Some(range) = out.cursor_range {
                     let selected = range.as_sorted_char_range();
                     let start: usize = selected.start.into();
@@ -327,7 +327,7 @@ pub(super) fn paint(
     style: Style,
     zoom: f32,
 ) {
-    paint_runs(painter, rect, text, &[], style, zoom);
+    crate::fonts::CanvasText::paint_runs(painter, rect, text, &[], style, zoom);
 }
 
 pub(super) fn paint_runs(
@@ -338,32 +338,7 @@ pub(super) fn paint_runs(
     style: Style,
     zoom: f32,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    let rect = rect.shrink(8.0 * zoom);
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
-    }
-    let color = text_color(style);
-    let galley = layout_runs(painter, text, runs, style, zoom, rect.width());
-    let x = match style.text_align {
-        TextAlign::Left => rect.min.x - galley.rect.min.x,
-        TextAlign::Center => rect.center().x - galley.rect.center().x,
-        TextAlign::Right => rect.max.x - galley.rect.max.x,
-    };
-    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    crate::fonts::TextRenderer::paint_galley(
-        &clipped,
-        egui::pos2(
-            x,
-            rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
-        ),
-        galley,
-        style,
-        color,
-        zoom,
-    );
+    crate::fonts::CanvasText::paint_runs(painter, rect, text, runs, style, zoom);
 }
 
 fn horizontal(style: Style) -> egui::Align {
@@ -381,77 +356,11 @@ fn text_color(style: Style) -> egui::Color32 {
         style.text_color[3],
     )
 }
-fn layout_runs(
-    painter: &egui::Painter,
-    text: &str,
-    runs: &[TextRun],
-    style: Style,
-    zoom: f32,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    if runs.is_empty() {
-        return crate::fonts::TextRenderer::layout(painter, text, style, zoom, width);
-    }
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    let char_count = text.chars().count();
-    let mut cursor = 0;
-    let chars: Vec<char> = text.chars().collect();
-    let mut boundaries: Vec<usize> = runs
-        .iter()
-        .flat_map(|run| [run.start.min(char_count), run.end.min(char_count)])
-        .collect();
-    boundaries.push(0);
-    boundaries.push(char_count);
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    for pair in boundaries.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end {
-            continue;
-        }
-        let mut run_style = style;
-        let mut matched = None;
-        for run in runs {
-            if run.start <= start && run.end >= end {
-                matched = Some(run.style);
-                break;
-            }
-        }
-        if let Some(over) = matched {
-            if let Some(family) = over.font_family {
-                run_style.font_family = family;
-            }
-            if let Some(size) = over.font_size {
-                run_style.font_size = size;
-            }
-            if let Some(weight) = over.font_weight {
-                run_style.font_weight = weight;
-            }
-        }
-        let piece: String = chars[start..end].iter().collect();
-        let mut format =
-            egui::TextFormat::simple(crate::fonts::font_id(run_style, zoom), text_color(style));
-        if run_style.font_weight == FontWeight::Bold {
-            let r = crate::fonts::TextRenderer::bold_overlay_strength(run_style, zoom);
-            format.extra_letter_spacing = r * 0.35;
-        }
-        job.append(&piece, 0.0, format);
-        cursor = end;
-    }
-    if cursor < char_count {
-        let piece: String = chars[cursor..char_count].iter().collect();
-        let format =
-            egui::TextFormat::simple(crate::fonts::font_id(style, zoom), text_color(style));
-        job.append(&piece, 0.0, format);
-    }
-    job.halign = horizontal(style);
-    painter.layout_job(job)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lineto_doc::FontWeight;
     #[test]
     fn native_text_input_stays_draft_until_confirmed_and_cancel_is_empty() {
         let ctx = egui::Context::default();

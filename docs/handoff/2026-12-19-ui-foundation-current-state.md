@@ -1,0 +1,51 @@
+# 任务交接 · UI 基础层改造当前状态
+
+- 日期：2026-12-19
+- 替代：`docs/handoff/2026-12-17-current-state.md`
+- 分支：`feat/font-picker`
+- 基线提交：`f098d57`
+- 关联草案：`docs/proposals/2026-12-19-ui-foundation-stage.md`
+- 关联变更记录：`docs/changes/2026-12-19-ui-foundation-in-progress.md`
+
+## 已确认目标、用户原话与待决事项
+
+当前继续执行已确认的“全局 UI 布局与绘制控制系统”方案，并按顺序完成：
+
+1. 修复 `Card::show_geometry` 的绘制结束问题。
+2. 拆分 UI 文字和 Canvas 文字入口。
+3. 统一粗体渲染策略。
+4. 消除编辑态文字重复绘制。
+
+用户新增执行约束：每轮必须有实际代码、诊断证据或测试结果；不得反复检查已确认路径；分析不超过 5 分钟；15 分钟无实际进展立即止损并输出已确认事实、尝试方案、失败原因、最可能方案和下一步最小验证动作。
+
+## 项目或交付单元、基线、改动归属与边界
+
+- 当前工作区未提交改动：`crates/ui/src/ui_diagnostics.rs`、`crates/ui/src/style_editor.rs`、`crates/ui/src/style_controls.rs`、`crates/ui/src/ui_style.rs`、`crates/ui/src/app.rs`、`.gitignore`。
+- `.codex/` 未跟踪，不读取、不修改、不提交。
+- 不修改文档数据模型和文件格式，不修改无关画布功能，不重置工作区。
+- 只做必要定向测试；不做默认全量回归。
+
+## 已完成和证据位置
+
+- 布局诊断及负向测试：`crates/ui/src/ui_diagnostics.rs`、`docs/changes/2026-12-19-ui-foundation-in-progress.md`。
+- 属性面板固定分区、独立滚动视口、非覆盖式滚动条、固定页脚：`crates/ui/src/style_editor.rs`、`crates/ui/src/ui_style.rs`、`crates/ui/src/style_controls.rs`。
+- 上一轮定向测试和 `cargo check` 已记录在变更记录中，但本轮未重复运行。
+- 当前未提交，未建立完成清单，未执行自动提交或推送。
+
+## 失败尝试与已排除原因
+
+- 已确认不能仅用 `UiBuilder::max_rect` 声称硬边界；egui 中 `max_rect` 是软约束，因此当前以 `allocated/content/actual/clip` 诊断真实越界。
+- 已确认滚动裁剪不能代替布局检查；当前诊断和布局分区分开处理。
+- 已确认重复文字不能仅按单帧绘制次数判断；当前按逻辑文字 ID、绘制所有者和绘制用途记录。
+
+## 下一步、负责人及通过条件
+
+按顺序执行，不得并行展开：
+
+1. 修改 `Card::show_geometry`，确保 `prepared.end(ui)` 完成卡片背景、边框、阴影绘制；运行属性面板、最小窗口和诊断定向测试。
+2. 拆分 UI Text / Canvas Text 入口，保留共享字体加载与布局基础。
+3. 统一粗体为单一策略，消除 `TextEdit` 正文与 `paint_overlay` 的重复叠画。
+4. 运行最终 `cargo check --locked -p lineto-ui`、本次涉及模块定向测试、布局诊断负向测试；启动最新构建并核对进程路径、构建版本和用户场景。
+5. 每完成一项立即更新变更记录，写清修改文件、修改内容、行为差异、测试命令和结果。
+
+通过条件：四项代码问题均有实际修改和定向证据；运行版本与路径核验完成；未完成或未验证项明确列出，不能把编译通过当作功能完成。

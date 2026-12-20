@@ -21,3 +21,5 @@
   - `2026-12-18-hook-policy.md` 钩子策略定为 A：只启用提交门禁
   - `2026-12-18-panel-layout.md` 属性面板与底部工具条自适应布局
   - `2026-12-18-save-open-clipboard.md` 保存/打开与复制粘贴、框选
+  - `2026-12-19-ui-foundation-in-progress.md` UI 基础层改造当前变更记录
+  - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复

@@ -3,7 +3,7 @@ use crate::canvas::text_editor::TextAction;
 use crate::toolbar::Tool;
 #[path = "property_context.rs"]
 mod property_context;
-use lineto_doc::{ElementId, FontFamily, Style, TextStyle};
+use lineto_doc::{ElementId, FontFamily, FontWeight, Style, TextStyle};
 use property_context::{PropertyContext, PropertyKind};
 #[path = "style_controls.rs"]
 mod controls;
@@ -17,12 +17,19 @@ pub(crate) const BOTTOM_BAR_RESERVE: f32 = 72.0;
 /// 滚动区的最小高度，窗口再小也保留这么多可滚动内容。
 const MIN_SCROLL_HEIGHT: f32 = 80.0;
 /// `ui_style::frame()` 的上下内边距（16×2）加描边宽度（1×2）。
-const FRAME_VERTICAL_MARGINS: f32 = 34.0;
 /// 底部固定区（分隔线、说明、按钮行、可选的快捷键提示）高度的上一帧实测值。
 ///
-/// 首帧还没有实测值时用一个偏大的估计，宁可滚动区略小，也不让面板压到底部工具条。
-fn footer_height_id() -> egui::Id {
-    egui::Id::new("object_properties_footer_height")
+/// 编辑态多一行快捷键提示，两种状态分别记实测值，首帧用偏大的估计兜底。
+fn footer_height_id(editing: bool) -> egui::Id {
+    egui::Id::new(if editing {
+        "object_properties_footer_height_editing"
+    } else {
+        "object_properties_footer_height"
+    })
+}
+/// 标题区高度的上一帧实测值：标题换行或字体提示变长时由实测值撑开。
+fn header_height_id() -> egui::Id {
+    egui::Id::new("object_properties_header_height")
 }
 fn applied_at_id() -> egui::Id {
     egui::Id::new("object_properties_applied_at")
@@ -65,11 +72,11 @@ impl StyleEditor {
         }
         self.open = context != PropertyContext::None;
     }
-    pub fn draft_font(&self) -> Option<FontFamily> {
+    pub fn draft_font(&self) -> Option<(FontFamily, FontWeight)> {
         self.context
             .kind()
             .filter(|kind| *kind != PropertyKind::Arrow)
-            .map(|_| self.draft.font_family)
+            .map(|_| (self.draft.font_family, self.draft.font_weight))
     }
     pub fn preview(&self) -> Option<(ElementId, Style)> {
         (self.open && self.draft != self.original)
@@ -129,19 +136,29 @@ impl StyleEditor {
             .data(|d| d.get_temp::<f64>(applied_at_id()))
             .filter(|at| now - *at < 1.5);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
-        // 本帧面板可用的纵向空间：从窗口底减去底部工具条预留带。
-        // 面板顶部已由 fixed_pos 固定，滚动区只能吃掉其余部分。
-        let available =
-            (ctx.content_rect().bottom() - BOTTOM_BAR_RESERVE - PANEL_TOP - FRAME_VERTICAL_MARGINS)
-                .max(MIN_SCROLL_HEIGHT + 64.0);
-        // 底部固定区高度取上一帧实测值；首帧按两行说明加按钮行估计。
+        // 面板外框、标题、滚动视口和页脚使用同一份几何。
+        // 标题与页脚固定，中间内容区独立滚动，滚动条占用独立宽度。
+        let frame_margin = crate::ui_style::frame().total_margin();
+        let content_width = crate::ui_style::PANEL_WIDTH;
+        let content_height = (ctx.content_rect().bottom()
+            - BOTTOM_BAR_RESERVE
+            - PANEL_TOP
+            - frame_margin.top
+            - frame_margin.bottom)
+            .max(MIN_SCROLL_HEIGHT + 132.0);
         let footer_height = ctx
-            .data(|d| d.get_temp::<f32>(footer_height_id()))
-            .unwrap_or(if is_editing { 96.0 } else { 78.0 });
+            .data(|d| d.get_temp::<f32>(footer_height_id(is_editing)))
+            .unwrap_or(if is_editing { 132.0 } else { 104.0 });
         let header_height = ctx
-            .data(|d| d.get_temp::<f32>(egui::Id::new("object_properties_header_height")))
-            .unwrap_or(44.0);
-        let scroll_height = (available - header_height - footer_height).max(MIN_SCROLL_HEIGHT);
+            .data(|d| d.get_temp::<f32>(header_height_id()))
+            .unwrap_or(56.0);
+        let scrollbar_width = ctx
+            .style_of(egui::Theme::Light)
+            .spacing
+            .scroll
+            .allocated_width()
+            .max(0.0);
+        let viewport_width = (content_width - scrollbar_width).max(1.0);
 
         // 面板低于菜单浮层（菜单用 Foreground），否则展开主菜单时会被面板盖住半截。
         egui::Area::new(egui::Id::new("object_properties"))
@@ -149,101 +166,271 @@ impl StyleEditor {
             .fixed_pos(egui::pos2(12.0, PANEL_TOP))
             .movable(false)
             .show(ctx, |ui| {
-                crate::ui_style::Card::new()
-                    .width(crate::ui_style::PANEL_WIDTH)
-                    .show(ui, |ui| {
-                        let header_top = ui.min_rect().top();
-                        ui.strong(if is_editing {
-                            "编辑文字"
-                        } else {
-                            match self.context.kind() {
-                                Some(PropertyKind::Arrow) => "箭头",
-                                Some(PropertyKind::Text) => "文字",
-                                _ => "图形",
-                            }
-                        });
-                        ui.label(if is_editing {
-                            target.map_or_else(
-                                || "新建文字".into(),
-                                |id| {
-                                    session
-                                        .doc()
-                                        .elements()
-                                        .get(id)
-                                        .map(|e| format!("编辑 {}", e.display_name()))
-                                        .unwrap_or_else(|| format!("编辑对象 #{}", id.0))
+                let (card, geometry) = crate::ui_style::Card::new()
+                    .width(content_width)
+                    .height(content_height)
+                    .show_geometry(ui, |ui, geometry| {
+                        let content_rect = geometry.content;
+                        let header_rect = egui::Rect::from_min_size(
+                            content_rect.min,
+                            egui::vec2(content_rect.width(), header_height),
+                        );
+                        let footer_rect = egui::Rect::from_min_max(
+                            egui::pos2(content_rect.min.x, content_rect.max.y - footer_height),
+                            content_rect.max,
+                        );
+                        let scroll_rect = egui::Rect::from_min_max(
+                            // 标题、视口和页脚严格分区；滚动区不得侵入页脚。
+                            egui::pos2(content_rect.min.x, header_rect.max.y + 4.0),
+                            egui::pos2(content_rect.max.x, footer_rect.min.y - 4.0),
+                        );
+                        let header_actual = ui
+                            .scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(header_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                                |ui| {
+                                    ui.set_clip_rect(header_rect);
+                                    ui.strong(if is_editing {
+                                        "编辑文字"
+                                    } else {
+                                        match self.context.kind() {
+                                            Some(PropertyKind::Arrow) => "箭头",
+                                            Some(PropertyKind::Text) => "文字",
+                                            _ => "图形",
+                                        }
+                                    });
+                                    ui.label(if is_editing {
+                                        target.map_or_else(
+                                            || "新建文字".into(),
+                                            |id| {
+                                                session
+                                                    .doc()
+                                                    .elements()
+                                                    .get(id)
+                                                    .map(|e| format!("编辑 {}", e.display_name()))
+                                                    .unwrap_or_else(|| {
+                                                        format!("编辑对象 #{}", id.0)
+                                                    })
+                                            },
+                                        )
+                                    } else {
+                                        target
+                                            .and_then(|id| session.doc().elements().get(id))
+                                            .map(|e| e.display_name().to_owned())
+                                            .unwrap_or_else(|| self.context.title())
+                                    });
+                                    ui.min_rect()
                                 },
                             )
-                        } else {
-                            target
-                                .and_then(|id| session.doc().elements().get(id))
-                                .map(|e| e.display_name().to_owned())
-                                .unwrap_or_else(|| self.context.title())
-                        });
-                        let header_height = ui.min_rect().bottom() - header_top;
-                        egui::ScrollArea::vertical()
-                            .max_height(scroll_height)
-                            .show(ui, |ui| {
-                                controls::show(
-                                    ui,
-                                    style,
-                                    if is_editing {
-                                        PropertyKind::Text
-                                    } else {
-                                        self.context.kind().unwrap_or(PropertyKind::Shape)
-                                    },
-                                    fonts,
-                                    &mut requested,
-                                    selection_style,
-                                );
-                            });
-                        let footer_top = ui.min_rect().bottom();
-                        ui.separator();
-                        // 字体状态放在固定页脚：放进滚动区会随加载完成消失，
-                        // 让下方的应用/取消整体上移，用户按下的位置就落空了。
-                        // 固定单行高度：换行会让页脚变高、按钮位移。
-                        let status = match font_warning {
-                            Some(warning) => egui::RichText::new(warning)
-                                .size(lineto_theme::Theme::light().typography.ui_small)
-                                .color(ui.visuals().warn_fg_color),
-                            None if applied_at.is_some() => egui::RichText::new("已应用")
-                                .size(lineto_theme::Theme::light().typography.ui_small)
-                                .color(ui.visuals().selection.stroke.color),
-                            None => egui::RichText::new(if is_editing {
-                                "图内直接输入 · Enter 换行"
-                            } else {
-                                "调整先预览，应用后生效"
-                            })
-                            .size(lineto_theme::Theme::light().typography.ui_small),
-                        };
-                        ui.add(egui::Label::new(status).truncate());
-                        ui.horizontal(|ui| {
-                            let width = (crate::ui_style::PANEL_WIDTH - 8.0) / 2.0;
-                            apply = crate::ui_style::button(
-                                ui,
-                                if is_editing { "完成" } else { "应用" },
-                                true,
-                                egui::vec2(width, 32.0),
+                            .inner;
+
+                        let scroll_output = ui
+                            .scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(scroll_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                                |ui| {
+                                    ui.set_clip_rect(scroll_rect);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("object_properties_scroll")
+                                        .max_width(scroll_rect.width())
+                                        .max_height(scroll_rect.height())
+                                        .min_scrolled_width(0.0)
+                                        .min_scrolled_height(0.0)
+                                        .auto_shrink([false, false])
+                                        .animated(false)
+                                        .show(ui, |ui| {
+                                            ui.set_width(viewport_width);
+                                            controls::show(
+                                                ui,
+                                                style,
+                                                if is_editing {
+                                                    PropertyKind::Text
+                                                } else {
+                                                    self.context
+                                                        .kind()
+                                                        .unwrap_or(PropertyKind::Shape)
+                                                },
+                                                fonts,
+                                                &mut requested,
+                                                selection_style,
+                                            );
+                                        })
+                                },
                             )
-                            .clicked();
-                            cancel =
-                                crate::ui_style::button(ui, "取消", false, egui::vec2(width, 32.0))
-                                    .clicked();
-                        });
-                        if is_editing {
-                            ui.small("Ctrl+Enter 完成 · Escape 取消");
-                        }
-                        let footer_height = ui.min_rect().bottom() - footer_top;
-                        let panel_rect = ui.min_rect();
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(footer_height_id(), footer_height);
-                            d.insert_temp(
-                                egui::Id::new("object_properties_header_height"),
-                                header_height,
-                            );
-                            d.insert_temp(egui::Id::new("object_properties_rect"), panel_rect);
-                        });
+                            .inner;
+                        let viewport_actual = scroll_output.inner_rect;
+                        let bar_visible =
+                            scroll_output.content_size.y > viewport_actual.height() + 0.5;
+                        let scrollbar_allocated = egui::Rect::from_min_max(
+                            egui::pos2(viewport_actual.max.x, scroll_rect.min.y),
+                            scroll_rect.max,
+                        );
+                        let scrollbar_actual = if bar_visible {
+                            scrollbar_allocated
+                        } else {
+                            egui::Rect::from_min_max(
+                                egui::pos2(scroll_rect.max.x, scroll_rect.min.y),
+                                scroll_rect.max,
+                            )
+                        };
+
+                        let footer_actual = ui
+                            .scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(footer_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                                |footer_ui| {
+                                    footer_ui.set_clip_rect(footer_rect);
+                                    footer_ui.separator();
+                                    let status = match font_warning {
+                                        Some(warning) => egui::RichText::new(warning)
+                                            .size(lineto_theme::Theme::light().typography.ui_small)
+                                            .color(footer_ui.visuals().warn_fg_color),
+                                        None if applied_at.is_some() => {
+                                            egui::RichText::new("已应用")
+                                                .size(
+                                                    lineto_theme::Theme::light()
+                                                        .typography
+                                                        .ui_small,
+                                                )
+                                                .color(footer_ui.visuals().selection.stroke.color)
+                                        }
+                                        None => egui::RichText::new(if is_editing {
+                                            "图内直接输入 · Enter 换行"
+                                        } else {
+                                            "调整先预览，应用后生效"
+                                        })
+                                        .size(lineto_theme::Theme::light().typography.ui_small),
+                                    };
+                                    footer_ui.add(egui::Label::new(status).truncate());
+                                    footer_ui.horizontal(|ui| {
+                                        let width = (viewport_width - 8.0) / 2.0;
+                                        apply = crate::ui_style::button(
+                                            ui,
+                                            if is_editing { "完成" } else { "应用" },
+                                            true,
+                                            egui::vec2(width, 32.0),
+                                        )
+                                        .clicked();
+                                        cancel = crate::ui_style::button(
+                                            ui,
+                                            "取消",
+                                            false,
+                                            egui::vec2(width, 32.0),
+                                        )
+                                        .clicked();
+                                    });
+                                    if is_editing {
+                                        footer_ui.small("Ctrl+Enter 完成 · Escape 取消");
+                                    }
+                                    footer_ui.min_rect()
+                                },
+                            )
+                            .inner;
+
+                        (
+                            header_actual,
+                            scroll_rect,
+                            viewport_actual,
+                            scrollbar_allocated,
+                            scrollbar_actual,
+                            footer_actual,
+                            footer_height,
+                        )
                     });
+                let panel_rect = card.response.rect;
+                let (
+                    header_actual,
+                    scroll_rect,
+                    viewport_actual,
+                    scrollbar_allocated,
+                    scrollbar_actual,
+                    footer_actual,
+                    footer_height,
+                ) = card.inner;
+                let header_allocated = egui::Rect::from_min_size(
+                    geometry.content.min,
+                    egui::vec2(geometry.content.width(), header_height),
+                );
+                let footer_allocated = egui::Rect::from_min_max(
+                    egui::pos2(
+                        geometry.content.min.x,
+                        geometry.content.max.y - footer_height,
+                    ),
+                    geometry.content.max,
+                );
+                let ctx = ui.ctx();
+                crate::ui_diagnostics::record(
+                    ctx,
+                    crate::ui_diagnostics::LayoutNode::new(
+                        "property_panel",
+                        crate::ui_diagnostics::NodeKind::LayoutControl,
+                        panel_rect,
+                    )
+                    .allocated(geometry.outer)
+                    .content(geometry.content)
+                    .actual(panel_rect)
+                    .clip(geometry.outer),
+                );
+                crate::ui_diagnostics::record(
+                    ctx,
+                    crate::ui_diagnostics::LayoutNode::new(
+                        "property_header",
+                        crate::ui_diagnostics::NodeKind::LayoutControl,
+                        header_actual,
+                    )
+                    .parent("property_panel")
+                    .allocated(header_allocated)
+                    .content(header_allocated)
+                    .actual(header_actual)
+                    .clip(header_allocated),
+                );
+                crate::ui_diagnostics::record(
+                    ctx,
+                    crate::ui_diagnostics::LayoutNode::new(
+                        "property_scroll",
+                        crate::ui_diagnostics::NodeKind::ScrollViewport,
+                        scroll_rect,
+                    )
+                    .parent("property_panel")
+                    .allocated(scroll_rect)
+                    .content(scroll_rect)
+                    .actual(viewport_actual)
+                    .clip(viewport_actual),
+                );
+                crate::ui_diagnostics::record(
+                    ctx,
+                    crate::ui_diagnostics::LayoutNode::new(
+                        "property_scrollbar",
+                        crate::ui_diagnostics::NodeKind::Scrollbar,
+                        scrollbar_actual,
+                    )
+                    .parent("property_panel")
+                    .allocated(scrollbar_allocated)
+                    .content(scrollbar_allocated)
+                    .actual(scrollbar_actual)
+                    .clip(scrollbar_allocated),
+                );
+                crate::ui_diagnostics::record(
+                    ctx,
+                    crate::ui_diagnostics::LayoutNode::new(
+                        "property_footer",
+                        crate::ui_diagnostics::NodeKind::LayoutControl,
+                        footer_actual,
+                    )
+                    .parent("property_panel")
+                    .allocated(footer_allocated)
+                    .content(footer_allocated)
+                    .actual(footer_actual)
+                    .clip(footer_allocated),
+                );
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(footer_height_id(is_editing), footer_actual.height());
+                    d.insert_temp(header_height_id(), header_actual.height());
+                    d.insert_temp(egui::Id::new("object_properties_rect"), panel_rect);
+                });
             });
         self.requested_font = requested;
         if is_editing {

@@ -1,76 +1,164 @@
 //! 字体名称由文档枚举表达，只有实际可读的系统字体才提供为选项。
-use lineto_doc::{FontFamily, FontWeight};
+use lineto_doc::{FontFamily, FontWeight, Style, TextRun};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 pub(crate) const WORKSPACE_FONT: &str = "workspace_ui";
 
-/// 统一的文本排版与绘制入口；属性面板、原位编辑器和画布都通过它处理字重。
-pub(crate) struct TextRenderer;
+/// 界面文字入口：字体候选名称、字重预览等界面内文字。
+/// 只接收字族、字重、像素字号与颜色，不读取文档字号、画布缩放或对齐。
+pub(crate) struct UiText;
 
-impl TextRenderer {
+impl UiText {
     pub(crate) fn layout(
         painter: &egui::Painter,
         text: &str,
-        style: lineto_doc::Style,
-        zoom: f32,
-        width: f32,
-    ) -> Arc<egui::Galley> {
-        Self::layout_colored(painter, text, style, zoom, width, text_color(style))
-    }
-
-    pub(crate) fn layout_colored(
-        painter: &egui::Painter,
-        text: &str,
-        style: lineto_doc::Style,
-        zoom: f32,
-        width: f32,
+        family: FontFamily,
+        weight: FontWeight,
+        px_size: f32,
         color: egui::Color32,
+        width: f32,
     ) -> Arc<egui::Galley> {
-        let mut job =
-            egui::text::LayoutJob::simple(text.to_owned(), font_id(style, zoom), color, width);
-        job.halign = match style.text_align {
-            lineto_doc::TextAlign::Left => egui::Align::LEFT,
-            lineto_doc::TextAlign::Center => egui::Align::Center,
-            lineto_doc::TextAlign::Right => egui::Align::RIGHT,
-        };
-        if style.font_weight == FontWeight::Bold {
-            job.sections[0].format.extra_letter_spacing = bold_strength(style, zoom) * 0.35;
+        let real_bold = weight == FontWeight::Bold && real_bold_ready(painter, family);
+        let mut job = egui::text::LayoutJob::simple(
+            text.to_owned(),
+            font_id_for_weight(family, weight, px_size, real_bold),
+            color,
+            width,
+        );
+        job.halign = egui::Align::LEFT;
+        if weight == FontWeight::Bold && !real_bold {
+            job.sections[0].format.extra_letter_spacing = fake_bold_tracking(px_size);
         }
         painter.layout_job(job)
     }
 
-    pub(crate) fn paint_galley(
+    pub(crate) fn paint(
         painter: &egui::Painter,
         pos: egui::Pos2,
         galley: Arc<egui::Galley>,
-        style: lineto_doc::Style,
+        family: FontFamily,
+        weight: FontWeight,
+        px_size: f32,
         color: egui::Color32,
-        zoom: f32,
     ) {
-        paint_galley(painter, pos, galley, style, color, zoom);
-    }
-
-    pub(crate) fn paint_overlay(
-        painter: &egui::Painter,
-        pos: egui::Pos2,
-        galley: Arc<egui::Galley>,
-        style: lineto_doc::Style,
-        color: egui::Color32,
-        zoom: f32,
-    ) {
-        for offset in bold_offsets(style, zoom) {
-            if offset != egui::Vec2::ZERO {
-                painter.galley(pos + offset, galley.clone(), color);
-            }
+        // 真实粗体字库就绪后不再叠画；未就绪或该字族没有粗体文件时走受控偏移降级。
+        if weight == FontWeight::Bold && !real_bold_ready(painter, family) {
+            paint_bold_offsets(painter, pos, galley.clone(), px_size, color);
         }
-    }
-
-    pub(crate) fn bold_overlay_strength(style: lineto_doc::Style, zoom: f32) -> f32 {
-        bold_strength(style, zoom)
+        painter.galley(pos, galley, color);
     }
 }
 
-fn text_color(style: lineto_doc::Style) -> egui::Color32 {
+/// 画布与文档文字入口：使用文档样式、缩放与分段文字样式。
+/// 同一份排版结果既用于测量也用于绘制；粗体优先使用按需加载的真实粗体字库，
+/// 没有粗体字库时才降级为受控同色偏移叠画。
+pub(crate) struct CanvasText;
+
+impl CanvasText {
+    pub(crate) fn layout(
+        painter: &egui::Painter,
+        text: &str,
+        style: Style,
+        zoom: f32,
+        width: f32,
+    ) -> Arc<egui::Galley> {
+        layout_canvas(painter, text, &[], style, zoom, width, None)
+    }
+
+    pub(crate) fn layout_runs(
+        painter: &egui::Painter,
+        text: &str,
+        runs: &[TextRun],
+        style: Style,
+        zoom: f32,
+        width: f32,
+    ) -> Arc<egui::Galley> {
+        layout_canvas(painter, text, runs, style, zoom, width, None)
+    }
+
+    pub(crate) fn paint_runs(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        text: &str,
+        runs: &[TextRun],
+        style: Style,
+        zoom: f32,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let rect = rect.shrink(8.0 * zoom);
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let color = text_color(style);
+        let galley = Self::layout_runs(painter, text, runs, style, zoom, rect.width());
+        let x = match style.text_align {
+            lineto_doc::TextAlign::Left => rect.min.x - galley.rect.min.x,
+            lineto_doc::TextAlign::Center => rect.center().x - galley.rect.center().x,
+            lineto_doc::TextAlign::Right => rect.max.x - galley.rect.max.x,
+        };
+        let pos = egui::pos2(
+            x,
+            rect.min.y + ((rect.height() - galley.size().y) / 2.0).max(0.0),
+        );
+        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+        clipped.galley(pos, galley.clone(), color);
+        Self::paint_bold_runs(
+            &clipped,
+            pos,
+            &galley,
+            text,
+            runs,
+            style,
+            zoom,
+            rect.width(),
+        );
+    }
+
+    /// 在已画好基础字形的画面上只补画降级粗体字形；供 `TextEdit` 正文沿用同一套粗体。
+    /// 真实粗体字库已就绪的字族不需要补画。
+    pub(crate) fn paint_bold_runs(
+        painter: &egui::Painter,
+        pos: egui::Pos2,
+        base: &Arc<egui::Galley>,
+        text: &str,
+        runs: &[TextRun],
+        style: Style,
+        zoom: f32,
+        width: f32,
+    ) {
+        let spans = effective_spans(text, runs, style);
+        let mut keys = std::collections::BTreeSet::new();
+        let mut all_fake_bold = true;
+        for span in &spans {
+            let fake_bold = span.style.font_weight == FontWeight::Bold
+                && !real_bold_ready(painter, span.style.font_family);
+            if fake_bold {
+                keys.insert(bold_key(span.style.font_size * zoom));
+            } else {
+                all_fake_bold = false;
+            }
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let color = text_color(style);
+        if all_fake_bold && keys.len() == 1 {
+            let Some(&key) = keys.iter().next() else {
+                return;
+            };
+            paint_bold_offsets(painter, pos, base.clone(), key as f32 / 100.0, color);
+            return;
+        }
+        for key in keys {
+            let galley = layout_canvas(painter, text, runs, style, zoom, width, Some(key));
+            paint_bold_offsets(painter, pos, galley, key as f32 / 100.0, color);
+        }
+    }
+}
+
+fn text_color(style: Style) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(
         style.text_color[0],
         style.text_color[1],
@@ -79,8 +167,139 @@ fn text_color(style: lineto_doc::Style) -> egui::Color32 {
     )
 }
 
-fn bold_strength(style: lineto_doc::Style, zoom: f32) -> f32 {
-    (style.font_size * zoom * 0.09).clamp(1.2, 4.0)
+/// 没有真实粗体字库时的降级强度：偏移不超过笔画宽度，
+/// 避免微软雅黑 Light 这类细笔画被拆成多条平行重影；随字号与缩放一起变化。
+fn bold_strength(px_size: f32) -> f32 {
+    (px_size * 0.05).clamp(0.5, 2.2)
+}
+
+/// 降级叠画时的字距补偿，避免相邻字的墨迹互相压边。
+fn fake_bold_tracking(px_size: f32) -> f32 {
+    bold_strength(px_size) * 0.6
+}
+
+fn bold_offsets(px_size: f32) -> [egui::Vec2; 4] {
+    let r = bold_strength(px_size);
+    [
+        egui::vec2(r, 0.0),
+        egui::vec2(-r, 0.0),
+        egui::vec2(0.0, r * 0.7),
+        egui::vec2(0.0, -r * 0.7),
+    ]
+}
+
+fn paint_bold_offsets(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    galley: Arc<egui::Galley>,
+    px_size: f32,
+    color: egui::Color32,
+) {
+    for offset in bold_offsets(px_size) {
+        painter.galley(pos + offset, galley.clone(), color);
+    }
+}
+
+fn bold_key(px_size: f32) -> u32 {
+    (px_size * 100.0).round().max(0.0) as u32
+}
+
+#[derive(Clone, Copy)]
+struct StyledSpan {
+    start: usize,
+    end: usize,
+    style: Style,
+}
+
+/// 把基准样式与分段样式解析为互不重叠的有效样式区间。
+fn effective_spans(text: &str, runs: &[TextRun], style: Style) -> Vec<StyledSpan> {
+    let char_count = text.chars().count();
+    let mut boundaries = vec![0, char_count];
+    boundaries.extend(
+        runs.iter()
+            .flat_map(|run| [run.start.min(char_count), run.end.min(char_count)]),
+    );
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut spans = Vec::new();
+    for pair in boundaries.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        let mut span_style = style;
+        if let Some(over) = runs.iter().find(|run| run.start <= start && run.end >= end) {
+            if let Some(family) = over.style.font_family {
+                span_style.font_family = family;
+            }
+            if let Some(size) = over.style.font_size {
+                span_style.font_size = size;
+            }
+            if let Some(weight) = over.style.font_weight {
+                span_style.font_weight = weight;
+            }
+        }
+        spans.push(StyledSpan {
+            start,
+            end,
+            style: span_style,
+        });
+    }
+    spans
+}
+
+/// `bold_mask` 为 `Some(key)` 时只把对应像素大小的粗体区间画成可见颜色，
+/// 其余区间保持透明；用于在不重复绘制正常文字的前提下补画粗体。
+fn layout_canvas(
+    painter: &egui::Painter,
+    text: &str,
+    runs: &[TextRun],
+    style: Style,
+    zoom: f32,
+    width: f32,
+    bold_mask: Option<u32>,
+) -> Arc<egui::Galley> {
+    let color = text_color(style);
+    let spans = effective_spans(text, runs, style);
+    let chars: Vec<char> = text.chars().collect();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    for span in &spans {
+        let piece: String = chars[span.start..span.end].iter().collect();
+        let px_size = span.style.font_size * zoom;
+        let real_bold = span.style.font_weight == FontWeight::Bold
+            && real_bold_ready(painter, span.style.font_family);
+        let span_color = match bold_mask {
+            Some(key)
+                if span.style.font_weight == FontWeight::Bold
+                    && !real_bold
+                    && bold_key(px_size) == key =>
+            {
+                color
+            }
+            Some(_) => egui::Color32::TRANSPARENT,
+            None => color,
+        };
+        let mut format = egui::TextFormat::simple(
+            font_id_for_weight(
+                span.style.font_family,
+                span.style.font_weight,
+                px_size,
+                real_bold,
+            ),
+            span_color,
+        );
+        if span.style.font_weight == FontWeight::Bold && !real_bold {
+            format.extra_letter_spacing = fake_bold_tracking(px_size);
+        }
+        job.append(&piece, 0.0, format);
+    }
+    job.halign = match style.text_align {
+        lineto_doc::TextAlign::Left => egui::Align::LEFT,
+        lineto_doc::TextAlign::Center => egui::Align::Center,
+        lineto_doc::TextAlign::Right => egui::Align::RIGHT,
+    };
+    painter.layout_job(job)
 }
 
 pub(crate) fn label(family: FontFamily) -> &'static str {
@@ -97,6 +316,31 @@ pub(crate) fn label(family: FontFamily) -> &'static str {
         FontFamily::StXihei => "华文细黑",
         FontFamily::DengXian => "等线",
     }
+}
+
+/// 带独立粗体字库的字族：系统里有对应的粗体文件时按需加载真实粗体面。
+fn bold_font_file(family: FontFamily) -> Option<(&'static str, u32)> {
+    match family {
+        FontFamily::Sans => Some(("msyhbd.ttc", 0)),
+        FontFamily::DengXian => Some(("Dengb.ttf", 0)),
+        _ => None,
+    }
+}
+
+/// 粗体面在 egui 字体表里独立登记的 family 名，避免与常规字面互相覆盖。
+fn bold_family_key(family: FontFamily) -> String {
+    format!("{}_bold", family_key(family))
+}
+
+/// 该字族的真实粗体字库是否已经加载完成；未加载或没有粗体文件时走降级叠画。
+fn real_bold_ready(painter: &egui::Painter, family: FontFamily) -> bool {
+    if bold_font_file(family).is_none() {
+        return false;
+    }
+    let key = bold_family_key(family);
+    painter
+        .ctx()
+        .fonts(|fonts| fonts.definitions().font_data.contains_key(&key))
 }
 
 /// 每种字体对应的系统文件名与 TTC 内序号。
@@ -136,64 +380,63 @@ pub(crate) fn family_key(family: FontFamily) -> &'static str {
     }
 }
 
-/// 文档用的 `FontId`。无衬线继续使用工作区默认中西文混排字体。
-pub(crate) fn font_id(style: lineto_doc::Style, zoom: f32) -> egui::FontId {
-    let family = match style.font_family {
+fn family_egui(family: FontFamily) -> egui::FontFamily {
+    match family {
         FontFamily::Sans => egui::FontFamily::Proportional,
         other => egui::FontFamily::Name(family_key(other).into()),
+    }
+}
+
+/// 文档用的 `FontId`。无衬线继续使用工作区默认中西文混排字体。
+pub(crate) fn font_id(style: lineto_doc::Style, zoom: f32) -> egui::FontId {
+    font_id_for(style.font_family, style.font_size * zoom)
+}
+
+fn font_id_for(family: FontFamily, px_size: f32) -> egui::FontId {
+    egui::FontId::new(px_size, family_egui(family))
+}
+
+/// 按字重选择字体：真实粗体已就绪时切到粗体 family，否则保持常规字面。
+fn font_id_for_weight(
+    family: FontFamily,
+    weight: FontWeight,
+    px_size: f32,
+    real_bold: bool,
+) -> egui::FontId {
+    let family = if weight == FontWeight::Bold && real_bold {
+        egui::FontFamily::Name(bold_family_key(family).into())
+    } else {
+        family_egui(family)
     };
-    egui::FontId::new(style.font_size * zoom, family)
+    egui::FontId::new(px_size, family)
 }
 
-/// 粗体用同色微偏移叠画模拟，不依赖每种中文字体都附带粗体文件；
-/// 系统只有雅黑、宋体、等线提供独立的粗体字库，其余字族会静默回退成常规体。
-fn bold_offsets(style: lineto_doc::Style, zoom: f32) -> [egui::Vec2; 4] {
-    match style.font_weight {
-        FontWeight::Normal => [egui::Vec2::ZERO; 4],
-        FontWeight::Bold => {
-            let r = bold_strength(style, zoom);
-            [
-                egui::vec2(r, 0.0),
-                egui::vec2(-r, 0.0),
-                egui::vec2(0.0, r * 0.7),
-                egui::vec2(0.0, -r * 0.7),
-            ]
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoadTask {
+    family: FontFamily,
+    /// `true` 表示读取该字族的真实粗体面，`false` 表示常规字面。
+    bold: bool,
 }
 
-/// 按字重绘制一段已排版文本：常规一次画完，粗体先偏移叠画再加原位置。
-pub(crate) fn paint_galley(
-    painter: &egui::Painter,
-    pos: egui::Pos2,
-    galley: Arc<egui::Galley>,
-    style: lineto_doc::Style,
-    color: egui::Color32,
-    zoom: f32,
-) {
-    for offset in bold_offsets(style, zoom) {
-        if offset != egui::Vec2::ZERO {
-            painter.galley(pos + offset, galley.clone(), color);
-        }
-    }
-    painter.galley(pos, galley, color);
-}
-
-type FontReadResult = Result<(FontFamily, Vec<u8>, u32), String>;
+type FontReadResult = Result<(LoadTask, Vec<u8>, u32), String>;
 
 /// 名称发现不读取字体内容；最多一个后台读取任务，已加载数据由 Arc 复用。
 pub(crate) struct FontLoader {
     definitions: egui::FontDefinitions,
     /// 系统上实际存在的字体文件。序号用于 TTC 内选取具体字面。
     choices: Vec<(FontFamily, PathBuf, u32)>,
+    /// 系统上实际存在的粗体字体文件，仅带独立粗体字库的字族才有。
+    bold_choices: Vec<(FontFamily, PathBuf, u32)>,
     loaded: Vec<FontFamily>,
+    loaded_bold: Vec<FontFamily>,
     /// 首屏已读入的基础字形所对应的字族；再次选择它无需重复读取。
     document_base: Option<FontFamily>,
     failed: Vec<FontFamily>,
+    failed_bold: Vec<FontFamily>,
     receiver: Option<std::sync::mpsc::Receiver<FontReadResult>>,
-    pending: Option<FontFamily>,
+    pending: Option<LoadTask>,
     /// 等待读取的字体；同一时刻只有一个后台任务，避免抢磁盘与内存峰值。
-    wanted: VecDeque<FontFamily>,
+    wanted: VecDeque<LoadTask>,
     pub warning: Option<String>,
     pub loaded_bytes: usize,
 }
@@ -211,12 +454,24 @@ impl FontLoader {
             })
             .filter(|(_, path, _)| path.is_file())
             .collect();
+        // 粗体字库只在确实用到粗体时按需读取，不进入首屏。
+        let bold_choices: Vec<_> = FontFamily::ALL
+            .iter()
+            .filter_map(|family| {
+                let (name, index) = bold_font_file(*family)?;
+                let path = root.join(name);
+                path.is_file().then_some((*family, path, index))
+            })
+            .collect();
         let mut this = Self {
             definitions: egui::FontDefinitions::default(),
             choices,
+            bold_choices,
             loaded: Vec::new(),
+            loaded_bold: Vec::new(),
             document_base: None,
             failed: Vec::new(),
+            failed_bold: Vec::new(),
             receiver: None,
             pending: None,
             wanted: VecDeque::new(),
@@ -264,6 +519,12 @@ impl FontLoader {
                 this.definitions
                     .families
                     .insert(egui::FontFamily::Name(key.into()), fallback.clone());
+                if this.bold_choices.iter().any(|(f, _, _)| *f == family) {
+                    this.definitions.families.insert(
+                        egui::FontFamily::Name(bold_family_key(family).into()),
+                        fallback.clone(),
+                    );
+                }
             }
             this.document_base = Some(base);
             this.loaded.push(base);
@@ -281,6 +542,12 @@ impl FontLoader {
             this.definitions
                 .families
                 .insert(egui::FontFamily::Name(key.into()), defaults.clone());
+            if this.bold_choices.iter().any(|(f, _, _)| *f == family) {
+                this.definitions.families.insert(
+                    egui::FontFamily::Name(bold_family_key(family).into()),
+                    defaults.clone(),
+                );
+            }
         }
         ctx.set_fonts(this.definitions.clone());
         this
@@ -301,11 +568,15 @@ impl FontLoader {
         self.loaded.contains(&family)
     }
 
-    pub fn pending(&self) -> Option<FontFamily> {
-        self.pending
+    pub fn is_bold_loaded(&self, family: FontFamily) -> bool {
+        self.loaded_bold.contains(&family)
     }
 
-    /// 请求按需读取。后台已有任务时排队，同一字族只排一次。
+    pub fn pending(&self) -> Option<FontFamily> {
+        self.pending.map(|task| task.family)
+    }
+
+    /// 请求按需读取常规字面。后台已有任务时排队，同一字族只排一次。
     pub fn request(&mut self, family: FontFamily, ctx: &egui::Context) {
         let family = if family == FontFamily::Sans {
             match self.document_base {
@@ -315,38 +586,75 @@ impl FontLoader {
         } else {
             family
         };
+        let task = LoadTask {
+            family,
+            bold: false,
+        };
         if self.is_loaded(family) || self.failed.contains(&family) {
             return;
         }
-        if self.pending == Some(family) || self.wanted.contains(&family) {
+        if self.pending == Some(task) || self.wanted.contains(&task) {
             return;
         }
         if !self.choices.iter().any(|(f, _, _)| *f == family) {
             return;
         }
         if self.receiver.is_some() {
-            self.wanted.push_back(family);
+            self.wanted.push_back(task);
             return;
         }
-        self.start(family, ctx);
+        self.start(task, ctx);
     }
 
-    fn start(&mut self, family: FontFamily, ctx: &egui::Context) {
-        let Some((_, path, index)) = self
-            .choices
-            .iter()
-            .find(|(f, _, _)| *f == family)
-            .map(|(f, p, i)| (*f, p.clone(), *i))
-        else {
+    /// 请求按需读取真实粗体面；没有粗体文件、已加载或已失败时直接返回。
+    pub fn request_bold(&mut self, family: FontFamily, ctx: &egui::Context) {
+        let family = if family == FontFamily::Sans {
+            match self.document_base {
+                Some(base) => base,
+                None => return,
+            }
+        } else {
+            family
+        };
+        if self.loaded_bold.contains(&family) || self.failed_bold.contains(&family) {
+            return;
+        }
+        let task = LoadTask { family, bold: true };
+        if self.pending == Some(task) || self.wanted.contains(&task) {
+            return;
+        }
+        if !self.bold_choices.iter().any(|(f, _, _)| *f == family) {
+            return;
+        }
+        if self.receiver.is_some() {
+            self.wanted.push_back(task);
+            return;
+        }
+        self.start(task, ctx);
+    }
+
+    fn start(&mut self, task: LoadTask, ctx: &egui::Context) {
+        let found = {
+            let table = if task.bold {
+                &self.bold_choices
+            } else {
+                &self.choices
+            };
+            table
+                .iter()
+                .find(|(f, _, _)| *f == task.family)
+                .map(|(_, path, index)| (path.clone(), *index))
+        };
+        let Some((path, index)) = found else {
             return;
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         self.receiver = Some(receiver);
-        self.pending = Some(family);
+        self.pending = Some(task);
         std::thread::spawn(move || {
             let result = std::fs::read(&path)
-                .map(|bytes| (family, bytes, index))
+                .map(|bytes| (task, bytes, index))
                 .map_err(|error| format!("字体读取失败：{}：{error}", path.display()));
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -359,7 +667,12 @@ impl FontLoader {
             return;
         }
         while let Some(next) = self.wanted.pop_front() {
-            if self.is_loaded(next) || self.failed.contains(&next) {
+            let done = if next.bold {
+                self.loaded_bold.contains(&next.family) || self.failed_bold.contains(&next.family)
+            } else {
+                self.is_loaded(next.family) || self.failed.contains(&next.family)
+            };
+            if done {
                 continue;
             }
             self.start(next, ctx);
@@ -376,31 +689,43 @@ impl FontLoader {
                 self.receiver = None;
                 let pending = self.pending.take();
                 match result {
-                    Ok((family, bytes, index)) => {
+                    Ok((task, bytes, index)) => {
                         self.loaded_bytes += bytes.len();
-                        let key = family_key(family);
+                        let key = if task.bold {
+                            bold_family_key(task.family)
+                        } else {
+                            family_key(task.family).to_owned()
+                        };
                         let data = egui::FontData {
                             index,
                             ..egui::FontData::from_owned(bytes)
                         };
                         self.definitions
                             .font_data
-                            .insert(key.into(), Arc::new(data));
-                        let mut fallbacks = vec![key.into()];
+                            .insert(key.clone(), Arc::new(data));
+                        let mut fallbacks = vec![key.clone()];
                         fallbacks.extend(
                             self.definitions.families[&egui::FontFamily::Proportional].clone(),
                         );
                         self.definitions
                             .families
                             .insert(egui::FontFamily::Name(key.into()), fallbacks);
-                        self.loaded.push(family);
+                        if task.bold {
+                            self.loaded_bold.push(task.family);
+                        } else {
+                            self.loaded.push(task.family);
+                        }
                         self.warning = None;
                         ctx.set_fonts(self.definitions.clone());
                         ctx.request_repaint();
                     }
                     Err(error) => {
-                        if let Some(f) = pending {
-                            self.failed.push(f);
+                        if let Some(task) = pending {
+                            if task.bold {
+                                self.failed_bold.push(task.family);
+                            } else {
+                                self.failed.push(task.family);
+                            }
                         }
                         self.warning = Some(error);
                     }
@@ -537,21 +862,10 @@ mod tests {
     #[test]
     fn bold_and_regular_produce_different_glyph_paint_counts() {
         let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 60.0));
         let mut regular = ctx.run_ui(egui::RawInput::default(), |ui| {
             let style = lineto_doc::Style::default();
-            let galley = ui.painter().layout_no_wrap(
-                "测试".into(),
-                font_id(style, 1.0),
-                egui::Color32::BLACK,
-            );
-            paint_galley(
-                ui.painter(),
-                egui::pos2(10.0, 10.0),
-                galley,
-                style,
-                egui::Color32::BLACK,
-                1.0,
-            );
+            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], style, 1.0);
         });
         regular.textures_delta.clear();
         let mut bold = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -559,29 +873,42 @@ mod tests {
                 font_weight: FontWeight::Bold,
                 ..Default::default()
             };
-            let galley = ui.painter().layout_no_wrap(
-                "测试".into(),
-                font_id(style, 1.0),
-                egui::Color32::BLACK,
-            );
-            paint_galley(
-                ui.painter(),
-                egui::pos2(10.0, 10.0),
-                galley,
-                style,
-                egui::Color32::BLACK,
-                1.0,
-            );
+            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], style, 1.0);
         });
         bold.textures_delta.clear();
         let regular_count = regular.shapes.len();
         let bold_count = bold.shapes.len();
         regular.drop_without_applying_deltas();
         bold.drop_without_applying_deltas();
+        assert_eq!(
+            regular_count, 1,
+            "常规文字只应绘制一次，实际 {regular_count}"
+        );
         assert!(
             bold_count > regular_count,
             "粗体应有额外叠画，常规 {regular_count}，粗体 {bold_count}"
         );
+    }
+    #[test]
+    fn mixed_text_runs_only_overlay_bold_spans() {
+        let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 60.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = lineto_doc::Style::default();
+            let runs = [TextRun {
+                start: 1,
+                end: 2,
+                style: lineto_doc::TextStyle {
+                    font_weight: Some(FontWeight::Bold),
+                    ..Default::default()
+                },
+            }];
+            CanvasText::paint_runs(ui.painter(), bounds, "AB", &runs, style, 1.0);
+        });
+        out.textures_delta.clear();
+        let count = out.shapes.len();
+        out.drop_without_applying_deltas();
+        assert_eq!(count, 5, "基础字形 1 次 + 粗体区间 4 个偏移，实际 {count}");
     }
     #[test]
     fn startup_reads_one_font_and_hover_preload_is_deduplicated() {
@@ -632,7 +959,10 @@ mod tests {
         }
         // 第一个立刻开始，第二个排队；同一时刻只有一个读取任务。
         assert_eq!(fonts.pending(), Some(FontFamily::Kai));
-        assert!(fonts.wanted.contains(&FontFamily::YouYuan));
+        assert!(fonts.wanted.contains(&LoadTask {
+            family: FontFamily::YouYuan,
+            bold: false,
+        }));
         for family in wanted {
             assert!(super::wait_loaded(&mut fonts, &ctx, family), "{family:?}");
         }
@@ -712,5 +1042,47 @@ mod tests {
         if std::env::var_os("LINETO_FONT_PROBE").is_some() {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
+    }
+    #[test]
+    fn bold_face_loads_on_demand_and_skips_fake_overlay() {
+        let ctx = egui::Context::default();
+        let mut loader = FontLoader::install(&ctx);
+        assert!(
+            !loader.is_bold_loaded(FontFamily::Sans),
+            "首屏不应预加载粗体"
+        );
+        if !loader
+            .bold_choices
+            .iter()
+            .any(|(f, _, _)| *f == FontFamily::Sans)
+        {
+            return;
+        }
+        loader.request_bold(FontFamily::Sans, &ctx);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !loader.is_bold_loaded(FontFamily::Sans) && std::time::Instant::now() < end {
+            loader.poll(&ctx);
+            std::thread::yield_now();
+        }
+        assert!(loader.is_bold_loaded(FontFamily::Sans));
+        let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(240.0, 80.0));
+        let style = lineto_doc::Style {
+            font_weight: FontWeight::Bold,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            CanvasText::paint_runs(ui.painter(), bounds, "粗体测试", &[], style, 1.0);
+        });
+        out.textures_delta.clear();
+        let count = out.shapes.len();
+        out.drop_without_applying_deltas();
+        assert_eq!(count, 1, "真实粗体就绪后不应再叠画偏移：{count}");
+    }
+    #[test]
+    fn fake_bold_strength_scales_with_glyph_size() {
+        assert!(super::bold_strength(14.0) <= 0.8);
+        assert!(super::bold_strength(14.0 * 0.5) >= 0.5);
+        assert!(super::bold_strength(96.0) <= 2.2);
+        assert!(super::fake_bold_tracking(14.0) > 0.0);
     }
 }

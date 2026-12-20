@@ -61,6 +61,8 @@ pub(super) fn show(
                 style.font_size = size;
             }
         }
+        // 三个快捷字号按钮平分剩余宽度，避免固定 40 宽把面板横向撑出滚动视口。
+        let width = ((ui.available_width() - 16.0) / 3.0).max(1.0);
         for size in [14.0, 24.0, 36.0] {
             if ui_style::button(
                 ui,
@@ -70,7 +72,7 @@ pub(super) fn show(
                     .and_then(|s| s.font_size)
                     .unwrap_or(style.font_size)
                     == size,
-                egui::vec2(40.0, 32.0),
+                egui::vec2(width, 32.0),
             )
             .clicked()
             {
@@ -85,13 +87,20 @@ pub(super) fn show(
     ui.add_space(4.0);
     ui_style::section(ui, "对齐");
     ui.horizontal(|ui| {
+        // 三枚对齐按钮平分当前可用宽度，窄视口下不再固定 66 宽造成横向溢出。
+        let width = ((ui.available_width() - 16.0) / 3.0).max(1.0);
         for (value, label) in [
             (TextAlign::Left, "左"),
             (TextAlign::Center, "居中"),
             (TextAlign::Right, "右"),
         ] {
-            if ui_style::button(ui, label, style.text_align == value, egui::vec2(66.0, 32.0))
-                .clicked()
+            if ui_style::button(
+                ui,
+                label,
+                style.text_align == value,
+                egui::vec2(width, 32.0),
+            )
+            .clicked()
             {
                 style.text_align = value;
             }
@@ -103,7 +112,7 @@ pub(super) fn show(
 
 pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "描边粗细");
-    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
+    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (value, label) in [(1.0, "细"), (1.5, "标准"), (3.0, "粗")] {
@@ -123,7 +132,7 @@ pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
 
 fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "箭头样式");
-    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
+    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (head, label) in [
@@ -142,7 +151,7 @@ fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
 
 fn stroke_style_buttons(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "线型");
-    let width = (ui_style::PANEL_WIDTH - 8.0) / 3.0;
+    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (kind, label) in [
@@ -177,15 +186,10 @@ fn font_picker(
     let mut selection_style = selection_style;
     ui_style::section(ui, "字体");
     let t = lineto_theme::Theme::light();
-    let width = ui_style::PANEL_WIDTH;
+    let width = ui.available_width().max(1.0);
     // 界面文字固定用 UI 字号：文档字号可能到 96，照搬会把字体名撑破面板。
     let ink = ui_style::color(t.palette.on_surface);
-    let preview = Style {
-        font_family: style.font_family,
-        font_size: t.typography.ui_size,
-        font_weight: style.font_weight,
-        ..Style::default()
-    };
+    let ui_size = t.typography.ui_size;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, ui_style::CONTROL_HEIGHT),
         egui::Sense::click(),
@@ -204,7 +208,9 @@ fn font_picker(
     let galley = truncate_to_width(
         ui.painter(),
         crate::fonts::label(style.font_family),
-        &preview,
+        style.font_family,
+        style.font_weight,
+        ui_size,
         ink,
         rect.width() - 24.0,
     );
@@ -212,7 +218,15 @@ fn font_picker(
         rect.left() + ROW_PAD,
         rect.center().y - galley.size().y / 2.0,
     );
-    crate::fonts::TextRenderer::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
+    crate::fonts::UiText::paint(
+        ui.painter(),
+        pos,
+        galley,
+        style.font_family,
+        style.font_weight,
+        ui_size,
+        ink,
+    );
     let arrow = rect.right_center() - egui::vec2(12.0, 0.0);
     ui.painter().add(egui::Shape::line(
         vec![
@@ -243,45 +257,66 @@ fn font_picker(
     if open {
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        egui::ScrollArea::vertical()
-            .id_salt("font_picker_inline_list")
-            .max_height(FONT_LIST_MAX)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                for &family in fonts {
-                    let selected = selection_style
-                        .as_deref()
-                        .and_then(|s| s.font_family)
-                        .unwrap_or(style.font_family)
-                        == family;
-                    let row = font_row(ui, family, selected, width);
-                    if row.hovered() {
-                        *requested = Some(family);
-                    }
-                    if row.clicked() {
-                        if let Some(selection) = selection_style.as_deref_mut() {
-                            selection.font_family = Some(family);
-                        } else {
-                            style.font_family = family;
+        // 内层候选列表必须获得自己的最大矩形，否则会被外层滚动内容的
+        // max_rect 截成很矮的视口，候选行滚到屏内后仍会被裁掉。
+        let list_rect =
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, FONT_LIST_MAX));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt("font_picker_inline_list_scope")
+                .max_rect(list_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(list_rect));
+                egui::ScrollArea::vertical()
+                    .id_salt("font_picker_inline_list")
+                    .max_width(width)
+                    .max_height(FONT_LIST_MAX)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        for &family in fonts {
+                            let selected = selection_style
+                                .as_deref()
+                                .and_then(|s| s.font_family)
+                                .unwrap_or(style.font_family)
+                                == family;
+                            let row = font_row(ui, family, selected, width);
+                            if row.hovered() {
+                                *requested = Some(family);
+                            }
+                            if row.clicked() {
+                                if let Some(selection) = selection_style.as_deref_mut() {
+                                    selection.font_family = Some(family);
+                                } else {
+                                    style.font_family = family;
+                                }
+                                *requested = Some(family);
+                                ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
+                            }
                         }
-                        *requested = Some(family);
-                        ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
-                    }
-                }
-            });
+                    });
+            },
+        );
+        // 内层候选列表结束后再设置滚动目标，才能作用于外层主滚动视口。
+        response
+            .scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
     }
 }
 
 /// 单行截断到给定宽度；放不下的尾巴用省略号，不换行也不溢出。
+#[allow(clippy::too_many_arguments)]
 fn truncate_to_width(
     painter: &egui::Painter,
     text: &str,
-    style: &Style,
+    family: FontFamily,
+    weight: FontWeight,
+    px_size: f32,
     color: egui::Color32,
     max_width: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let layout = |text: &str| {
-        crate::fonts::TextRenderer::layout_colored(painter, text, *style, 1.0, f32::INFINITY, color)
+        crate::fonts::UiText::layout(painter, text, family, weight, px_size, color, f32::INFINITY)
     };
     let galley = layout(text);
     if galley.size().x <= max_width {
@@ -319,25 +354,29 @@ fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -
             }),
         );
     }
-    let preview = Style {
-        font_family: family,
-        font_size: t.typography.ui_size,
-        font_weight: FontWeight::Normal,
-        ..Style::default()
-    };
-    let galley = crate::fonts::TextRenderer::layout_colored(
+    let px_size = t.typography.ui_size;
+    let galley = crate::fonts::UiText::layout(
         ui.painter(),
         crate::fonts::label(family),
-        preview,
-        1.0,
-        f32::INFINITY,
+        family,
+        FontWeight::Normal,
+        px_size,
         ink,
+        f32::INFINITY,
     );
     let pos = egui::pos2(
         rect.left() + ROW_PAD,
         rect.center().y - galley.size().y / 2.0,
     );
-    crate::fonts::TextRenderer::paint_galley(ui.painter(), pos, galley, preview, ink, 1.0);
+    crate::fonts::UiText::paint(
+        ui.painter(),
+        pos,
+        galley,
+        family,
+        FontWeight::Normal,
+        px_size,
+        ink,
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -379,28 +418,32 @@ fn font_weight_buttons(
                 t.palette.surface_mid
             }),
         );
-        let preview = Style {
-            font_family: style.font_family,
-            font_size: t.typography.ui_size,
-            font_weight: weight,
-            ..Style::default()
-        };
-        let galley =
-            crate::fonts::TextRenderer::layout(ui.painter(), label, preview, 1.0, f32::INFINITY);
-        crate::fonts::TextRenderer::paint_galley(
+        let px_size = t.typography.ui_size;
+        let text_color = ui_style::color(if selected {
+            t.palette.brand
+        } else {
+            t.palette.on_surface
+        });
+        let galley = crate::fonts::UiText::layout(
+            ui.painter(),
+            label,
+            style.font_family,
+            weight,
+            px_size,
+            text_color,
+            f32::INFINITY,
+        );
+        crate::fonts::UiText::paint(
             ui.painter(),
             egui::pos2(
                 visual.center().x - galley.size().x / 2.0,
                 visual.center().y - galley.size().y / 2.0,
             ),
             galley,
-            preview,
-            ui_style::color(if selected {
-                t.palette.brand
-            } else {
-                t.palette.on_surface
-            }),
-            1.0,
+            style.font_family,
+            weight,
+            px_size,
+            text_color,
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
@@ -418,7 +461,7 @@ fn font_weight_buttons(
 fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool) {
     ui.push_id(name, |ui| {
         let (header, _) = ui.allocate_exact_size(
-            egui::vec2(ui_style::PANEL_WIDTH, 18.0),
+            egui::vec2(ui.available_width().max(1.0), 18.0),
             egui::Sense::hover(),
         );
         let muted = ui_style::color(lineto_theme::Theme::light().palette.text_muted);
@@ -442,6 +485,9 @@ fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool
             muted,
         );
         ui.horizontal(|ui| {
+            // 五枚预设色 + 自定义色块平分当前可用宽度，窄视口下不再把滚动内容横向撑出面板。
+            let spacing = ui.spacing().item_spacing.x;
+            let swatch = ((ui.available_width() - spacing * 5.0) / 6.0).clamp(18.0, 28.0);
             for (label, value) in [
                 ("黑", [40, 40, 40, 255]),
                 ("红", [210, 55, 55, 255]),
@@ -449,7 +495,8 @@ fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool
                 ("绿", [30, 135, 80, 255]),
                 ("白", [255, 255, 255, 255]),
             ] {
-                let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
+                let (r, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(swatch), egui::Sense::hover());
                 let response = ui
                     .interact(r, ui.make_persistent_id(label), egui::Sense::click())
                     .on_hover_text(format!("{name} · {label}"));
@@ -473,14 +520,14 @@ fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool
                     *rgba = value;
                 }
             }
-            crate::color_picker::swatch(ui, name, rgba);
+            crate::color_picker::swatch(ui, name, rgba, swatch);
         });
         if allow_none
             && ui_style::button(
                 ui,
                 "无填充",
                 rgba[3] == 0,
-                egui::vec2(ui_style::PANEL_WIDTH, 28.0),
+                egui::vec2(ui.available_width().max(1.0), 28.0),
             )
             .clicked()
         {

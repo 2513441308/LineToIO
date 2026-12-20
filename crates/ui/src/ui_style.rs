@@ -1,5 +1,5 @@
 //! 全工作区共用的控件与浮层契约，禁止局部混用默认灰底外观。
-use egui::{Color32, CornerRadius, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
 use lineto_theme::Theme;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 pub(crate) const PANEL_WIDTH: f32 = 216.0;
@@ -29,6 +29,8 @@ pub(crate) fn install(ctx: &egui::Context) {
     style.spacing.interact_size = Vec2::new(32.0, CONTROL_HEIGHT);
     style.spacing.combo_height = 180.0;
     style.spacing.menu_margin = egui::Margin::same(8);
+    // 滚动条采用非覆盖式，占用独立宽度，不能压住属性面板内容。
+    style.spacing.scroll = egui::style::ScrollStyle::solid();
     for (key, size) in [
         (egui::TextStyle::Body, t.typography.ui_size),
         (egui::TextStyle::Button, t.typography.ui_size),
@@ -88,9 +90,17 @@ pub(crate) fn frame() -> egui::Frame {
         .shadow(shadow())
 }
 
-/// 可复用卡片基类：统一外观，同时把内容尺寸和滚动交给调用方，避免每个面板复制一套。
+/// 卡片布局结果：外框、内容区与实际分配都来自同一份几何。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardGeometry {
+    pub outer: Rect,
+    pub content: Rect,
+}
+
+/// 可复用卡片基类：统一外观，并把外框和内容区交给调用方约束。
 pub(crate) struct Card {
     width: Option<f32>,
+    height: Option<f32>,
     max_height: Option<f32>,
     padding: i8,
     scrollable: bool,
@@ -100,6 +110,7 @@ impl Card {
     pub(crate) fn new() -> Self {
         Self {
             width: None,
+            height: None,
             max_height: None,
             padding: 16,
             scrollable: false,
@@ -109,7 +120,10 @@ impl Card {
         self.width = Some(width);
         self
     }
-    #[allow(dead_code)]
+    pub(crate) fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
     pub(crate) fn max_height(mut self, max_height: f32) -> Self {
         self.max_height = Some(max_height);
         self
@@ -118,33 +132,92 @@ impl Card {
         self.padding = padding;
         self
     }
-    #[allow(dead_code)]
     pub(crate) fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
         self
+    }
+    pub(crate) fn geometry(&self, ui: &egui::Ui) -> CardGeometry {
+        let frame = frame().inner_margin(egui::Margin::same(self.padding));
+        let margin = frame.total_margin();
+        let available = ui.available_rect_before_wrap();
+        let width = self.width.unwrap_or(available.width());
+        let height = self
+            .height
+            .or(self.max_height)
+            .unwrap_or(available.height());
+        let outer = Rect::from_min_size(
+            available.min,
+            Vec2::new(
+                width + margin.left + margin.right,
+                height + margin.top + margin.bottom,
+            ),
+        );
+        let content = Rect::from_min_size(
+            egui::pos2(outer.min.x + margin.left, outer.min.y + margin.top),
+            Vec2::new(width, height),
+        );
+        CardGeometry { outer, content }
     }
     pub(crate) fn show<R>(
         self,
         ui: &mut egui::Ui,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::InnerResponse<R> {
+        let geometry = self.geometry(ui);
         let frame = frame().inner_margin(egui::Margin::same(self.padding));
-        let inner = |ui: &mut egui::Ui| {
-            if let Some(width) = self.width {
-                ui.set_width(width);
+        let mut prepared = frame.begin(ui);
+        prepared.content_ui.set_clip_rect(geometry.content);
+        if let Some(width) = self.width {
+            prepared.content_ui.set_width(width);
+        }
+        if let Some(height) = self.height {
+            prepared.content_ui.set_height(height);
+        } else if let Some(max_height) = self.max_height {
+            prepared.content_ui.set_max_height(max_height);
+        }
+        let inner = if self.scrollable {
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt("card_scroll")
+                .auto_shrink([false, false]);
+            if let Some(max_height) = self.max_height {
+                area = area.max_height(max_height);
             }
-            if self.scrollable {
-                let mut area = egui::ScrollArea::vertical();
-                if let Some(max_height) = self.max_height {
-                    area = area.max_height(max_height);
-                }
-                return area.show(ui, add_contents).inner;
-            }
-            add_contents(ui)
+            area.show(&mut prepared.content_ui, add_contents).inner
+        } else {
+            add_contents(&mut prepared.content_ui)
         };
-        frame.show(ui, inner)
+        let response = prepared.end(ui);
+        egui::InnerResponse::new(inner, response)
+    }
+    pub(crate) fn show_geometry<R>(
+        self,
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui, CardGeometry) -> R,
+    ) -> (egui::InnerResponse<R>, CardGeometry) {
+        let geometry = self.geometry(ui);
+        let frame = frame().inner_margin(egui::Margin::same(self.padding));
+        let mut prepared = frame.begin(ui);
+        prepared.content_ui.set_clip_rect(geometry.content);
+        prepared.content_ui.set_width(geometry.content.width());
+        prepared.content_ui.set_height(geometry.content.height());
+        let inner = prepared
+            .content_ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("card_geometry_content")
+                    .max_rect(geometry.content)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(geometry.content);
+                    add_contents(ui, geometry)
+                },
+            )
+            .inner;
+        let response = prepared.end(ui);
+        (egui::InnerResponse::new(inner, response), geometry)
     }
 }
+
 pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
     ui.label(
         egui::RichText::new(label)
@@ -194,7 +267,6 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2)
     }
     response
 }
-
 /// 统一按钮运动基类：按下缩小，松手后带回弹恢复。所有自绘按钮都从这里取缩放值。
 pub(crate) fn motion_scale(ui: &egui::Ui, response: &egui::Response, pressed: bool) -> f32 {
     let id = response.id.with("motion");

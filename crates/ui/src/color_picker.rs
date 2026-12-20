@@ -2,8 +2,8 @@
 use crate::ui_style;
 use egui::{Color32, Rect, Response, Sense, Stroke, Vec2};
 
-pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4]) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     checker(ui.painter(), rect.shrink(2.0));
     ui.painter()
         .rect_filled(rect.shrink(2.0), 5.0, ui_style::color(*rgba));
