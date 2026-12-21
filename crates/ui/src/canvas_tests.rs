@@ -1112,7 +1112,7 @@ fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
     let p = lineto_geom::Point::new;
     assert_eq!(
         visible(&s),
-        Some((p(420.0, 132.0), p(240.0, 132.0), v.new_style))
+        Some((p(420.0, 132.0), p(240.0, 132.0), v.new_style.clone()))
     );
     assert_eq!(v.hit_test(&s, 330.0, 132.0), Some(id));
     assert_eq!(

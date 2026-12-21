@@ -395,10 +395,13 @@ mod tests {
 
     fn load_all(ctx: &Context) -> Vec<FontFamily> {
         let mut loader = FontLoader::install(ctx);
-        let choices = loader.choices();
-        for &family in &choices {
+        let choices = crate::fonts::CORE_BUNDLED.to_vec();
+        for family in &choices {
             loader.request(family, ctx);
-            let _ = crate::fonts::wait_loaded(&mut loader, ctx, family);
+            assert!(
+                crate::fonts::wait_loaded(&mut loader, ctx, family),
+                "{family:?}"
+            );
             if crate::fonts::has_bold_file_for_test(family) {
                 loader.request_bold(family, ctx);
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -406,6 +409,7 @@ mod tests {
                     loader.poll(ctx);
                     std::thread::yield_now();
                 }
+                assert!(loader.is_bold_loaded(family), "{family:?}");
             }
         }
         choices
@@ -420,7 +424,7 @@ mod tests {
         ppp: f32,
     ) -> InkRender {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            CanvasText::paint_runs(ui.painter(), outer, text, &[], style, zoom);
+            CanvasText::paint_runs(ui.painter(), outer, text, &[], &style, zoom);
         });
         out.textures_delta.clear();
         let ink = rasterize(ctx, &out.shapes, area(INK_AREA), ppp);
@@ -454,9 +458,9 @@ mod tests {
         ink
     }
 
-    fn style_for(family: FontFamily, size: f32, weight: FontWeight, align: TextAlign) -> Style {
+    fn style_for(family: &FontFamily, size: f32, weight: FontWeight, align: TextAlign) -> Style {
         Style {
-            font_family: family,
+            font_family: family.clone(),
             font_size: size,
             font_weight: weight,
             text_align: align,
@@ -497,7 +501,7 @@ mod tests {
 
     fn run_case(
         ctx: &Context,
-        family: FontFamily,
+        family: &FontFamily,
         size: f32,
         align: TextAlign,
         zoom: f32,
@@ -505,9 +509,9 @@ mod tests {
     ) -> CaseResult {
         let normal = style_for(family, size, FontWeight::Normal, align);
         let bold = style_for(family, size, FontWeight::Bold, align);
-        let nf = render_final(ctx, SAMPLE_OUTER, SAMPLE_TEXT, normal, zoom, ppp);
+        let nf = render_final(ctx, SAMPLE_OUTER, SAMPLE_TEXT, normal.clone(), zoom, ppp);
         let ne = render_edit(ctx, SAMPLE_OUTER, SAMPLE_TEXT, normal, zoom, ppp);
-        let bf = render_final(ctx, SAMPLE_OUTER, SAMPLE_TEXT, bold, zoom, ppp);
+        let bf = render_final(ctx, SAMPLE_OUTER, SAMPLE_TEXT, bold.clone(), zoom, ppp);
         let be = render_edit(ctx, SAMPLE_OUTER, SAMPLE_TEXT, bold, zoom, ppp);
         let tag = format!(
             "{:?}_{:.0}_{:?}_{:.2}_{:.2}_{}",
@@ -619,17 +623,19 @@ mod tests {
         let families = load_all(&ctx);
         let fake_count = families
             .iter()
-            .filter(|&&f| !crate::fonts::has_bold_file_for_test(f))
+            .filter(|f| !crate::fonts::has_bold_file_for_test(f))
             .count();
-        assert!(
-            fake_count >= 9,
-            "需要覆盖至少 9 个降级加粗字族，实际 {fake_count}"
+        assert_eq!(
+            families,
+            [FontFamily::Sans, FontFamily::Song, FontFamily::Kai]
         );
-        assert!(families.contains(&FontFamily::Sans), "缺少微软雅黑对照字族");
-        assert!(families.contains(&FontFamily::DengXian), "缺少等线对照字族");
+        assert_eq!(
+            fake_count, 2,
+            "宋体和文楷应覆盖降级加粗，Noto Sans 应覆盖真实粗体"
+        );
         let mut cases = 0usize;
         let mut bbox_touch_cases = 0usize;
-        for &family in &families {
+        for family in &families {
             for size in [14.0f32, 24.0, 36.0, 48.0] {
                 for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
                     let result = run_case(&ctx, family, size, align, 1.0, ppp);
@@ -655,16 +661,7 @@ mod tests {
             let ctx = Context::default();
             ctx.set_pixels_per_point(ppp);
             let families = load_all(&ctx);
-            for &family in families
-                .iter()
-                .filter(|&&f| {
-                    matches!(
-                        f,
-                        FontFamily::Hei | FontFamily::Song | FontFamily::StKaiti | FontFamily::Sans
-                    )
-                })
-                .collect::<Vec<_>>()
-            {
+            for family in &families {
                 for size in [14.0f32, 24.0] {
                     for zoom in [1.0f32, 2.0] {
                         let _ = run_case(&ctx, family, size, TextAlign::Center, zoom, ppp);
@@ -682,7 +679,7 @@ mod tests {
         let families = load_all(&ctx);
         let text = "我是一个矮是啊啊好人";
         let outer = SAMPLE_OUTER;
-        for &family in &families {
+        for family in &families {
             if crate::fonts::has_bold_file_for_test(family) {
                 continue;
             }
@@ -750,7 +747,7 @@ mod tests {
                 }
             }
         }
-        for &family in &families {
+        for family in &families {
             if crate::fonts::has_bold_file_for_test(family) {
                 continue;
             }

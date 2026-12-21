@@ -1,6 +1,11 @@
-//! 字体名称由文档枚举表达，只有实际可读的系统字体才提供为选项。
+//! 合并随包与系统字体，旧文档字体标识仅在显示时映射。
+mod catalog;
 use lineto_doc::{FontFamily, FontWeight, Style, TextRun};
-use std::{collections::VecDeque, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) const WORKSPACE_FONT: &str = "workspace_ui";
 
@@ -12,7 +17,7 @@ impl UiText {
     pub(crate) fn layout(
         painter: &egui::Painter,
         text: &str,
-        family: FontFamily,
+        family: &FontFamily,
         weight: FontWeight,
         px_size: f32,
         color: egui::Color32,
@@ -21,7 +26,7 @@ impl UiText {
         let real_bold = weight == FontWeight::Bold && real_bold_ready(painter, family);
         let mut job = egui::text::LayoutJob::simple(
             text.to_owned(),
-            font_id_for_weight(family, weight, px_size, real_bold),
+            font_id_for_weight(painter.ctx(), family, weight, px_size, real_bold),
             color,
             width,
         );
@@ -36,7 +41,7 @@ impl UiText {
         painter: &egui::Painter,
         pos: egui::Pos2,
         galley: Arc<egui::Galley>,
-        family: FontFamily,
+        family: &FontFamily,
         weight: FontWeight,
         px_size: f32,
         color: egui::Color32,
@@ -58,7 +63,7 @@ impl CanvasText {
     pub(crate) fn layout(
         painter: &egui::Painter,
         text: &str,
-        style: Style,
+        style: &Style,
         zoom: f32,
         width: f32,
     ) -> Arc<egui::Galley> {
@@ -69,7 +74,7 @@ impl CanvasText {
         painter: &egui::Painter,
         text: &str,
         runs: &[TextRun],
-        style: Style,
+        style: &Style,
         zoom: f32,
         width: f32,
     ) -> Arc<egui::Galley> {
@@ -81,7 +86,7 @@ impl CanvasText {
         rect: egui::Rect,
         text: &str,
         runs: &[TextRun],
-        style: Style,
+        style: &Style,
         zoom: f32,
     ) {
         if text.is_empty() {
@@ -113,7 +118,7 @@ impl CanvasText {
         base: &Arc<egui::Galley>,
         text: &str,
         runs: &[TextRun],
-        style: Style,
+        style: &Style,
         zoom: f32,
         width: f32,
     ) {
@@ -122,7 +127,7 @@ impl CanvasText {
         let mut all_fake_bold = true;
         for span in &spans {
             let fake_bold = span.style.font_weight == FontWeight::Bold
-                && !real_bold_ready(painter, span.style.font_family);
+                && !real_bold_ready(painter, &span.style.font_family);
             if fake_bold {
                 keys.insert(bold_key(span.style.font_size * zoom));
             } else {
@@ -147,7 +152,7 @@ impl CanvasText {
     }
 }
 
-fn text_color(style: Style) -> egui::Color32 {
+fn text_color(style: &Style) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(
         style.text_color[0],
         style.text_color[1],
@@ -193,7 +198,6 @@ fn bold_key(px_size: f32) -> u32 {
     (px_size * 100.0).round().max(0.0) as u32
 }
 
-#[derive(Clone, Copy)]
 struct StyledSpan {
     start: usize,
     end: usize,
@@ -201,7 +205,7 @@ struct StyledSpan {
 }
 
 /// 把基准样式与分段样式解析为互不重叠的有效样式区间。
-fn effective_spans(text: &str, runs: &[TextRun], style: Style) -> Vec<StyledSpan> {
+fn effective_spans(text: &str, runs: &[TextRun], style: &Style) -> Vec<StyledSpan> {
     let char_count = text.chars().count();
     let mut boundaries = vec![0, char_count];
     boundaries.extend(
@@ -216,10 +220,10 @@ fn effective_spans(text: &str, runs: &[TextRun], style: Style) -> Vec<StyledSpan
         if start >= end {
             continue;
         }
-        let mut span_style = style;
+        let mut span_style = style.clone();
         if let Some(over) = runs.iter().find(|run| run.start <= start && run.end >= end) {
-            if let Some(family) = over.style.font_family {
-                span_style.font_family = family;
+            if let Some(family) = &over.style.font_family {
+                span_style.font_family = family.clone();
             }
             if let Some(size) = over.style.font_size {
                 span_style.font_size = size;
@@ -243,7 +247,7 @@ fn layout_canvas(
     painter: &egui::Painter,
     text: &str,
     runs: &[TextRun],
-    style: Style,
+    style: &Style,
     zoom: f32,
     width: f32,
     bold_mask: Option<u32>,
@@ -257,7 +261,7 @@ fn layout_canvas(
         let piece: String = chars[span.start..span.end].iter().collect();
         let px_size = span.style.font_size * zoom;
         let real_bold = span.style.font_weight == FontWeight::Bold
-            && real_bold_ready(painter, span.style.font_family);
+            && real_bold_ready(painter, &span.style.font_family);
         let span_color = match bold_mask {
             Some(key)
                 if span.style.font_weight == FontWeight::Bold
@@ -271,7 +275,8 @@ fn layout_canvas(
         };
         let mut format = egui::TextFormat::simple(
             font_id_for_weight(
-                span.style.font_family,
+                painter.ctx(),
+                &span.style.font_family,
                 span.style.font_weight,
                 px_size,
                 real_bold,
@@ -291,444 +296,515 @@ fn layout_canvas(
     painter.layout_job(job)
 }
 
-pub(crate) fn label(family: FontFamily) -> &'static str {
+#[cfg(test)]
+pub(crate) const CORE_BUNDLED: [FontFamily; 3] =
+    [FontFamily::Sans, FontFamily::Song, FontFamily::Kai];
+const BASE: &str = "Noto Sans SC";
+const SERIF: &str = "Noto Serif SC";
+const KAI: &str = "LXGW WenKai Lite";
+const FANGSONG: &str = "Zhuque Fangsong (technical preview)";
+
+fn fallback(family: &FontFamily) -> &str {
     match family {
-        FontFamily::Sans => "微软雅黑",
-        FontFamily::Hei => "黑体",
-        FontFamily::Song => "宋体",
-        FontFamily::Kai => "楷体",
-        FontFamily::FangSong => "仿宋",
-        FontFamily::LiShu => "隶书",
-        FontFamily::YouYuan => "幼圆",
-        FontFamily::StKaiti => "华文楷体",
-        FontFamily::StSong => "华文中宋",
-        FontFamily::StXihei => "华文细黑",
-        FontFamily::DengXian => "等线",
+        FontFamily::Installed(name) => name,
+        FontFamily::Song | FontFamily::StSong => SERIF,
+        FontFamily::Kai | FontFamily::StKaiti => KAI,
+        FontFamily::FangSong => FANGSONG,
+        _ => BASE,
     }
 }
 
-/// 带独立粗体字库的字族：系统里有对应的粗体文件时按需加载真实粗体面。
-fn bold_font_file(family: FontFamily) -> Option<(&'static str, u32)> {
+fn legacy_system_names(family: &FontFamily) -> &[&str] {
     match family {
-        FontFamily::Sans => Some(("msyhbd.ttc", 0)),
-        FontFamily::DengXian => Some(("Dengb.ttf", 0)),
-        _ => None,
+        FontFamily::Hei => &["SimHei", "黑体"],
+        FontFamily::Song => &["SimSun", "宋体"],
+        FontFamily::Kai => &["KaiTi", "KaiTi_GB2312", "楷体"],
+        FontFamily::FangSong => &["FangSong", "FangSong_GB2312", "仿宋"],
+        FontFamily::LiShu => &["LiSu", "隶书"],
+        FontFamily::YouYuan => &["YouYuan", "幼圆"],
+        FontFamily::StKaiti => &["STKaiti", "华文楷体"],
+        FontFamily::StSong => &["STZhongsong", "华文中宋"],
+        FontFamily::StXihei => &["STXihei", "华文细黑"],
+        FontFamily::DengXian => &["DengXian", "等线"],
+        // `sans` is also the default for new objects. Keep its bundled appearance stable.
+        FontFamily::Sans | FontFamily::Installed(_) => &[],
     }
 }
 
-/// 粗体面在 egui 字体表里独立登记的 family 名，避免与常规字面互相覆盖。
-fn bold_family_key(family: FontFamily) -> String {
-    format!("{}_bold", family_key(family))
+type Aliases = Arc<HashMap<FontFamily, String>>;
+fn aliases_id() -> egui::Id {
+    egui::Id::new("lineto-font-aliases")
 }
 
-/// 该字族的真实粗体字库是否已经加载完成；未加载或没有粗体文件时走降级叠画。
-fn real_bold_ready(painter: &egui::Painter, family: FontFamily) -> bool {
-    if bold_font_file(family).is_none() {
-        return false;
-    }
-    let key = bold_family_key(family);
-    painter
-        .ctx()
-        .fonts(|fonts| fonts.definitions().font_data.contains_key(&key))
+fn resolved_name<'a>(aliases: &'a HashMap<FontFamily, String>, family: &'a FontFamily) -> &'a str {
+    aliases
+        .get(family)
+        .map_or_else(|| fallback(family), String::as_str)
 }
 
-/// 每种字体对应的系统文件名与 TTC 内序号。
-///
-/// 只在这里声明映射；`FontLoader::install` 过滤掉系统上不存在的项，
-/// 因此缺少某个字体时它自然不出现在候选里，不需要额外兜底分支。
-fn font_file(family: FontFamily) -> (&'static str, u32) {
-    match family {
-        FontFamily::Sans => ("msyh.ttc", 0),
-        FontFamily::Hei => ("simhei.ttf", 0),
-        FontFamily::Song => ("simsun.ttc", 0),
-        FontFamily::Kai => ("simkai.ttf", 0),
-        FontFamily::FangSong => ("simfang.ttf", 0),
-        FontFamily::LiShu => ("SIMLI.TTF", 0),
-        FontFamily::YouYuan => ("SIMYOU.TTF", 0),
-        FontFamily::StKaiti => ("STKAITI.TTF", 0),
-        FontFamily::StSong => ("STSONG.TTF", 0),
-        FontFamily::StXihei => ("STXIHEI.TTF", 0),
-        FontFamily::DengXian => ("Deng.ttf", 0),
+pub(crate) fn label(family: &FontFamily) -> &str {
+    match fallback(family) {
+        KAI => "霞鹜文楷 轻便版",
+        FANGSONG => "朱雀仿宋（预览版）",
+        "LXGW ZhenKai Slab GB" => "霞鹜臻楷 Slab GB",
+        name => name,
     }
 }
 
-/// 每个字体在 egui 里登记的 family 名。
-pub(crate) fn family_key(family: FontFamily) -> &'static str {
-    match family {
-        FontFamily::Sans => "system_sans",
-        FontFamily::Hei => "system_hei",
-        FontFamily::Song => "system_song",
-        FontFamily::Kai => "system_kai",
-        FontFamily::FangSong => "system_fangsong",
-        FontFamily::LiShu => "system_lishu",
-        FontFamily::YouYuan => "system_youyuan",
-        FontFamily::StKaiti => "system_stkaiti",
-        FontFamily::StSong => "system_stsong",
-        FontFamily::StXihei => "system_stxihei",
-        FontFamily::DengXian => "system_dengxian",
+pub(crate) fn current_label(ctx: &egui::Context, family: &FontFamily) -> String {
+    if let Some(name) = ctx.data(|d| {
+        d.get_temp::<Aliases>(aliases_id())
+            .and_then(|a| a.get(family).cloned())
+    }) {
+        name
+    } else {
+        label(family).into()
     }
 }
 
-fn family_egui(family: FontFamily) -> egui::FontFamily {
-    match family {
-        FontFamily::Sans => egui::FontFamily::Proportional,
-        other => egui::FontFamily::Name(family_key(other).into()),
-    }
+pub(crate) fn is_current(ctx: &egui::Context, current: &FontFamily, choice: &FontFamily) -> bool {
+    let name = ctx.data(|d| d.get_temp::<Aliases>(aliases_id()));
+    let current = name
+        .as_ref()
+        .map_or_else(|| fallback(current), |a| resolved_name(a, current));
+    catalog::normalized(current) == catalog::normalized(fallback(choice))
 }
 
-/// 文档用的 `FontId`。无衬线继续使用工作区默认中西文混排字体。
-pub(crate) fn font_id(style: lineto_doc::Style, zoom: f32) -> egui::FontId {
-    font_id_for(style.font_family, style.font_size * zoom)
+fn face_key(name: &str, bold: bool) -> String {
+    let face = if bold { "bold" } else { "regular" };
+    format!("lineto:{face}:{}", catalog::normalized(name))
 }
 
-fn font_id_for(family: FontFamily, px_size: f32) -> egui::FontId {
-    egui::FontId::new(px_size, family_egui(family))
+#[cfg(test)]
+fn family_key(family: &FontFamily) -> String {
+    face_key(fallback(family), false)
+}
+#[cfg(test)]
+fn bold_family_key(family: &FontFamily) -> String {
+    face_key(fallback(family), true)
 }
 
-/// 按字重选择字体：真实粗体已就绪时切到粗体 family，否则保持常规字面。
+fn resolved_face(ctx: &egui::Context, family: &FontFamily, bold: bool) -> Option<egui::FontFamily> {
+    let aliases = ctx.data(|d| d.get_temp::<Aliases>(aliases_id()));
+    let name = aliases
+        .as_ref()
+        .map_or_else(|| fallback(family), |a| resolved_name(a, family));
+    // When a legacy system face is absent or failed, use the same bundled face as the loader.
+    ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        let key = face_key(name, bold);
+        if definitions.font_data.contains_key(&key) {
+            return Some(egui::FontFamily::Name(key.into()));
+        }
+        // Do not mix the bundled bold with the installed regular once it is active.
+        if bold
+            && name != fallback(family)
+            && definitions.font_data.contains_key(&face_key(name, false))
+        {
+            return None;
+        }
+        let key = face_key(fallback(family), bold);
+        if definitions.font_data.contains_key(&key) {
+            Some(egui::FontFamily::Name(key.into()))
+        } else if family == &FontFamily::FangSong {
+            let key = face_key(SERIF, bold);
+            definitions
+                .font_data
+                .contains_key(&key)
+                .then(|| egui::FontFamily::Name(key.into()))
+        } else {
+            None
+        }
+    })
+}
+
+fn real_bold_ready(painter: &egui::Painter, family: &FontFamily) -> bool {
+    resolved_face(painter.ctx(), family, true).is_some()
+}
+
+pub(crate) fn font_id(ctx: &egui::Context, style: &Style, zoom: f32) -> egui::FontId {
+    font_id_for_weight(
+        ctx,
+        &style.font_family,
+        style.font_weight,
+        style.font_size * zoom,
+        style.font_weight == FontWeight::Bold,
+    )
+}
+
 fn font_id_for_weight(
-    family: FontFamily,
+    ctx: &egui::Context,
+    family: &FontFamily,
     weight: FontWeight,
     px_size: f32,
     real_bold: bool,
 ) -> egui::FontId {
-    let family = if weight == FontWeight::Bold && real_bold {
-        egui::FontFamily::Name(bold_family_key(family).into())
-    } else {
-        family_egui(family)
-    };
+    let family = (weight == FontWeight::Bold && real_bold)
+        .then(|| resolved_face(ctx, family, true))
+        .flatten()
+        .or_else(|| resolved_face(ctx, family, false))
+        .unwrap_or(egui::FontFamily::Proportional);
     egui::FontId::new(px_size, family)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct LoadTask {
     family: FontFamily,
-    /// `true` 表示读取该字族的真实粗体面，`false` 表示常规字面。
     bold: bool,
 }
 
-type FontReadResult = Result<(LoadTask, Vec<u8>, u32), String>;
+type Receiver<T> = std::sync::mpsc::Receiver<T>;
+type FontRead = Result<egui::FontData, String>;
 
-/// 名称发现不读取字体内容；最多一个后台读取任务，已加载数据由 Arc 复用。
 pub(crate) struct FontLoader {
     definitions: egui::FontDefinitions,
-    /// 系统上实际存在的字体文件。序号用于 TTC 内选取具体字面。
-    choices: Vec<(FontFamily, PathBuf, u32)>,
-    /// 系统上实际存在的粗体字体文件，仅带独立粗体字库的字族才有。
-    bold_choices: Vec<(FontFamily, PathBuf, u32)>,
-    loaded: Vec<FontFamily>,
-    loaded_bold: Vec<FontFamily>,
-    /// 首屏已读入的基础字形所对应的字族；再次选择它无需重复读取。
-    document_base: Option<FontFamily>,
-    failed: Vec<FontFamily>,
-    failed_bold: Vec<FontFamily>,
-    receiver: Option<std::sync::mpsc::Receiver<FontReadResult>>,
-    pending: Option<LoadTask>,
-    /// 等待读取的字体；同一时刻只有一个后台任务，避免抢磁盘与内存峰值。
+    entries: Vec<catalog::Entry>,
+    index: HashMap<String, usize>,
+    aliases: Aliases,
+    discovery: Option<Receiver<Vec<catalog::Entry>>>,
+    failed: HashSet<LoadTask>,
+    reading: Option<(LoadTask, Receiver<FontRead>)>,
     wanted: VecDeque<LoadTask>,
+    missing_assets: Option<String>,
     pub warning: Option<String>,
     pub loaded_bytes: usize,
 }
+
 impl FontLoader {
     pub fn install(ctx: &egui::Context) -> Self {
-        let root = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("C:/Windows"))
-            .join("Fonts");
-        let choices: Vec<_> = FontFamily::ALL
-            .iter()
-            .map(|family| {
-                let (name, index) = font_file(*family);
-                (*family, root.join(name), index)
-            })
-            .filter(|(_, path, _)| path.is_file())
-            .collect();
-        // 粗体字库只在确实用到粗体时按需读取，不进入首屏。
-        let bold_choices: Vec<_> = FontFamily::ALL
-            .iter()
-            .filter_map(|family| {
-                let (name, index) = bold_font_file(*family)?;
-                let path = root.join(name);
-                path.is_file().then_some((*family, path, index))
-            })
-            .collect();
-        let mut this = Self {
-            definitions: egui::FontDefinitions::default(),
-            choices,
-            bold_choices,
-            loaded: Vec::new(),
-            loaded_bold: Vec::new(),
-            document_base: None,
-            failed: Vec::new(),
-            failed_bold: Vec::new(),
-            receiver: None,
-            pending: None,
+        #[cfg(test)]
+        let root = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"));
+        #[cfg(not(test))]
+        let root = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("fonts")));
+        let mut loader = Self::install_from(ctx, root.as_deref());
+        if !cfg!(test) {
+            loader.start_discovery(ctx, catalog::system_dirs());
+        }
+        loader
+    }
+
+    fn install_from(ctx: &egui::Context, root: Option<&Path>) -> Self {
+        let defaults = egui::FontDefinitions::default();
+        let mut loader = Self {
+            definitions: defaults,
+            entries: Vec::new(),
+            index: HashMap::new(),
+            aliases: Arc::default(),
+            discovery: None,
+            failed: HashSet::new(),
+            reading: None,
             wanted: VecDeque::new(),
+            missing_assets: None,
             warning: None,
             loaded_bytes: 0,
         };
-        // 微软雅黑 Light 字形较柔和；先检查大小，不把额外候选读入内存。
-        let rounded_path = root.join("msyhl.ttc");
-        let rounded = std::fs::metadata(&rounded_path)
-            .ok()
-            .filter(|m| m.is_file() && m.len() < 12 * 1024 * 1024)
-            .and_then(|_| std::fs::read(&rounded_path).ok());
-        let (base, bytes) = if let Some(bytes) = rounded {
-            (Some(FontFamily::Sans), bytes)
-        } else {
-            match this.choices.iter().find_map(|(family, path, _)| {
-                std::fs::read(path).ok().map(|bytes| (*family, bytes))
-            }) {
-                Some((family, bytes)) => (Some(family), bytes),
-                None => (None, Vec::new()),
-            }
-        };
-        if let Some(base) = base {
-            this.loaded_bytes = bytes.len();
-            this.definitions.font_data.insert(
-                "base_cjk".into(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            let mut fallback = this.definitions.families[&egui::FontFamily::Proportional].clone();
-            if base == FontFamily::Sans {
-                let mut ui = vec!["base_cjk".into()];
-                ui.extend(fallback.iter().cloned());
-                this.definitions
-                    .families
-                    .insert(egui::FontFamily::Name(WORKSPACE_FONT.into()), ui);
-            }
-            fallback.push("base_cjk".into());
-            this.definitions
-                .families
-                .insert(egui::FontFamily::Proportional, fallback.clone());
-            // 文档字体一律登记为命名 family：未加载时绑定回退链而不是缺失，
-            // 这样旧文件里的任意字族都有合法别名，不会访问不存在的 family。
-            for family in FontFamily::ALL {
-                let key = family_key(family);
-                this.definitions
-                    .families
-                    .insert(egui::FontFamily::Name(key.into()), fallback.clone());
-                if this.bold_choices.iter().any(|(f, _, _)| *f == family) {
-                    this.definitions.families.insert(
-                        egui::FontFamily::Name(bold_family_key(family).into()),
-                        fallback.clone(),
-                    );
+        let bundle = catalog::bundled(root);
+        if bundle.len() != catalog::BUNDLE.len()
+            || bundle.iter().zip(catalog::BUNDLE).any(|(e, spec)| {
+                fallback(&e.family) != spec.0 || (spec.2.is_some() && e.bold.is_none())
+            })
+        {
+            loader.missing_assets = Some("应用的 fonts 目录不完整，请恢复随包字体文件。".into());
+        }
+        for entry in bundle {
+            loader.add_entry(entry);
+        }
+        if let Some(face) = loader.entry(BASE).map(|entry| entry.regular.clone()) {
+            match face.load() {
+                Ok(data) => {
+                    let key = face_key(BASE, false);
+                    if let Some(default) = loader
+                        .definitions
+                        .families
+                        .get_mut(&egui::FontFamily::Proportional)
+                    {
+                        default.insert(0, key.clone());
+                    }
+                    loader.register(key, data);
+                }
+                Err(error) => {
+                    loader.missing_assets = Some(format!("无法加载随包基础字体：{error}"));
+                    loader.failed.insert(LoadTask {
+                        family: FontFamily::Installed(BASE.into()),
+                        bold: false,
+                    });
                 }
             }
-            this.document_base = Some(base);
-            this.loaded.push(base);
-            ctx.set_fonts(this.definitions.clone());
-            return this;
         }
-        this.warning = Some(format!(
-            "未能读取 {} 下的中文字体；中文可能显示为空框",
-            root.display()
-        ));
-        // 即使字体缺失也保留合法别名，显示诊断而非访问不存在的 family。
-        let defaults = this.definitions.families[&egui::FontFamily::Proportional].clone();
-        for family in FontFamily::ALL {
-            let key = family_key(family);
-            this.definitions
-                .families
-                .insert(egui::FontFamily::Name(key.into()), defaults.clone());
-            if this.bold_choices.iter().any(|(f, _, _)| *f == family) {
-                this.definitions.families.insert(
-                    egui::FontFamily::Name(bold_family_key(family).into()),
-                    defaults.clone(),
-                );
-            }
-        }
-        ctx.set_fonts(this.definitions.clone());
-        this
+        loader.definitions.families.insert(
+            egui::FontFamily::Name(WORKSPACE_FONT.into()),
+            loader.definitions.families[&egui::FontFamily::Proportional].clone(),
+        );
+        loader.warning.clone_from(&loader.missing_assets);
+        ctx.data_mut(|d| d.insert_temp(aliases_id(), loader.aliases.clone()));
+        ctx.set_fonts(loader.definitions.clone());
+        loader
     }
 
-    /// 界面上可选的字体：系统里确实存在文件，无衬线总是可用。
-    pub fn choices(&self) -> Vec<FontFamily> {
-        FontFamily::ALL
-            .iter()
-            .copied()
-            .filter(|family| {
-                *family == FontFamily::Sans || self.choices.iter().any(|(f, _, _)| f == family)
+    fn start_discovery(&mut self, ctx: &egui::Context, dirs: Vec<PathBuf>) {
+        if dirs.is_empty() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let worker = std::thread::Builder::new()
+            .name("font-catalog".into())
+            .spawn(move || {
+                if sender.send(catalog::discover(&dirs)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        if worker.is_ok() {
+            self.discovery = Some(receiver);
+        }
+    }
+
+    fn add_entry(&mut self, entry: catalog::Entry) {
+        let key = catalog::normalized(fallback(&entry.family));
+        // A bundled face wins an exact name collision: one row, portable rendering.
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.index.entry(key) {
+            slot.insert(self.entries.len());
+            self.entries.push(entry);
+        }
+    }
+
+    fn entry(&self, name: &str) -> Option<&catalog::Entry> {
+        self.index
+            .get(&catalog::normalized(name))
+            .and_then(|&i| self.entries.get(i))
+    }
+
+    fn merge(&mut self, entries: Vec<catalog::Entry>, ctx: &egui::Context) {
+        for entry in entries {
+            self.add_entry(entry);
+        }
+        let aliases = FontFamily::ALL
+            .into_iter()
+            .filter_map(|family| {
+                let entry = legacy_system_names(&family)
+                    .iter()
+                    .find_map(|name| self.entry(name))?;
+                Some((family, fallback(&entry.family).to_owned()))
             })
+            .collect();
+        self.aliases = Arc::new(aliases);
+        ctx.data_mut(|d| d.insert_temp(aliases_id(), self.aliases.clone()));
+    }
+
+    pub fn choices(&self) -> Vec<FontFamily> {
+        self.entries
+            .iter()
+            .map(|entry| entry.family.clone())
             .collect()
     }
 
-    pub fn is_loaded(&self, family: FontFamily) -> bool {
-        self.loaded.contains(&family)
+    #[cfg(test)]
+    pub fn is_loaded(&self, family: &FontFamily) -> bool {
+        self.definitions.font_data.contains_key(&family_key(family))
     }
 
-    pub fn is_bold_loaded(&self, family: FontFamily) -> bool {
-        self.loaded_bold.contains(&family)
+    #[cfg(test)]
+    pub fn is_bold_loaded(&self, family: &FontFamily) -> bool {
+        self.definitions
+            .font_data
+            .contains_key(&bold_family_key(family))
     }
 
-    pub fn pending(&self) -> Option<FontFamily> {
-        self.pending.map(|task| task.family)
+    pub fn pending(&self) -> Option<&FontFamily> {
+        self.reading.as_ref().map(|(task, _)| &task.family)
     }
 
-    /// 请求按需读取常规字面。后台已有任务时排队，同一字族只排一次。
-    pub fn request(&mut self, family: FontFamily, ctx: &egui::Context) {
-        let family = if family == FontFamily::Sans {
-            match self.document_base {
-                Some(base) => base,
-                None => return,
-            }
-        } else {
-            family
+    pub fn discovering(&self) -> bool {
+        self.discovery.is_some()
+    }
+
+    pub fn request(&mut self, family: &FontFamily, ctx: &egui::Context) {
+        self.request_face(family, false, ctx);
+    }
+
+    pub fn request_bold(&mut self, family: &FontFamily, ctx: &egui::Context) {
+        self.request_face(family, true, ctx);
+    }
+
+    // Hover is speculative: never queue a backlog from rows passing under the mouse.
+    pub fn prewarm(&mut self, family: &FontFamily, ctx: &egui::Context) {
+        if self.reading.is_none() {
+            self.request(family, ctx);
+        }
+    }
+
+    fn request_face(&mut self, family: &FontFamily, bold: bool, ctx: &egui::Context) {
+        let preferred = resolved_name(&self.aliases, family);
+        let entry = self
+            .entry(preferred)
+            .filter(|entry| {
+                !self.failed.contains(&LoadTask {
+                    family: entry.family.clone(),
+                    bold: false,
+                })
+            })
+            .or_else(|| self.entry(fallback(family)))
+            .or_else(|| {
+                (family == &FontFamily::FangSong)
+                    .then(|| self.entry(SERIF))
+                    .flatten()
+            });
+        let Some(entry) = entry else {
+            return;
         };
+        if bold && entry.bold.is_none() {
+            return;
+        }
         let task = LoadTask {
-            family,
-            bold: false,
+            family: entry.family.clone(),
+            bold,
         };
-        if self.is_loaded(family) || self.failed.contains(&family) {
+        if self.done(&task)
+            || self
+                .reading
+                .as_ref()
+                .is_some_and(|(current, _)| current == &task)
+            || self.wanted.contains(&task)
+        {
             return;
         }
-        if self.pending == Some(task) || self.wanted.contains(&task) {
-            return;
-        }
-        if !self.choices.iter().any(|(f, _, _)| *f == family) {
-            return;
-        }
-        if self.receiver.is_some() {
-            self.wanted.push_back(task);
-            return;
-        }
-        self.start(task, ctx);
+        self.wanted.push_back(task);
+        self.pump(ctx);
     }
 
-    /// 请求按需读取真实粗体面；没有粗体文件、已加载或已失败时直接返回。
-    pub fn request_bold(&mut self, family: FontFamily, ctx: &egui::Context) {
-        let family = if family == FontFamily::Sans {
-            match self.document_base {
-                Some(base) => base,
-                None => return,
+    fn done(&self, task: &LoadTask) -> bool {
+        self.failed.contains(task)
+            || self
+                .definitions
+                .font_data
+                .contains_key(&face_key(fallback(&task.family), task.bold))
+    }
+
+    fn register(&mut self, key: String, data: egui::FontData) {
+        self.loaded_bytes += data.font.len();
+        self.definitions
+            .font_data
+            .insert(key.clone(), Arc::new(data));
+        let mut chain = self.definitions.families[&egui::FontFamily::Proportional].clone();
+        if !chain.contains(&key) {
+            chain.insert(0, key.clone());
+        }
+        // For Latin bold faces, use the bundled bold for any missing CJK glyphs once ready.
+        let cjk_bold = face_key(BASE, true);
+        if key.starts_with("lineto:bold:")
+            && key != cjk_bold
+            && self.definitions.font_data.contains_key(&cjk_bold)
+        {
+            chain.insert(1, cjk_bold.clone());
+        }
+        if key == cjk_bold {
+            for (family, chain) in &mut self.definitions.families {
+                if matches!(family, egui::FontFamily::Name(name) if name.starts_with("lineto:bold:"))
+                {
+                    chain.insert(1, key.clone());
+                }
             }
-        } else {
-            family
-        };
-        if self.loaded_bold.contains(&family) || self.failed_bold.contains(&family) {
-            return;
         }
-        let task = LoadTask { family, bold: true };
-        if self.pending == Some(task) || self.wanted.contains(&task) {
-            return;
-        }
-        if !self.bold_choices.iter().any(|(f, _, _)| *f == family) {
-            return;
-        }
-        if self.receiver.is_some() {
-            self.wanted.push_back(task);
-            return;
-        }
-        self.start(task, ctx);
+        self.definitions
+            .families
+            .insert(egui::FontFamily::Name(key.into()), chain);
     }
 
-    fn start(&mut self, task: LoadTask, ctx: &egui::Context) {
-        let found = {
-            let table = if task.bold {
-                &self.bold_choices
-            } else {
-                &self.choices
-            };
-            table
-                .iter()
-                .find(|(f, _, _)| *f == task.family)
-                .map(|(_, path, index)| (path.clone(), *index))
-        };
-        let Some((path, index)) = found else {
-            return;
-        };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        self.receiver = Some(receiver);
-        self.pending = Some(task);
-        std::thread::spawn(move || {
-            let result = std::fs::read(&path)
-                .map(|bytes| (task, bytes, index))
-                .map_err(|error| format!("字体读取失败：{}：{error}", path.display()));
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
-    }
-
-    /// 完成一个任务后立即启动队列里的下一个，保持界面响应。
     fn pump(&mut self, ctx: &egui::Context) {
-        if self.receiver.is_some() {
+        if self.reading.is_some() {
             return;
         }
-        while let Some(next) = self.wanted.pop_front() {
-            let done = if next.bold {
-                self.loaded_bold.contains(&next.family) || self.failed_bold.contains(&next.family)
-            } else {
-                self.is_loaded(next.family) || self.failed.contains(&next.family)
-            };
-            if done {
+        while let Some(task) = self.wanted.pop_front() {
+            if self.done(&task) {
                 continue;
             }
-            self.start(next, ctx);
-            return;
+            let Some(entry) = self.entry(fallback(&task.family)) else {
+                continue;
+            };
+            let face = if task.bold {
+                entry.bold.as_ref()
+            } else {
+                Some(&entry.regular)
+            };
+            let Some(face) = face.cloned() else {
+                continue;
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let next_frame = ctx.clone();
+            match std::thread::Builder::new()
+                .name("font-face".into())
+                .spawn(move || {
+                    let result = face
+                        .load()
+                        .map_err(|e| format!("字体读取失败：{}：{e}", face.path.display()));
+                    if sender.send(result).is_ok() {
+                        next_frame.request_repaint();
+                    }
+                }) {
+                Ok(_) => {
+                    self.reading = Some((task, receiver));
+                    break;
+                }
+                Err(error) => {
+                    self.failed.insert(task);
+                    self.warning = Some(format!("无法启动字体加载：{error}"));
+                }
+            }
         }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) {
-        let Some(receiver) = &self.receiver else {
-            return;
-        };
-        match receiver.try_recv() {
-            Ok(result) => {
-                self.receiver = None;
-                let pending = self.pending.take();
+    /// Returns true only when the list has changed.
+    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let mut changed = false;
+        if let Some(receiver) = &self.discovery {
+            match receiver.try_recv() {
+                Ok(entries) => {
+                    self.discovery = None;
+                    let before = self.entries.len();
+                    self.merge(entries, ctx);
+                    changed = before != self.entries.len();
+                }
+                Err(TryRecvError::Disconnected) => self.discovery = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((task, receiver)) = &self.reading {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err("字体加载任务未返回数据".into())),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let task = task.clone();
+                self.reading = None;
                 match result {
-                    Ok((task, bytes, index)) => {
-                        self.loaded_bytes += bytes.len();
-                        let key = if task.bold {
-                            bold_family_key(task.family)
-                        } else {
-                            family_key(task.family).to_owned()
-                        };
-                        let data = egui::FontData {
-                            index,
-                            ..egui::FontData::from_owned(bytes)
-                        };
-                        self.definitions
-                            .font_data
-                            .insert(key.clone(), Arc::new(data));
-                        let mut fallbacks = vec![key.clone()];
-                        fallbacks.extend(
-                            self.definitions.families[&egui::FontFamily::Proportional].clone(),
-                        );
-                        self.definitions
-                            .families
-                            .insert(egui::FontFamily::Name(key.into()), fallbacks);
-                        if task.bold {
-                            self.loaded_bold.push(task.family);
-                        } else {
-                            self.loaded.push(task.family);
+                    Ok(data) => {
+                        use skrifa::MetadataProvider as _;
+                        let name = fallback(&task.family);
+                        let needs_cjk_bold = task.bold
+                            && name != BASE
+                            && skrifa::FontRef::from_index(&data.font, data.index)
+                                .is_ok_and(|font| font.charmap().map('中').is_none());
+                        self.register(face_key(name, task.bold), data);
+                        if needs_cjk_bold {
+                            self.request_bold(&FontFamily::Sans, ctx);
                         }
-                        self.warning = None;
+                        self.warning.clone_from(&self.missing_assets);
                         ctx.set_fonts(self.definitions.clone());
                         ctx.request_repaint();
                     }
-                    Err(error) => {
-                        if let Some(task) = pending {
-                            if task.bold {
-                                self.failed_bold.push(task.family);
-                            } else {
-                                self.failed.push(task.family);
-                            }
-                        }
-                        self.warning = Some(error);
+                    Err(message) => {
+                        self.failed.insert(task);
+                        self.warning = Some(message);
                     }
                 }
-                self.pump(ctx);
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.receiver = None;
-                self.pending = None;
-                self.warning = Some("字体加载任务已结束，未返回数据".into());
-                self.pump(ctx);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
+        self.pump(ctx);
+        changed
     }
 }
 
@@ -743,8 +819,10 @@ pub(crate) fn install(ctx: &egui::Context) -> Result<Vec<FontFamily>, String> {
 }
 
 #[cfg(test)]
-pub(crate) fn has_bold_file_for_test(family: FontFamily) -> bool {
-    bold_font_file(family).is_some()
+pub(crate) fn has_bold_file_for_test(family: &FontFamily) -> bool {
+    catalog::BUNDLE
+        .iter()
+        .any(|spec| spec.0 == fallback(family) && spec.2.is_some())
 }
 
 #[cfg(test)]
@@ -766,47 +844,220 @@ pub(crate) fn bold_offsets_for_test(px_size: f32) -> [egui::Vec2; 3] {
 pub(crate) fn wait_loaded(
     loader: &mut FontLoader,
     ctx: &egui::Context,
-    family: FontFamily,
+    family: &FontFamily,
 ) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while loader.pending().is_some() && std::time::Instant::now() < end {
         loader.poll(ctx);
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     loader.is_loaded(family)
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn every_document_font_resolves_to_real_chinese_glyphs() {
+    fn missing_folder_keeps_egui_fallback() {
         let ctx = egui::Context::default();
-        let available = super::install(&ctx).unwrap_or_default();
-        assert!(
-            available.len() >= 9,
-            "至少九种候选字体，实际 {} 种",
-            available.len()
-        );
-        let mut labels: Vec<_> = available.iter().map(|f| label(*f)).collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), available.len(), "候选名称不能重复");
+        let loader = FontLoader::install_from(&ctx, None);
+        assert!(loader.warning.is_some());
+        assert!(loader.choices().is_empty());
+        assert_eq!(loader.loaded_bytes, 0);
         ctx.run_ui(egui::RawInput::default(), |_| {
-            for &family in &available {
-                let style = lineto_doc::Style {
-                    font_family: family,
-                    ..Default::default()
-                };
-                assert!(
-                    ctx.fonts_mut(|f| f.has_glyphs(&font_id(style, 1.0), "中文图形文字")),
-                    "{} 必须有中文回退字形",
-                    label(family)
-                );
-            }
+            assert_eq!(resolved_face(&ctx, &FontFamily::YouYuan, false), None);
         })
         .drop_without_applying_deltas();
     }
+
+    #[test]
+    fn bundled_candidates_have_intended_coverage_and_cjk_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use skrifa::MetadataProvider;
+        let ctx = egui::Context::default();
+        let mut loader = FontLoader::install(&ctx);
+        assert_eq!(loader.warning, None);
+        let choices = loader.choices();
+        assert_eq!(choices.len(), 9);
+        for (i, family) in choices.iter().enumerate() {
+            loader.request(family, &ctx);
+            assert!(wait_loaded(&mut loader, &ctx, family), "{family:?}");
+            let key = family_key(family);
+            let data = loader
+                .definitions
+                .font_data
+                .get(&key)
+                .ok_or("missing face")?;
+            let font = skrifa::FontRef::from_index(&data.font, data.index)?;
+            let map = font.charmap();
+            assert!(map.map('A').is_some(), "{family:?}");
+            for glyph in "中文图形文字流程审批测试，。".chars() {
+                assert_eq!(map.map(glyph).is_some(), i < 5, "{family:?}: {glyph}");
+            }
+            let chain = &loader.definitions.families[&egui::FontFamily::Name(key.clone().into())];
+            assert_eq!(chain.first(), Some(&key));
+            assert!(chain.contains(&face_key(BASE, false)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discovered_families_are_deduplicated_and_legacy_names_use_the_installed_face()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let mut loader = FontLoader::install(&ctx);
+        // A portable library also makes a deterministic discovery fixture: two weights per family.
+        let mut scanned = catalog::discover(&[root]);
+        let inter = scanned
+            .iter()
+            .find(|e| fallback(&e.family) == "Inter")
+            .ok_or("Inter missing")?;
+        assert!(inter.regular.path.ends_with("Inter-Regular.ttf"));
+        assert!(
+            inter
+                .bold
+                .as_ref()
+                .is_some_and(|b| b.path.ends_with("Inter-Bold.ttf"))
+        );
+        scanned.push(catalog::Entry {
+            family: FontFamily::Installed("SimHei".into()),
+            regular: inter.regular.clone(),
+            bold: None,
+        });
+        loader.merge(scanned, &ctx);
+        let choices = loader.choices();
+        assert_eq!(choices.len(), 10);
+        assert_eq!(choices.iter().filter(|f| fallback(f) == "Inter").count(), 1);
+        assert_eq!(current_label(&ctx, &FontFamily::Hei), "SimHei");
+        assert_eq!(loader.loaded_bytes, 8_331_336);
+        loader.request(&FontFamily::Hei, &ctx);
+        let simhei = FontFamily::Installed("SimHei".into());
+        assert!(wait_loaded(&mut loader, &ctx, &simhei));
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            assert_eq!(
+                resolved_face(&ctx, &FontFamily::Hei, false),
+                resolved_face(&ctx, &simhei, false)
+            );
+            assert_ne!(
+                resolved_face(&ctx, &FontFamily::Hei, false),
+                resolved_face(&ctx, &FontFamily::Sans, false)
+            );
+        })
+        .drop_without_applying_deltas();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_catalog_finds_arial_and_loads_only_on_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut loader = FontLoader::install(&ctx);
+        loader.start_discovery(&ctx, catalog::system_dirs());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while loader.discovering() && std::time::Instant::now() < until {
+            loader.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!loader.discovering(), "系统字体目录发现超时");
+        if !catalog::system_dirs()
+            .iter()
+            .any(|dir| dir.join("arial.ttf").is_file())
+        {
+            // Windows images with optional fonts removed still use the complete bundle.
+            assert_eq!(loader.loaded_bytes, 8_331_336);
+            assert!(loader.choices().len() >= catalog::BUNDLE.len());
+            return Ok(());
+        }
+        let arial = FontFamily::Installed("Arial".into());
+        assert!(loader.choices().contains(&arial));
+        assert_eq!(loader.loaded_bytes, 8_331_336);
+        assert!(!loader.is_loaded(&arial));
+        loader.request(&arial, &ctx);
+        assert!(wait_loaded(&mut loader, &ctx, &arial));
+        let data = loader
+            .definitions
+            .font_data
+            .get(&family_key(&arial))
+            .ok_or("missing Arial")?;
+        let font = skrifa::FontRef::from_index(&data.font, data.index)?;
+        use skrifa::MetadataProvider;
+        assert!(font.charmap().map('A').is_some());
+        assert!(loader.choices().len() > catalog::BUNDLE.len());
+        println!(
+            "Windows + bundled font families: {}",
+            loader.choices().len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_font_ids_share_the_same_resource_without_reserializing() {
+        use lineto_doc::{Style, TextRun, TextStyle};
+        use lineto_engine::{Command, Session};
+        let aliases = [
+            FontFamily::Sans,
+            FontFamily::Sans,
+            FontFamily::Song,
+            FontFamily::Kai,
+            FontFamily::FangSong,
+            FontFamily::Sans,
+            FontFamily::Sans,
+            FontFamily::Kai,
+            FontFamily::Song,
+            FontFamily::Sans,
+            FontFamily::Sans,
+        ];
+        let ctx = egui::Context::default();
+        let mut loader = FontLoader::install(&ctx);
+        let mut session = Session::new();
+        for (family, display) in FontFamily::ALL.into_iter().zip(aliases) {
+            assert_eq!(family_key(&family), family_key(&display));
+            assert_eq!(bold_family_key(&family), bold_family_key(&display));
+            loader.request(&family, &ctx);
+            assert!(wait_loaded(&mut loader, &ctx, &family));
+            let runs = vec![TextRun {
+                start: 0,
+                end: 2,
+                style: TextStyle {
+                    font_family: Some(family.clone()),
+                    ..TextStyle::default()
+                },
+            }];
+            session.execute(Command::AddText {
+                bounds: lineto_geom::Rect::new(0.0, 0.0, 120.0, 60.0),
+                text: "旧图".into(),
+                text_runs: runs,
+                style: Style {
+                    font_family: family,
+                    ..Style::default()
+                },
+            });
+        }
+        assert_eq!(
+            loader
+                .definitions
+                .font_data
+                .keys()
+                .filter(|key| key.starts_with("lineto:regular:"))
+                .count(),
+            4
+        );
+        let saved = lineto_io::json::to_string(session.doc());
+        assert!(saved.is_ok());
+        let saved = saved.unwrap_or_default();
+        let result = lineto_io::json::from_str(&saved);
+        assert!(result.is_ok());
+        if let Ok(reopened) = result {
+            assert_eq!(
+                reopened.elements().iter().collect::<Vec<_>>(),
+                session.doc().elements().iter().collect::<Vec<_>>()
+            );
+        }
+    }
+
     #[test]
     fn startup_font_memory_probe() {
         let start = std::time::Instant::now();
@@ -816,7 +1067,7 @@ mod tests {
             ui.label("图形 属性 字体 颜色 中文 English");
         })
         .drop_without_applying_deltas();
-        assert!(choices.contains(&FontFamily::Sans));
+        assert!(choices.contains(&FontFamily::Installed(BASE.into())));
         println!("FONT_READY {}", start.elapsed().as_micros());
         if std::env::var_os("LINETO_FONT_PROBE").is_some() {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -826,21 +1077,15 @@ mod tests {
     fn workspace_font_is_separate_from_deferred_document_fallback() {
         let ctx = egui::Context::default();
         let mut fonts = FontLoader::install(&ctx);
-        let Some(base) = fonts.document_base else {
-            // 已装字体不含合格的基础候选时，路径应回到单份基础字体。
-            assert!(
-                !fonts
-                    .definitions
-                    .families
-                    .contains_key(&egui::FontFamily::Name(WORKSPACE_FONT.into()))
-            );
-            return;
-        };
         let ui = egui::FontFamily::Name(WORKSPACE_FONT.into());
         let defaults = fonts.definitions.families[&ui].clone();
-        assert_eq!(defaults.first().map(String::as_str), Some("base_cjk"));
+        assert_eq!(
+            defaults.first().map(String::as_str),
+            Some(family_key(&FontFamily::Sans).as_str())
+        );
         let initial = fonts.loaded_bytes;
-        assert!(initial < 12 * 1024 * 1024 && fonts.is_loaded(base));
+        assert_eq!(initial, 8_331_336);
+        assert!(fonts.is_loaded(&FontFamily::Sans));
         ctx.run_ui(egui::RawInput::default(), |_| {
             assert!(ctx.fonts_mut(|f| f.has_glyphs(
                 &egui::FontId::new(16.0, ui.clone()),
@@ -850,9 +1095,9 @@ mod tests {
         .drop_without_applying_deltas();
         // 读取另一种字族只替换它自己的命名 family，工作区和默认混排字体不受影响。
         let proportional = fonts.definitions.families[&egui::FontFamily::Proportional].clone();
-        fonts.request(FontFamily::Kai, &ctx);
+        fonts.request(&FontFamily::Kai, &ctx);
         assert!(
-            super::wait_loaded(&mut fonts, &ctx, FontFamily::Kai),
+            super::wait_loaded(&mut fonts, &ctx, &FontFamily::Kai),
             "楷体应完成加载"
         );
         assert!(fonts.loaded_bytes > initial);
@@ -861,10 +1106,10 @@ mod tests {
             fonts.definitions.families[&egui::FontFamily::Proportional],
             proportional
         );
-        let kai = egui::FontFamily::Name(family_key(FontFamily::Kai).into());
+        let kai = egui::FontFamily::Name(family_key(&FontFamily::Kai).into());
         assert_eq!(
             fonts.definitions.families[&kai].first().map(String::as_str),
-            Some("system_kai")
+            Some(family_key(&FontFamily::Kai).as_str())
         );
         assert_eq!(lineto_doc::Style::default().font_size, 14.0);
     }
@@ -874,7 +1119,7 @@ mod tests {
         let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 60.0));
         let mut regular = ctx.run_ui(egui::RawInput::default(), |ui| {
             let style = lineto_doc::Style::default();
-            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], style, 1.0);
+            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], &style, 1.0);
         });
         regular.textures_delta.clear();
         let mut bold = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -882,7 +1127,7 @@ mod tests {
                 font_weight: FontWeight::Bold,
                 ..Default::default()
             };
-            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], style, 1.0);
+            CanvasText::paint_runs(ui.painter(), bounds, "测试", &[], &style, 1.0);
         });
         bold.textures_delta.clear();
         let regular_count = regular.shapes.len();
@@ -912,7 +1157,7 @@ mod tests {
                     ..Default::default()
                 },
             }];
-            CanvasText::paint_runs(ui.painter(), bounds, "AB", &runs, style, 1.0);
+            CanvasText::paint_runs(ui.painter(), bounds, "AB", &runs, &style, 1.0);
         });
         out.textures_delta.clear();
         let count = out.shapes.len();
@@ -931,33 +1176,40 @@ mod tests {
                 .definitions
                 .font_data
                 .keys()
-                .filter(|k| k.as_str() == "base_cjk")
+                .filter(|k| k.as_str() == family_key(&FontFamily::Sans))
                 .count(),
             1
         );
-        assert!(!fonts.is_loaded(FontFamily::Song));
+        assert!(!fonts.is_loaded(&FontFamily::Song));
         let base_bytes = fonts.loaded_bytes;
-        assert!(base_bytes < 12 * 1024 * 1024, "首屏不加载全部 TTC");
-        fonts.request(FontFamily::Song, &ctx);
-        fonts.request(FontFamily::Song, &ctx);
-        assert_eq!(fonts.pending(), Some(FontFamily::Song));
-        assert!(super::wait_loaded(&mut fonts, &ctx, FontFamily::Song));
+        assert_eq!(base_bytes, 8_331_336, "首屏只读默认常规字体");
+        fonts.request(&FontFamily::Song, &ctx);
+        fonts.request(&FontFamily::Song, &ctx);
+        assert_eq!(fonts.pending(), Some(&FontFamily::Installed(SERIF.into())));
+        assert!(super::wait_loaded(&mut fonts, &ctx, &FontFamily::Song));
         let loaded_bytes = fonts.loaded_bytes;
-        fonts.request(FontFamily::Song, &ctx);
+        fonts.request(&FontFamily::Song, &ctx);
         assert!(fonts.pending().is_none());
         assert_eq!(fonts.loaded_bytes, loaded_bytes);
         assert!(loaded_bytes > base_bytes);
         ctx.run_ui(egui::RawInput::default(), |_| {
-            assert!(ctx.fonts_mut(|f| f.has_glyphs(
-                &font_id(
-                    lineto_doc::Style {
-                        font_family: FontFamily::Song,
-                        ..Default::default()
-                    },
-                    1.0
-                ),
-                "中文宋体"
-            )));
+            let id = font_id(
+                &ctx,
+                &Style {
+                    font_family: FontFamily::Song,
+                    ..Default::default()
+                },
+                1.0,
+            );
+            assert_eq!(
+                id.family,
+                egui::FontFamily::Name(family_key(&FontFamily::Song).into())
+            );
+            ctx.fonts_mut(|f| {
+                let mut font = f.fonts.font(&id.family);
+                let chars = font.characters();
+                assert!("中文宋体".chars().all(|c| chars.contains_key(&c)));
+            });
         })
         .drop_without_applying_deltas();
     }
@@ -965,14 +1217,14 @@ mod tests {
     fn picker_queue_loads_fonts_one_at_a_time_and_skips_loaded() {
         let ctx = egui::Context::default();
         let mut fonts = FontLoader::install(&ctx);
-        let wanted = [FontFamily::Kai, FontFamily::YouYuan];
+        let wanted = [&FontFamily::Kai, &FontFamily::Song];
         for family in wanted {
             fonts.request(family, &ctx);
         }
         // 第一个立刻开始，第二个排队；同一时刻只有一个读取任务。
-        assert_eq!(fonts.pending(), Some(FontFamily::Kai));
+        assert_eq!(fonts.pending(), Some(&FontFamily::Installed(KAI.into())));
         assert!(fonts.wanted.contains(&LoadTask {
-            family: FontFamily::YouYuan,
+            family: FontFamily::Installed(SERIF.into()),
             bold: false,
         }));
         for family in wanted {
@@ -990,34 +1242,28 @@ mod tests {
     fn failed_font_load_reports_error_and_does_not_retry_every_frame() {
         let ctx = egui::Context::default();
         let mut loader = FontLoader::install(&ctx);
-        loader.choices.retain(|(f, _, _)| *f != FontFamily::Song);
-        loader.choices.push((
-            FontFamily::Song,
-            std::env::temp_dir().join(format!(
-                "lineto-missing-font-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            )),
-            0,
-        ));
-        loader.request(FontFamily::Song, &ctx);
+        if let Some(&index) = loader.index.get(&catalog::normalized(SERIF)) {
+            loader.entries[index]
+                .regular
+                .path
+                .set_file_name("not-provided-lineto-font.otf");
+        }
+        loader.request(&FontFamily::Song, &ctx);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while loader.pending().is_some() && std::time::Instant::now() < end {
             loader.poll(&ctx);
             std::thread::yield_now();
         }
         assert!(loader.warning.is_some());
-        assert!(!loader.is_loaded(FontFamily::Song));
+        assert!(!loader.is_loaded(&FontFamily::Song));
         for _ in 0..3 {
-            loader.request(FontFamily::Song, &ctx);
+            loader.request(&FontFamily::Song, &ctx);
             assert!(loader.pending().is_none());
         }
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.label(egui::RichText::new("中文回退").font(font_id(
-                lineto_doc::Style {
+                &ctx,
+                &lineto_doc::Style {
                     font_family: FontFamily::Song,
                     ..Default::default()
                 },
@@ -1031,13 +1277,14 @@ mod tests {
         let start = std::time::Instant::now();
         let ctx = egui::Context::default();
         let mut loader = FontLoader::install(&ctx);
-        loader.request(FontFamily::Song, &ctx);
-        assert!(super::wait_loaded(&mut loader, &ctx, FontFamily::Song));
+        loader.request(&FontFamily::Song, &ctx);
+        assert!(super::wait_loaded(&mut loader, &ctx, &FontFamily::Song));
         let bytes = loader.loaded_bytes;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.label("图形 属性 字体 颜色 中文 English");
             ui.label(egui::RichText::new("中文宋体 English").font(font_id(
-                lineto_doc::Style {
+                &ctx,
+                &lineto_doc::Style {
                     font_family: FontFamily::Song,
                     ..Default::default()
                 },
@@ -1046,7 +1293,7 @@ mod tests {
         })
         .drop_without_applying_deltas();
         for _ in 0..20 {
-            loader.request(FontFamily::Song, &ctx);
+            loader.request(&FontFamily::Song, &ctx);
         }
         assert_eq!(loader.loaded_bytes, bytes);
         assert!(loader.pending().is_none());
@@ -1060,30 +1307,24 @@ mod tests {
         let ctx = egui::Context::default();
         let mut loader = FontLoader::install(&ctx);
         assert!(
-            !loader.is_bold_loaded(FontFamily::Sans),
+            !loader.is_bold_loaded(&FontFamily::Sans),
             "首屏不应预加载粗体"
         );
-        if !loader
-            .bold_choices
-            .iter()
-            .any(|(f, _, _)| *f == FontFamily::Sans)
-        {
-            return;
-        }
-        loader.request_bold(FontFamily::Sans, &ctx);
+        assert!(loader.entry(BASE).is_some_and(|entry| entry.bold.is_some()));
+        loader.request_bold(&FontFamily::Sans, &ctx);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !loader.is_bold_loaded(FontFamily::Sans) && std::time::Instant::now() < end {
+        while !loader.is_bold_loaded(&FontFamily::Sans) && std::time::Instant::now() < end {
             loader.poll(&ctx);
             std::thread::yield_now();
         }
-        assert!(loader.is_bold_loaded(FontFamily::Sans));
+        assert!(loader.is_bold_loaded(&FontFamily::Sans));
         let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(240.0, 80.0));
         let style = lineto_doc::Style {
             font_weight: FontWeight::Bold,
             ..Default::default()
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            CanvasText::paint_runs(ui.painter(), bounds, "粗体测试", &[], style, 1.0);
+            CanvasText::paint_runs(ui.painter(), bounds, "粗体测试", &[], &style, 1.0);
         });
         out.textures_delta.clear();
         let count = out.shapes.len();
@@ -1117,8 +1358,8 @@ mod tests {
     fn song_bold_glyphs_are_spaced_without_overlap() {
         let ctx = egui::Context::default();
         let mut loader = FontLoader::install(&ctx);
-        loader.request(FontFamily::Song, &ctx);
-        assert!(super::wait_loaded(&mut loader, &ctx, FontFamily::Song));
+        loader.request(&FontFamily::Song, &ctx);
+        assert!(super::wait_loaded(&mut loader, &ctx, &FontFamily::Song));
         let style = lineto_doc::Style {
             font_family: FontFamily::Song,
             font_size: 36.0,
@@ -1126,7 +1367,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let galley = CanvasText::layout(ui.painter(), "我好大个好人", style, 1.0, 400.0);
+            let galley = CanvasText::layout(ui.painter(), "我好大个好人", &style, 1.0, 400.0);
             let row = &galley.rows[0];
             let xs: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).collect();
             for pair in xs.windows(2) {
@@ -1149,7 +1390,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            CanvasText::paint_runs(ui.painter(), bounds, "第一行\n第二行", &[], style, 1.0);
+            CanvasText::paint_runs(ui.painter(), bounds, "第一行\n第二行", &[], &style, 1.0);
         });
         out.textures_delta.clear();
         let mut checked = false;

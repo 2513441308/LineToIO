@@ -163,7 +163,7 @@ impl Session {
                         text: String::new(),
                         text_runs: Vec::new(),
                     },
-                    style,
+                    style: style.clone(),
                     z: 0,
                 }
                 .type_name();
@@ -482,7 +482,7 @@ impl Session {
                 id: new_id,
                 name: String::new(),
                 kind,
-                style: element.style,
+                style: element.style.clone(),
                 z: 0,
             });
         }
@@ -887,10 +887,13 @@ mod tests {
             text_color: [0, 120, 20, 255],
             ..Default::default()
         };
-        s.execute(Command::SetStyle { id: a, style });
-        assert_eq!(s.doc().elements().get(a).map(|e| e.style), Some(style));
+        s.execute(Command::SetStyle {
+            id: a,
+            style: style.clone(),
+        });
+        assert_eq!(s.doc().elements().get(a).map(|e| &e.style), Some(&style));
         assert_eq!(
-            s.doc().elements().get(b).map(|e| e.style),
+            s.doc().elements().get(b).map(|e| e.style.clone()),
             Some(Default::default())
         );
         assert_eq!(
@@ -904,11 +907,11 @@ mod tests {
         });
         s.execute(Command::SetStyle {
             id: ElementId(999),
-            style,
+            style: style.clone(),
         });
         assert!(s.history().can_redo());
         s.redo();
-        assert_eq!(s.doc().elements().get(a).map(|e| e.style), Some(style));
+        assert_eq!(s.doc().elements().get(a).map(|e| &e.style), Some(&style));
     }
     #[test]
     fn resize_validates_target_preserves_content_and_undo_redo() {
@@ -1024,11 +1027,11 @@ mod tests {
             id,
             text: "中文\ncentered".into(),
             text_runs: Vec::new(),
-            style,
+            style: style.clone(),
         });
-        assert_eq!(s.doc().elements().get(id).map(|e| e.style), Some(style));
+        assert_eq!(s.doc().elements().get(id).map(|e| &e.style), Some(&style));
         assert_eq!(
-            s.doc().elements().get(other).map(|e| e.style),
+            s.doc().elements().get(other).map(|e| e.style.clone()),
             Some(Style::default())
         );
         s.undo();
@@ -1053,7 +1056,11 @@ mod tests {
         let start = ArrowEndpoint::Free(Point::new(300.0, 130.0));
         let end = ArrowEndpoint::Bound(shape);
         let style = Style::default();
-        session.execute(Command::AddArrow { start, end, style });
+        session.execute(Command::AddArrow {
+            start,
+            end,
+            style: style.clone(),
+        });
         let arrow = session.selection().ids()[0];
         let detached = ArrowEndpoint::Free(Point::new(450.0, 200.0));
         session.execute(Command::SetArrowEndpoints {
@@ -1072,7 +1079,7 @@ mod tests {
             session.execute(Command::AddArrow {
                 start: a,
                 end: b,
-                style,
+                style: style.clone(),
             });
             session.execute(Command::SetArrowEndpoints {
                 id: arrow,

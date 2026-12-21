@@ -128,9 +128,9 @@ impl ToolStyles {
     }
     pub fn get(&self, tool: Tool) -> lineto_doc::Style {
         match tool {
-            Tool::Place(kind) => self.shapes[Self::shape_index(kind)],
-            Tool::Connect => self.arrow,
-            Tool::Text => self.text,
+            Tool::Place(kind) => self.shapes[Self::shape_index(kind)].clone(),
+            Tool::Connect => self.arrow.clone(),
+            Tool::Text => self.text.clone(),
             Tool::Select => lineto_doc::Style::default(),
         }
     }

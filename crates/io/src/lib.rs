@@ -12,7 +12,7 @@ use std::path::Path;
 pub use lineto_doc::Document;
 
 /// 当前文件格式版本。读入时拒绝更高版本并提示升级程序。
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 3;
 
 pub mod json;
 

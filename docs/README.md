@@ -6,6 +6,7 @@
 |---|---|---|---|
 | `proposals/` | 开发草案、需求确认单 | `YYYY-MM-DD-<主题>.md` | `assets/proposal.md`、`assets/intent.md` |
 | `changes/` | 实际变更记录：改了什么、为什么、验收证据 | `YYYY-MM-DD-<主题>.md` | `assets/change.md` |
+| `changes/` | `2026-12-21-bundled-fonts.md` 系统字体与随包保底、旧图映射、候选滚轮 | 全量门禁通过，Debug/Release 已验证启动 |
 | `issues/` | 问题登记与根因报告 | `YYYY-MM-DD-<主题>.md` | `assets/incident.md`、`assets/cause.md` |
 | `handoff/` | 任务交接：当前状态、已完成、下一步 | `YYYY-MM-DD-<主题>.md` | `assets/handoff.md` |
 | `data/` | 实测数据、调研原始结果、CSV 表格 | `YYYY-MM-DD-<批次>/` 每批一个目录，内含 `README.md` | 无固定模板 |

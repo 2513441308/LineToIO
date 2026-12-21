@@ -227,7 +227,7 @@ impl LineToIoApp {
         });
     }
 
-    /// 从实际系统目录安装 CJK 字体，并只公开可读取的字体选项。
+    /// 先载入随包 CJK 基础字体，后台补充 Windows 字体候选。
     fn ensure_fonts(&mut self, ctx: &egui::Context) {
         if self.fonts_installed {
             return;
@@ -850,13 +850,28 @@ impl LineToIoApp {
         crate::ui_style::install(&ctx);
         crate::ui_diagnostics::begin_frame(&ctx);
         if let Some(loader) = &mut self.font_loader {
-            loader.poll(&ctx);
+            if loader.poll(&ctx) {
+                self.font_choices = loader.choices();
+            }
             for e in self.session.doc().elements().iter() {
                 if matches!(&e.kind, lineto_doc::ElementKind::Shape{text,..}|lineto_doc::ElementKind::Text{text,..} if !text.is_empty())
                 {
-                    loader.request(e.style.font_family, &ctx);
+                    loader.request(&e.style.font_family, &ctx);
                     if e.style.font_weight == lineto_doc::FontWeight::Bold {
-                        loader.request_bold(e.style.font_family, &ctx);
+                        loader.request_bold(&e.style.font_family, &ctx);
+                    }
+                    for run in e.kind.text_runs() {
+                        let family = run
+                            .style
+                            .font_family
+                            .as_ref()
+                            .unwrap_or(&e.style.font_family);
+                        loader.request(family, &ctx);
+                        if run.style.font_weight.unwrap_or(e.style.font_weight)
+                            == lineto_doc::FontWeight::Bold
+                        {
+                            loader.request_bold(family, &ctx);
+                        }
                     }
                 }
             }
@@ -1073,7 +1088,7 @@ impl LineToIoApp {
         let property_tool = self.toolbar.active;
         self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
-            .sync_context(&self.session, self.canvas.new_style, property_tool);
+            .sync_context(&self.session, &self.canvas.new_style, property_tool);
         let editing = self.canvas.text_editor.is_open();
         self.canvas.text_input_blocked = editing;
         let panel_hit = self.style_editor.open
@@ -1083,13 +1098,14 @@ impl LineToIoApp {
                     .contains(p)
             });
         self.canvas.overlay_input_blocked = self.dialogs.is_open() || panel_hit;
-        let loading = self
-            .font_loader
-            .as_ref()
-            .and_then(|f| f.pending())
-            .map(|f| format!("{} 加载中…", fonts::label(f)));
+        let loading = self.font_loader.as_ref().and_then(|loader| {
+            loader
+                .pending()
+                .map(|f| format!("{} 加载中…", fonts::label(f)))
+                .or_else(|| loader.discovering().then(|| "正在查找系统字体…".into()))
+        });
         let mut selection_style = self.canvas.text_editor.selection_style();
-        let selection_before = selection_style;
+        let selection_before = selection_style.clone();
         let action = self.style_editor.show(
             &ctx,
             &mut self.session,
@@ -1108,7 +1124,8 @@ impl LineToIoApp {
         // 只有新建工具上下文才写回该工具的默认样式。
         // 创建完成自动回到选择工具后，不能拿 Select 的空样式覆盖刚应用的默认值。
         if !matches!(property_tool, Tool::Select) {
-            self.tool_styles.set(property_tool, self.canvas.new_style);
+            self.tool_styles
+                .set(property_tool, self.canvas.new_style.clone());
         }
         if property_tool == Tool::Connect {
             self.toolbar.arrow_head = self.canvas.new_style.arrow_head;
@@ -1157,20 +1174,18 @@ impl LineToIoApp {
         }
         if let Some(loader) = &mut self.font_loader {
             if let Some(family) = self.style_editor.take_font_request() {
-                loader.request(family, &ctx);
+                loader.prewarm(&family, &ctx);
             }
             if let Some((family, weight)) = self.style_editor.draft_font() {
-                if family != lineto_doc::FontFamily::Sans {
-                    loader.request(family, &ctx);
-                }
+                loader.request(family, &ctx);
                 if weight == lineto_doc::FontWeight::Bold {
                     loader.request_bold(family, &ctx);
                 }
             }
-            if let Some((_, style)) = self.canvas.text_editor.properties_mut() {
-                loader.request(style.font_family, &ctx);
-                if style.font_weight == lineto_doc::FontWeight::Bold {
-                    loader.request_bold(style.font_family, &ctx);
+            for (family, weight) in self.canvas.text_editor.font_styles() {
+                loader.request(family, &ctx);
+                if weight == lineto_doc::FontWeight::Bold {
+                    loader.request_bold(family, &ctx);
                 }
             }
         }

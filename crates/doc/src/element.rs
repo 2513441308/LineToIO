@@ -60,7 +60,7 @@ pub enum TextAlign {
 ///
 /// 区间按 Unicode 字符索引计数，不按 UTF-8 字节计数；这样中文、Emoji 和输入法
 /// 选区不会错位。`None` 表示沿用元素的 `Style` 中对应属性。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextStyle {
     pub font_family: Option<FontFamily>,
     pub font_size: Option<f32>,
@@ -68,7 +68,7 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
-    pub fn is_empty(self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.font_family.is_none() && self.font_size.is_none() && self.font_weight.is_none()
     }
 }
@@ -81,12 +81,12 @@ pub struct TextRun {
     pub style: TextStyle,
 }
 
-/// 文档字体选择；系统字体文件和实际加载由 UI 层负责。
+/// 文档字体标识：旧字族使用短标识，系统和随包字体可用真实家族名。
 ///
-/// 枚举值会写进文件，只能追加不能改名或删除。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 旧版本的枚举标识保留，不能改名或删除。按名称选中的字体只保存家族名，不保存本机路径或字面索引。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FontFamily {
-    /// 微软雅黑，系统默认无衬线。
+    /// 默认无衬线，旧版本即微软雅黑。
     Sans,
     /// 黑体。
     Hei,
@@ -108,10 +108,12 @@ pub enum FontFamily {
     StXihei,
     /// 等线。
     DengXian,
+    /// 已选系统或随包字体的 OpenType 家族名。
+    Installed(String),
 }
 
 impl FontFamily {
-    /// 全部可选字体，顺序即界面显示顺序。
+    /// 全部内置标识，包括旧文档用的别名。
     pub const ALL: [FontFamily; 11] = [
         FontFamily::Sans,
         FontFamily::Hei,
@@ -127,7 +129,7 @@ impl FontFamily {
     ];
 }
 
-/// 字重。中文系统字体通常只提供常规与粗体两个字重文件。
+/// 字重。实际字面及没有独立粗体字库时的绘制由 UI 层决定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontWeight {
     Normal,
@@ -135,7 +137,7 @@ pub enum FontWeight {
 }
 
 /// 元素样式。颜色使用 RGBA8，线宽单位为文档单位。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub fill: [u8; 4],
     pub stroke: [u8; 4],

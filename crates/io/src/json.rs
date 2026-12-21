@@ -62,14 +62,21 @@ impl From<std::io::Error> for Error {
 pub fn to_string(doc: &Document) -> Result<String, Error> {
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
     out.push_str("{\n  \"version\": ");
-    out.push_str(&FORMAT_VERSION.to_string());
+    let has_named_font = doc.elements().iter().any(|e| {
+        matches!(e.style.font_family, FontFamily::Installed(_))
+            || e.kind
+                .text_runs()
+                .iter()
+                .any(|run| matches!(run.style.font_family, Some(FontFamily::Installed(_))))
+    });
+    out.push_str(if has_named_font { "3" } else { "1" });
     out.push_str(",\n  \"elements\": [");
     for (i, element) in doc.elements().iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str("\n    ");
-        write_element(&mut out, element);
+        write_element(&mut out, element)?;
     }
     if !doc.elements().is_empty() {
         out.push_str("\n  ");
@@ -78,7 +85,7 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
     Ok(out)
 }
 
-fn write_element(out: &mut String, element: &Element) {
+fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
     out.push_str("{\"id\":");
     out.push_str(&element.id.0.to_string());
     out.push_str(",\"name\":");
@@ -86,7 +93,7 @@ fn write_element(out: &mut String, element: &Element) {
     out.push_str(",\"z\":");
     out.push_str(&element.z.to_string());
     out.push_str(",\"style\":");
-    write_style(out, &element.style);
+    write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
         ElementKind::Shape {
@@ -102,7 +109,7 @@ fn write_element(out: &mut String, element: &Element) {
             out.push_str(",\"text\":");
             write_string(out, text);
             out.push_str(",\"text_runs\":");
-            write_text_runs(out, text_runs);
+            write_text_runs(out, text_runs)?;
             out.push_str("}}");
         }
         ElementKind::Text {
@@ -115,7 +122,7 @@ fn write_element(out: &mut String, element: &Element) {
             out.push_str(",\"text\":");
             write_string(out, text);
             out.push_str(",\"text_runs\":");
-            write_text_runs(out, text_runs);
+            write_text_runs(out, text_runs)?;
             out.push_str("}}");
         }
         ElementKind::Arrow { start, end, label } => {
@@ -129,9 +136,10 @@ fn write_element(out: &mut String, element: &Element) {
         }
     }
     out.push('}');
+    Ok(())
 }
 
-fn write_style(out: &mut String, style: &Style) {
+fn write_style(out: &mut String, style: &Style) -> Result<(), Error> {
     out.push_str("{\"fill\":");
     write_rgba(out, style.fill);
     out.push_str(",\"stroke\":");
@@ -144,9 +152,9 @@ fn write_style(out: &mut String, style: &Style) {
     write_f64(out, f64::from(style.corner_radius));
     out.push_str(",\"font_size\":");
     write_f64(out, f64::from(style.font_size));
-    out.push_str(",\"font_family\":\"");
-    out.push_str(font_name(style.font_family));
-    out.push_str("\",\"font_weight\":\"");
+    out.push_str(",\"font_family\":");
+    write_font(out, &style.font_family)?;
+    out.push_str(",\"font_weight\":\"");
     out.push_str(weight_name(style.font_weight));
     out.push_str("\",\"text_align\":\"");
     out.push_str(align_name(style.text_align));
@@ -155,9 +163,10 @@ fn write_style(out: &mut String, style: &Style) {
     out.push_str("\",\"arrow_head\":\"");
     out.push_str(arrow_head_name(style.arrow_head));
     out.push_str("\"}");
+    Ok(())
 }
 
-fn write_text_runs(out: &mut String, runs: &[TextRun]) {
+fn write_text_runs(out: &mut String, runs: &[TextRun]) -> Result<(), Error> {
     out.push('[');
     for (i, run) in runs.iter().enumerate() {
         if i > 0 {
@@ -169,10 +178,9 @@ fn write_text_runs(out: &mut String, runs: &[TextRun]) {
         out.push_str(&run.end.to_string());
         out.push_str(",\"style\":{");
         let mut first = true;
-        if let Some(family) = run.style.font_family {
-            out.push_str("\"font_family\":\"");
-            out.push_str(font_name(family));
-            out.push('"');
+        if let Some(family) = &run.style.font_family {
+            out.push_str("\"font_family\":");
+            write_font(out, family)?;
             first = false;
         }
         if let Some(size) = run.style.font_size {
@@ -194,6 +202,7 @@ fn write_text_runs(out: &mut String, runs: &[TextRun]) {
         out.push_str("}}");
     }
     out.push(']');
+    Ok(())
 }
 
 fn write_rect(out: &mut String, rect: Rect) {
@@ -276,8 +285,25 @@ fn shape_name(kind: ShapeKind) -> &'static str {
     }
 }
 
-fn font_name(family: FontFamily) -> &'static str {
-    match family {
+fn valid_font_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
+}
+
+fn write_font(out: &mut String, family: &FontFamily) -> Result<(), Error> {
+    let legacy = match family {
+        FontFamily::Installed(name) => {
+            if !valid_font_name(name) {
+                return Err(invalid("无效字体家族名"));
+            }
+            // Explicitly distinguish real family names from reserved legacy IDs.
+            out.push_str("{\"name\":");
+            write_string(out, name);
+            out.push('}');
+            return Ok(());
+        }
         FontFamily::Sans => "sans",
         FontFamily::Hei => "hei",
         FontFamily::Song => "song",
@@ -289,7 +315,9 @@ fn font_name(family: FontFamily) -> &'static str {
         FontFamily::StSong => "stsong",
         FontFamily::StXihei => "stxihei",
         FontFamily::DengXian => "dengxian",
-    }
+    };
+    write_string(out, legacy);
+    Ok(())
 }
 
 fn weight_name(weight: FontWeight) -> &'static str {
@@ -343,20 +371,20 @@ pub fn from_str(text: &str) -> Result<Document, Error> {
 
     let mut doc = Document::new();
     for item in elements {
-        let element = read_element(item)?;
+        let element = read_element(version, item)?;
         doc.reserve_ids_above(element.id);
         doc.add(element);
     }
     Ok(doc)
 }
 
-fn read_element(value: &Value) -> Result<Element, Error> {
+fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
     let obj = value.as_object().ok_or_else(|| invalid("元素必须是对象"))?;
     let id = get_number(obj, "id")? as u64;
     let z = obj.get("z").and_then(Value::as_number).unwrap_or(0.0) as u32;
     let style = obj
         .get("style")
-        .map(read_style)
+        .map(|value| read_style(version, value))
         .transpose()?
         .unwrap_or_default();
     let kind_obj = obj
@@ -379,7 +407,7 @@ fn read_element(value: &Value) -> Result<Element, Error> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            text_runs: read_text_runs(s.get("text_runs"))?,
+            text_runs: read_text_runs(version, s.get("text_runs"))?,
         }
     } else if let Some(text) = kind_obj.get("text") {
         let t = text.as_object().ok_or_else(|| invalid("text 必须是对象"))?;
@@ -390,7 +418,7 @@ fn read_element(value: &Value) -> Result<Element, Error> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            text_runs: read_text_runs(t.get("text_runs"))?,
+            text_runs: read_text_runs(version, t.get("text_runs"))?,
         }
     } else if let Some(arrow) = kind_obj.get("arrow") {
         let a = arrow
@@ -422,7 +450,7 @@ fn read_element(value: &Value) -> Result<Element, Error> {
     })
 }
 
-fn read_style(value: &Value) -> Result<Style, Error> {
+fn read_style(version: u32, value: &Value) -> Result<Style, Error> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid("style 必须是对象"))?;
@@ -436,8 +464,7 @@ fn read_style(value: &Value) -> Result<Style, Error> {
         font_size: opt_f32(obj, "font_size").unwrap_or(default.font_size),
         font_family: obj
             .get("font_family")
-            .and_then(Value::as_str)
-            .map(read_font)
+            .map(|value| read_font(version, value))
             .transpose()?
             .unwrap_or(default.font_family),
         // 旧文件没有 weight 字段，缺失时按常规字重读入，不需要提升格式版本。
@@ -468,7 +495,7 @@ fn read_style(value: &Value) -> Result<Style, Error> {
     })
 }
 
-fn read_text_runs(value: Option<&Value>) -> Result<Vec<TextRun>, Error> {
+fn read_text_runs(version: u32, value: Option<&Value>) -> Result<Vec<TextRun>, Error> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -495,8 +522,7 @@ fn read_text_runs(value: Option<&Value>) -> Result<Vec<TextRun>, Error> {
             style: TextStyle {
                 font_family: style
                     .get("font_family")
-                    .and_then(Value::as_str)
-                    .map(read_font)
+                    .map(|value| read_font(version, value))
                     .transpose()?,
                 font_size: opt_f32(style, "font_size"),
                 font_weight: style
@@ -573,21 +599,31 @@ fn read_shape_kind(name: &str) -> Result<ShapeKind, Error> {
     }
 }
 
-fn read_font(name: &str) -> Result<FontFamily, Error> {
-    match name {
-        "sans" => Ok(FontFamily::Sans),
-        "hei" => Ok(FontFamily::Hei),
-        "song" => Ok(FontFamily::Song),
-        "kai" => Ok(FontFamily::Kai),
-        "fangsong" => Ok(FontFamily::FangSong),
-        "lishu" => Ok(FontFamily::LiShu),
-        "youyuan" => Ok(FontFamily::YouYuan),
-        "stkaiti" => Ok(FontFamily::StKaiti),
-        "stsong" => Ok(FontFamily::StSong),
-        "stxihei" => Ok(FontFamily::StXihei),
-        "dengxian" => Ok(FontFamily::DengXian),
-        other => Err(invalid(&format!("未知字体 {other}"))),
+fn read_font(version: u32, value: &Value) -> Result<FontFamily, Error> {
+    if version >= 3
+        && let Some(object) = value.as_object()
+    {
+        let name = get_str(object, "name")?;
+        if valid_font_name(name) {
+            return Ok(FontFamily::Installed(name.into()));
+        }
+        return Err(invalid("无效字体家族名"));
     }
+    let name = value.as_str().ok_or_else(|| invalid("无效字体标识"))?;
+    Ok(match name {
+        "sans" => FontFamily::Sans,
+        "hei" => FontFamily::Hei,
+        "song" => FontFamily::Song,
+        "kai" => FontFamily::Kai,
+        "fangsong" => FontFamily::FangSong,
+        "lishu" => FontFamily::LiShu,
+        "youyuan" => FontFamily::YouYuan,
+        "stkaiti" => FontFamily::StKaiti,
+        "stsong" => FontFamily::StSong,
+        "stxihei" => FontFamily::StXihei,
+        "dengxian" => FontFamily::DengXian,
+        _ => return Err(invalid("未知旧版字体标识")),
+    })
 }
 
 fn read_weight(name: &str) -> Result<FontWeight, Error> {
@@ -987,6 +1023,52 @@ mod tests {
     fn rejects_newer_version() {
         let text = format!("{{\"version\":{},\"elements\":[]}}", FORMAT_VERSION + 1);
         assert!(matches!(from_str(&text), Err(Error::UnsupportedVersion(_))));
+    }
+
+    #[test]
+    fn named_font_round_trip_preserves_element_and_inline_names() -> Result<(), Error> {
+        let mut doc = Document::new();
+        let id = doc.alloc_id();
+        let family = FontFamily::Installed("示例字体 \"A\"".into());
+        let mut element = Element {
+            id,
+            name: String::new(),
+            kind: ElementKind::Text {
+                bounds: Rect::new(0.0, 0.0, 100.0, 30.0),
+                text: "样例".into(),
+                text_runs: vec![TextRun {
+                    start: 0,
+                    end: 1,
+                    style: TextStyle {
+                        font_family: Some(FontFamily::Installed("song".into())),
+                        ..Default::default()
+                    },
+                }],
+            },
+            style: Style {
+                font_family: family,
+                ..Style::default()
+            },
+            z: 0,
+        };
+        doc.add(element.clone());
+        let text = to_string(&doc)?;
+        assert!(text.contains("\"version\": 3"));
+        assert_eq!(from_str(&text)?.elements().get(id), Some(&element));
+        for version in [1, 2] {
+            assert!(
+                from_str(&text.replace("\"version\": 3", &format!("\"version\": {version}")))
+                    .is_err()
+            );
+        }
+        element.style.font_family = FontFamily::Sans;
+        let mut inline_only = Document::new();
+        inline_only.add(element.clone());
+        let text = to_string(&inline_only)?;
+        assert!(text.contains("\"version\": 3"));
+        assert_eq!(from_str(&text)?.elements().get(id), Some(&element));
+        assert!(from_str(&text.replace("\"name\":\"song\"", "\"name\":\" \"")).is_err());
+        Ok(())
     }
 
     #[test]

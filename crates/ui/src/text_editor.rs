@@ -81,14 +81,18 @@ impl TextEditor {
                 next.push(TextRun {
                     start: run.start,
                     end: start,
-                    style: run.style,
+                    style: run.style.clone(),
                 });
             }
             next.push(TextRun {
                 start: run.start.max(start),
                 end: run.end.min(end),
                 style: TextStyle {
-                    font_family: style.font_family.or(run.style.font_family),
+                    font_family: style
+                        .font_family
+                        .as_ref()
+                        .or(run.style.font_family.as_ref())
+                        .cloned(),
                     font_size: style.font_size.or(run.style.font_size),
                     font_weight: style.font_weight.or(run.style.font_weight),
                 },
@@ -97,7 +101,7 @@ impl TextEditor {
                 next.push(TextRun {
                     start: end,
                     end: run.end,
-                    style: run.style,
+                    style: run.style.clone(),
                 });
             }
         }
@@ -134,7 +138,7 @@ impl TextEditor {
             .text_runs
             .iter()
             .find(|run| run.start <= selection.start && run.end >= selection.end)
-            .map(|run| run.style)
+            .map(|run| run.style.clone())
             .unwrap_or_default();
         Some(run)
     }
@@ -177,16 +181,32 @@ impl TextEditor {
     }
     pub fn paint_suspended(&self, painter: &egui::Painter, bounds: egui::Rect, zoom: f32) {
         if let Some(d) = &self.draft {
-            paint_runs(painter, bounds, &d.text, &d.text_runs, d.style, zoom);
+            paint_runs(painter, bounds, &d.text, &d.text_runs, &d.style, zoom);
         }
     }
+    pub fn font_styles(
+        &self,
+    ) -> impl Iterator<Item = (&lineto_doc::FontFamily, lineto_doc::FontWeight)> {
+        self.draft.iter().flat_map(|draft| {
+            let style = &draft.style;
+            std::iter::once((&style.font_family, style.font_weight)).chain(
+                draft.text_runs.iter().map(|run| {
+                    (
+                        run.style.font_family.as_ref().unwrap_or(&style.font_family),
+                        run.style.font_weight.unwrap_or(style.font_weight),
+                    )
+                }),
+            )
+        })
+    }
+
     pub fn properties_mut(&mut self) -> Option<(Option<ElementId>, &mut Style)> {
         self.draft.as_mut().map(|d| (d.target, &mut d.style))
     }
     pub fn preview(&self) -> Option<(ElementId, Style)> {
         self.draft
             .as_ref()
-            .and_then(|d| d.target.map(|id| (id, d.style)))
+            .and_then(|d| d.target.map(|id| (id, d.style.clone())))
     }
     pub fn request(&mut self, action: TextAction) {
         if !matches!(action, TextAction::None) {
@@ -253,7 +273,7 @@ impl TextEditor {
             });
         }
         let content = outer.shrink(8.0 * zoom);
-        let style = d.style;
+        let style = &d.style;
         // 以形状内容区左边中点为锚点：文字高于形状时上下对称溢出，与成品绘制一致；
         // 不再裁剪到形状内容区，只保留窗口/画布自身的视口裁剪。
         egui::Area::new(egui::Id::new("inline_text_area"))
@@ -278,7 +298,7 @@ impl TextEditor {
                     .id(egui::Id::new("document_text_draft"))
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
-                    .font(crate::fonts::font_id(style, zoom))
+                    .font(crate::fonts::font_id(ctx, style, zoom))
                     .text_color(text_color(style))
                     .desired_width(content.width())
                     .desired_rows(1)
@@ -331,7 +351,7 @@ pub(super) fn paint(
     painter: &egui::Painter,
     rect: egui::Rect,
     text: &str,
-    style: Style,
+    style: &Style,
     zoom: f32,
 ) {
     crate::fonts::CanvasText::paint_runs(painter, rect, text, &[], style, zoom);
@@ -342,20 +362,20 @@ pub(super) fn paint_runs(
     rect: egui::Rect,
     text: &str,
     runs: &[TextRun],
-    style: Style,
+    style: &Style,
     zoom: f32,
 ) {
     crate::fonts::CanvasText::paint_runs(painter, rect, text, runs, style, zoom);
 }
 
-fn horizontal(style: Style) -> egui::Align {
+fn horizontal(style: &Style) -> egui::Align {
     match style.text_align {
         TextAlign::Left => egui::Align::LEFT,
         TextAlign::Center => egui::Align::Center,
         TextAlign::Right => egui::Align::RIGHT,
     }
 }
-fn text_color(style: Style) -> egui::Color32 {
+fn text_color(style: &Style) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(
         style.text_color[0],
         style.text_color[1],
@@ -562,7 +582,7 @@ mod tests {
                     ui.painter(),
                     egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(width, 200.0)),
                     "English text wraps within its shape without resizing the font",
-                    Style {
+                    &Style {
                         text_color: [20, 130, 30, 255],
                         stroke: [220, 0, 0, 255],
                         ..Default::default()
@@ -597,7 +617,7 @@ mod tests {
                     egui::vec2(240.0 * zoom, 160.0 * zoom),
                 );
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    paint(ui.painter(), rect, text, Style::default(), zoom)
+                    paint(ui.painter(), rect, text, &Style::default(), zoom)
                 });
                 out.textures_delta.clear();
                 let center = out.shapes.iter().find_map(|c| match &c.shape {
@@ -743,7 +763,7 @@ mod tests {
                     ..Default::default()
                 };
                 let text = "First line\nSecond line";
-                editor.begin(None, Rect::default(), text.into(), style);
+                editor.begin(None, Rect::default(), text.into(), style.clone());
                 for _ in 0..2 {
                     ctx.run_ui(egui::RawInput::default(), |_| {
                         editor.show_at(&ctx, &mut session, outer, zoom)
@@ -762,7 +782,7 @@ mod tests {
                 });
                 editing.drop_without_applying_deltas();
                 let mut final_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    paint(ui.painter(), outer, text, style, zoom)
+                    paint(ui.painter(), outer, text, &style, zoom)
                 });
                 final_output.textures_delta.clear();
                 let expected = final_output.shapes.iter().find_map(|c| match &c.shape {
@@ -874,7 +894,7 @@ mod tests {
             ..Default::default()
         };
         let text = "第一行\n第二行\n第三行";
-        editor.begin(None, Rect::default(), text.into(), style);
+        editor.begin(None, Rect::default(), text.into(), style.clone());
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |_| {
                 editor.show_at(&ctx, &mut session, outer, 1.0)

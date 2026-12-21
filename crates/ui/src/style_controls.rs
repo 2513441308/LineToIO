@@ -7,6 +7,7 @@ use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlig
 const ROW_PAD: f32 = 8.0;
 /// 字体预览列表最小高度：至少完整显示五项，其他候选在卡片内滚动。
 const FONT_LIST_MAX: f32 = 168.0;
+const FONT_ROW_HEIGHT: f32 = 30.0;
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -205,11 +206,20 @@ fn font_picker(
             }),
         );
     }
+    let current = selection_style
+        .as_deref()
+        .and_then(|s| s.font_family.as_ref())
+        .unwrap_or(&style.font_family);
+    let weight = selection_style
+        .as_deref()
+        .and_then(|s| s.font_weight)
+        .unwrap_or(style.font_weight);
+    let current_label = crate::fonts::current_label(ui.ctx(), current);
     let galley = truncate_to_width(
         ui.painter(),
-        crate::fonts::label(style.font_family),
-        style.font_family,
-        style.font_weight,
+        &current_label,
+        current,
+        weight,
         ui_size,
         ink,
         rect.width() - 24.0,
@@ -218,15 +228,7 @@ fn font_picker(
         rect.left() + ROW_PAD,
         rect.center().y - galley.size().y / 2.0,
     );
-    crate::fonts::UiText::paint(
-        ui.painter(),
-        pos,
-        galley,
-        style.font_family,
-        style.font_weight,
-        ui_size,
-        ink,
-    );
+    crate::fonts::UiText::paint(ui.painter(), pos, galley, current, weight, ui_size, ink);
     let arrow = rect.right_center() - egui::vec2(12.0, 0.0);
     ui.painter().add(egui::Shape::line(
         vec![
@@ -240,7 +242,7 @@ fn font_picker(
         egui::WidgetInfo::labeled(
             egui::WidgetType::ComboBox,
             ui.is_enabled(),
-            format!("字体：{}", crate::fonts::label(style.font_family)),
+            format!("字体：{current_label}"),
         )
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -250,7 +252,9 @@ fn font_picker(
     let mut open = ui
         .memory(|m| m.data.get_temp::<bool>(popup_id))
         .unwrap_or(false);
+    let mut just_opened = false;
     if response.clicked() {
+        just_opened = !open;
         open = !open;
         ui.memory_mut(|m| m.data.insert_temp(popup_id, open));
     }
@@ -277,25 +281,25 @@ fn font_picker(
                         .max_width(width)
                         .max_height(FONT_LIST_MAX)
                         .auto_shrink([true, false])
-                        .show(ui, |ui| {
+                        .show_rows(ui, FONT_ROW_HEIGHT, fonts.len(), |ui, rows| {
                             ui.set_width(list_content_width);
-                            for &family in fonts {
-                                let selected = selection_style
+                            for family in &fonts[rows] {
+                                let current = selection_style
                                     .as_deref()
-                                    .and_then(|s| s.font_family)
-                                    .unwrap_or(style.font_family)
-                                    == family;
+                                    .and_then(|s| s.font_family.as_ref())
+                                    .unwrap_or(&style.font_family);
+                                let selected = crate::fonts::is_current(ui.ctx(), current, family);
                                 let row = font_row(ui, family, selected, list_content_width);
                                 if row.hovered() {
-                                    *requested = Some(family);
+                                    *requested = Some(family.clone());
                                 }
                                 if row.clicked() {
                                     if let Some(selection) = selection_style.as_deref_mut() {
-                                        selection.font_family = Some(family);
+                                        selection.font_family = Some(family.clone());
                                     } else {
-                                        style.font_family = family;
+                                        style.font_family = family.clone();
                                     }
-                                    *requested = Some(family);
+                                    *requested = Some(family.clone());
                                     ui.memory_mut(|m| m.data.insert_temp(popup_id, false));
                                 }
                             }
@@ -317,9 +321,13 @@ fn font_picker(
             .actual(list_actual)
             .clip(list_rect),
         );
-        // 内层候选列表结束后再设置滚动目标，才能作用于外层主滚动视口。
-        response
-            .scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
+        // 仅展开当帧定位选择器；后续帧由滚轮和滚动条控制，不能把面板拉回原处。
+        if just_opened {
+            response.scroll_to_me_animation(
+                Some(egui::Align::Min),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
     }
 }
 
@@ -328,7 +336,7 @@ fn font_picker(
 fn truncate_to_width(
     painter: &egui::Painter,
     text: &str,
-    family: FontFamily,
+    family: &FontFamily,
     weight: FontWeight,
     px_size: f32,
     color: egui::Color32,
@@ -354,9 +362,10 @@ fn truncate_to_width(
 }
 
 /// 一行候选，名称本身用该字体绘制。
-fn font_row(ui: &mut egui::Ui, family: FontFamily, selected: bool, width: f32) -> egui::Response {
+fn font_row(ui: &mut egui::Ui, family: &FontFamily, selected: bool, width: f32) -> egui::Response {
     let t = lineto_theme::Theme::light();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, FONT_ROW_HEIGHT), egui::Sense::click());
     let ink = ui_style::color(if selected {
         t.palette.brand
     } else {
@@ -446,7 +455,7 @@ fn font_weight_buttons(
         let galley = crate::fonts::UiText::layout(
             ui.painter(),
             label,
-            style.font_family,
+            &style.font_family,
             weight,
             px_size,
             text_color,
@@ -459,7 +468,7 @@ fn font_weight_buttons(
                 visual.center().y - galley.size().y / 2.0,
             ),
             galley,
-            style.font_family,
+            &style.font_family,
             weight,
             px_size,
             text_color,
@@ -563,7 +572,7 @@ mod tests {
     fn actual_controls_choose_size_color_and_installed_font() {
         let ctx = egui::Context::default();
         let fonts = crate::fonts::install(&ctx).unwrap_or_default();
-        assert!(fonts.contains(&FontFamily::Song));
+        assert!(fonts.contains(&FontFamily::Installed("Noto Serif SC".into())));
         let mut style = Style::default();
         let mut requested = None;
         let run = |style: &mut Style, requested: &mut Option<FontFamily>, events| {
@@ -671,7 +680,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Text(t) if t.galley.text() == "微软雅黑" => {
+                egui::Shape::Text(t) if t.galley.text() == "Noto Sans SC" => {
                     Some(t.pos + t.galley.rect.center().to_vec2())
                 }
                 _ => None,
@@ -685,7 +694,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Text(t) if t.galley.text() == "宋体" => {
+                egui::Shape::Text(t) if t.galley.text() == "Noto Serif SC" => {
                     Some(t.pos + t.galley.rect.center().to_vec2())
                 }
                 _ => None,
@@ -704,7 +713,7 @@ mod tests {
             let galley = truncate_to_width(
                 ui.painter(),
                 "一个名字特别特别长的字体候选名称",
-                FontFamily::Sans,
+                &FontFamily::Sans,
                 FontWeight::Normal,
                 14.0,
                 egui::Color32::BLACK,

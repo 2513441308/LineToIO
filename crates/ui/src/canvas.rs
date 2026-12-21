@@ -578,7 +578,7 @@ impl CanvasView {
                     session.execute(Command::AddShape {
                         kind: draft.kind,
                         bounds: draft.bounds,
-                        style: self.new_style,
+                        style: self.new_style.clone(),
                     });
                     toolbar.active = Tool::Select;
                 }
@@ -607,7 +607,7 @@ impl CanvasView {
                     session.execute(Command::AddArrow {
                         start,
                         end,
-                        style: self.new_style,
+                        style: self.new_style.clone(),
                     });
                     if session.doc().elements().len() > count {
                         toolbar.active = Tool::Select;
@@ -655,7 +655,7 @@ impl CanvasView {
                         session.execute(Command::AddShape {
                             kind,
                             bounds,
-                            style: self.new_style,
+                            style: self.new_style.clone(),
                         });
                         toolbar.active = Tool::Select;
                     }
@@ -767,7 +767,13 @@ impl CanvasView {
                     bounds,
                     text,
                     text_runs,
-                } => Some((e.id, *bounds, text.clone(), text_runs.clone(), e.style)),
+                } => Some((
+                    e.id,
+                    *bounds,
+                    text.clone(),
+                    text_runs.clone(),
+                    e.style.clone(),
+                )),
                 _ => None,
             });
         if let Some((id, bounds, text, text_runs, style)) = existing {
@@ -780,7 +786,7 @@ impl CanvasView {
                 None,
                 Rect::new(x, y, x + 160.0, y + 80.0),
                 String::new(),
-                self.new_style,
+                self.new_style.clone(),
             );
         }
     }
@@ -959,10 +965,10 @@ impl CanvasView {
             || self.text_editor.is_open()
         {
             preview = session.doc().clone();
-            if let Some((id, style)) = self.style_preview
-                && let Some(e) = preview.elements_mut().get_mut(id)
+            if let Some((id, style)) = &self.style_preview
+                && let Some(e) = preview.elements_mut().get_mut(*id)
             {
-                e.style = style;
+                e.style = style.clone();
             }
             if let Some(draft) = &self.shape_drag
                 && let Some(e) = preview.elements_mut().get_mut(draft.shape_id)
@@ -1033,7 +1039,7 @@ impl CanvasView {
                         rect,
                         &shape.text,
                         &shape.text_runs,
-                        shape.style,
+                        &shape.style,
                         self.zoom as f32,
                     );
                 }
@@ -1060,7 +1066,7 @@ impl CanvasView {
                         rect,
                         text,
                         text_runs,
-                        *style,
+                        style,
                         self.zoom as f32,
                     );
                 }

@@ -16,6 +16,8 @@ lineto-theme.workspace = true
 # 唯一允许依赖 egui 的 crate。
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.36"
+# 只读取字体名称、字符表和字重等元数据，版本沿用 egui 已锁定的传递依赖。
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 # 与 eframe 0.36 保持一致；用于给系统标题栏着色，见 src/titlebar.rs。

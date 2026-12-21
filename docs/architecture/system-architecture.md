@@ -83,7 +83,7 @@ flowchart TD
 
 1. `apps/lineto/src/main.rs` 构建 `egui::ViewportBuilder`（1100×720、最小 640×400、标题 `LineToIO`、内嵌 PNG 图标），通过 `eframe::run_native` 启动。
 2. 创建 `LineToIoApp::new()`：建立 `Session`（含 `Document`、`History`、`Selection`）、`CanvasView`、`Toolbar`、`MainMenu`、`WorkspaceDialogs`、`StyleEditor`、`Theme::light()`，带子状态包括 `shape_variants`、`tool_styles`、`clipboard`、`file_path`、`file_notice`、`layout_warning_shown` 和字体加载器状态。
-3. 首帧 `eframe::App::ui` 调用 `ensure_fonts`：`fonts::FontLoader::install(ctx)` 安装系统字体并保存加载器；Windows 上首帧调用 `tint_titlebar` 给系统标题栏着色。
+3. 首帧 `eframe::App::ui` 调用 `ensure_fonts`：`fonts::FontLoader::install(ctx)` 安装随包 CJK 基础字体并启动 Windows 系统目录元数据发现；Windows 上首帧调用 `tint_titlebar` 给系统标题栏着色。
 
 ### 3.2 每帧实际顺序（`crates/ui/src/app.rs::show_contents`）
 
@@ -112,7 +112,7 @@ flowchart LR
 逐项说明（对应代码事实）：
 
 1. **样式与诊断初始化**：`ui_style::install(&ctx)`；`ui_diagnostics::begin_frame(&ctx)` 清空/准备本帧诊断。
-2. **字体维护**：`FontLoader::poll`；遍历文档中带文字的形状/文字，按 `style.font_family` 请求常规字体，粗体再请求 `request_bold`；同步 `font_warning`。
+2. **字体维护**：`FontLoader::poll` 合并系统与随包候选并接收按需读取的字面；遍历文档文字的基础样式和行内覆盖，请求常规或独立粗体；同步 `font_warning`。
 3. **焦点与快捷键**：`dialogs.restore_focus`；无对话框时处理命令查找快捷键（Ctrl/Cmd+K）；在无对话框、无原位文字编辑且 egui 不抢占键盘输入时，处理 `T`/`V`、撤销重做、删除、新建、打开、保存、复制、粘贴、全选等快捷键。
 4. **顶部与菜单**：`top_toolbar` 绘制选择/形状槽位/箭头/文字按钮，`menu_button` 绘制左上主菜单并执行 `Action`。
 5. **属性面板同步与显示**：按当前工具 `tool_styles.get` 设置 `canvas.new_style`；`style_editor.sync_context` 跟随当前工具/选择；`style_editor.show` 渲染面板并返回可能的 `TextAction`（完成/取消原地文字编辑），同时写入 `style_preview`。

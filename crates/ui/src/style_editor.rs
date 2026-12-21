@@ -49,9 +49,9 @@ pub(crate) struct StyleEditor {
 impl StyleEditor {
     #[cfg(test)]
     pub fn sync(&mut self, session: &Session, new_style: Style) {
-        self.sync_context(session, new_style, Tool::Select);
+        self.sync_context(session, &new_style, Tool::Select);
     }
-    pub fn sync_context(&mut self, session: &Session, new_style: Style, tool: Tool) {
+    pub fn sync_context(&mut self, session: &Session, new_style: &Style, tool: Tool) {
         let context = PropertyContext::resolve(tool, session);
         // 上下文切换绝不提交旧草稿，且不能被旧草稿阻止显示新工具。
         if !self.initialized || context != self.context {
@@ -60,41 +60,43 @@ impl StyleEditor {
             self.draft = self
                 .target
                 .and_then(|id| session.doc().elements().get(id))
-                .map_or(new_style, |e| e.style);
-            self.original = self.draft;
+                .map_or(new_style, |e| &e.style)
+                .clone();
+            self.original = self.draft.clone();
             self.initialized = true;
         } else if self.draft == self.original {
             self.draft = self
                 .target
                 .and_then(|id| session.doc().elements().get(id))
-                .map_or(new_style, |e| e.style);
-            self.original = self.draft;
+                .map_or(new_style, |e| &e.style)
+                .clone();
+            self.original = self.draft.clone();
         }
         self.open = context != PropertyContext::None;
     }
-    pub fn draft_font(&self) -> Option<(FontFamily, FontWeight)> {
+    pub fn draft_font(&self) -> Option<(&FontFamily, FontWeight)> {
         self.context
             .kind()
             .filter(|kind| *kind != PropertyKind::Arrow)
-            .map(|_| (self.draft.font_family, self.draft.font_weight))
+            .map(|_| (&self.draft.font_family, self.draft.font_weight))
     }
     pub fn preview(&self) -> Option<(ElementId, Style)> {
         (self.open && self.draft != self.original)
             .then_some(self.target)
             .flatten()
-            .map(|id| (id, self.draft))
+            .map(|id| (id, self.draft.clone()))
     }
 
     fn apply(&mut self, session: &mut Session, new_style: &mut Style) {
         if let Some(id) = self.target {
             session.execute(Command::SetStyle {
                 id,
-                style: self.draft,
+                style: self.draft.clone(),
             });
         } else {
-            *new_style = self.draft;
+            *new_style = self.draft.clone();
         }
-        self.original = self.draft;
+        self.original = self.draft.clone();
     }
 
     pub fn take_font_request(&mut self) -> Option<FontFamily> {
@@ -117,14 +119,14 @@ impl StyleEditor {
             && *target == self.target
             && self.draft != self.original
         {
-            **style = self.draft;
-            self.draft = self.original;
+            **style = self.draft.clone();
+            self.draft = self.original.clone();
         }
         if editing.is_some() {
             self.open = true;
         }
         if !self.open {
-            self.draft = self.original;
+            self.draft = self.original.clone();
             return TextAction::None;
         }
         let is_editing = editing.is_some();
@@ -445,7 +447,7 @@ impl StyleEditor {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
             if cancel {
-                self.draft = self.original;
+                self.draft = self.original.clone();
             }
             TextAction::None
         }
@@ -468,23 +470,23 @@ mod tests {
         let id = s.selection().ids()[0];
         let mut new_style = Style::default();
         let mut editor = StyleEditor::default();
-        editor.sync(&s, new_style);
+        editor.sync(&s, new_style.clone());
         editor.draft.fill = [200, 20, 30, 255];
-        editor.sync_context(&s, new_style, Tool::Connect);
+        editor.sync_context(&s, &new_style, Tool::Connect);
         assert_eq!(editor.target, None);
         assert_eq!(editor.draft, Style::default());
         assert_eq!(
-            s.doc().elements().get(id).map(|e| e.style),
+            s.doc().elements().get(id).map(|e| e.style.clone()),
             Some(Style::default())
         );
         editor.draft.stroke = [0, 80, 200, 255];
         editor.apply(&mut s, &mut new_style);
         assert_eq!(new_style.stroke, [0, 80, 200, 255]);
         assert_eq!(
-            s.doc().elements().get(id).map(|e| e.style),
+            s.doc().elements().get(id).map(|e| e.style.clone()),
             Some(Style::default())
         );
-        editor.sync(&s, new_style);
+        editor.sync(&s, new_style.clone());
         editor.draft.fill = [200, 20, 30, 255];
         editor.apply(&mut s, &mut new_style);
         assert_eq!(
@@ -493,11 +495,11 @@ mod tests {
         );
         s.undo();
         assert_eq!(
-            s.doc().elements().get(id).map(|e| e.style),
+            s.doc().elements().get(id).map(|e| e.style.clone()),
             Some(Style::default())
         );
         s.selection_mut().clear();
-        editor.sync(&s, new_style);
+        editor.sync(&s, new_style.clone());
         assert!(!editor.open);
         assert!(s.history().can_redo());
     }

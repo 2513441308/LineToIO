@@ -92,7 +92,7 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
             } => {
                 items.push(DisplayItem::Shape(ShapeDisplay {
                     bounds: *bounds,
-                    style: element.style,
+                    style: element.style.clone(),
                     kind: *kind,
                     text: text.clone(),
                     text_runs: text_runs.clone(),
@@ -109,7 +109,7 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                     bounds: *bounds,
                     text: text.clone(),
                     text_runs: text_runs.clone(),
-                    style: element.style,
+                    style: element.style.clone(),
                     selected,
                 });
             }
@@ -120,7 +120,7 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                 items.push(DisplayItem::Arrow(ArrowDisplay {
                     start,
                     end,
-                    style: element.style,
+                    style: element.style.clone(),
                     selected,
                     arrow_head: element.style.arrow_head,
                     stroke_style: element.style.stroke_style,

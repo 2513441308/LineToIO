@@ -1140,6 +1140,7 @@ dependencies = [
  "lineto-io",
  "lineto-render",
  "lineto-theme",
+ "skrifa",
  "winit",
 ]
 
