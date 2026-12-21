@@ -12,7 +12,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([640.0, 400.0])
-        .with_title("LineToIO");
+        .with_title("LineToIO")
+        .with_taskbar(true);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -23,6 +24,18 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "LineToIO",
         options,
-        Box::new(|_cc| Ok(Box::new(LineToIoApp::new()))),
+        Box::new(|cc| {
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window() {
+                use winit::platform::windows::{IconExtWindows, WindowExtWindows};
+                // Viewport 的 with_icon 只设置标题栏小图标；任务栏用 exe 的 ICO 资源。
+                match winit::window::Icon::from_resource(1, None) {
+                    Ok(icon) => window.set_taskbar_icon(Some(icon)),
+                    Err(error) => eprintln!("加载 LineToIO 任务栏图标失败：{error}"),
+                }
+            }
+            let _ = cc;
+            Ok(Box::new(LineToIoApp::new()))
+        }),
     )
 }

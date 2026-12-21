@@ -9,3 +9,4 @@
 - 当前记录：
   - `2026-12-17-env-incidents.md`（环境与工具链的三个问题）
   - `2026-12-20-font-list-width-feedback.md`（字体候选展开时的面板宽度反馈；含 `can't open file for write !` 独立调查）
+  - [`2026-12-21-document-and-canvas-review.md`](2026-12-21-document-and-canvas-review.md)（构建、文档与画布交互的 9 项修复与验证结果）

@@ -1,6 +1,6 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
-use lineto_doc::{ArrowEndpoint, Document, ElementId};
+use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind};
 
 use crate::{Command, History};
 
@@ -35,6 +35,8 @@ pub struct Session {
     history: History,
     selection: Selection,
     translation: Option<Translation>,
+    saved_revision: u64,
+    document_generation: u64,
 }
 
 #[derive(Debug)]
@@ -56,6 +58,8 @@ impl Session {
             history: History::new(crate::history::DEFAULT_LIMIT),
             selection: Selection::default(),
             translation: None,
+            saved_revision: 0,
+            document_generation: 0,
         }
     }
 
@@ -69,7 +73,14 @@ impl Session {
         self.end_translation();
         self.doc = doc;
         self.history = History::new(crate::history::DEFAULT_LIMIT);
+        self.saved_revision = self.history.revision();
+        self.document_generation += 1;
         self.selection.clear();
+    }
+
+    /// 会话替换文档后，旧画布手势不能再提交给同编号的对象。
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
     }
 
     pub fn selection(&self) -> &Selection {
@@ -82,6 +93,16 @@ impl Session {
 
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.history.revision() != self.saved_revision
+    }
+
+    /// 必须在写盘成功后调用。撤销或重做到这一版会恢复已保存状态。
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.history.revision();
+        self.end_translation();
     }
 
     /// 开始单个形状的拖动。首次有效位移才记录快照；未移动不影响重做。
@@ -134,6 +155,10 @@ impl Session {
             self.execute_translate_shape_and_snap(*shape_id, *dx, *dy, *snap_threshold);
             return;
         }
+        if let Command::Paste { elements, dx, dy } = command {
+            self.paste(elements, dx, dy);
+            return;
+        }
         if !self.changes_document(&command) {
             return;
         }
@@ -146,6 +171,8 @@ impl Session {
             if let Some(translation) = &mut self.translation {
                 translation.recorded = true;
             }
+        } else {
+            self.history.advance_revision();
         }
         match command {
             Command::AddShape {
@@ -285,8 +312,7 @@ impl Session {
                     }
                 }
             }
-            Command::Paste { elements, dx, dy } => self.paste(&elements, dx, dy),
-            Command::TranslateShapeAndSnap { .. } => {}
+            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => {}
         }
     }
 
@@ -394,12 +420,7 @@ impl Session {
                 .is_some_and(|e| e.style != *style),
             Command::AddArrow{start,end,..}=>self.doc.elements().valid_arrow(*start,*end),
             Command::SetArrowEndpoints{id,start,end}=>self.doc.elements().valid_arrow(*start,*end)&&matches!(self.doc.elements().get(*id).map(|e|&e.kind),Some(ElementKind::Arrow{start:a,end:b,..}) if a!=start||b!=end),
-            Command::Connect { from, to, .. } => {
-                from != to
-                    && [from, to]
-                        .into_iter()
-                        .all(|id| self.doc.elements().get(*id).is_some_and(|e| e.is_shape()))
-            }
+            Command::Connect { from, to, .. } => self.doc.elements().valid_arrow(ArrowEndpoint::Bound(*from), ArrowEndpoint::Bound(*to)),
             Command::EditText {
                 id,
                 text,
@@ -420,88 +441,92 @@ impl Session {
                     None=>false,
                 }
             }),
-            Command::Paste{elements,dx,dy}=>!elements.is_empty()&&dx.is_finite()&&dy.is_finite(),
-            Command::TranslateShapeAndSnap { .. } => false,
+            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => false,
         }
     }
 
-    /// 粘贴：为每个元素分配新标识，按映射重绑箭头，再整体偏移。
-    ///
-    /// 绑定在粘贴集合内的箭头改指向新元素；绑定在集合外的端点先按原位置
-    /// 解析成自由坐标，再一起平移，避免产生悬空引用。
-    fn paste(&mut self, elements: &[lineto_doc::Element], dx: f64, dy: f64) {
-        use std::collections::HashMap;
-        // 先一次性分配新标识，建立旧→新映射，箭头绑定才能改指向。
-        let mut remap: HashMap<ElementId, ElementId> = HashMap::new();
-        for element in elements {
-            remap.insert(element.id, self.doc.alloc_id());
-        }
-        let mut pasted = Vec::with_capacity(elements.len());
-        for element in elements {
-            let Some(&new_id) = remap.get(&element.id) else {
-                continue;
-            };
-            let kind = match &element.kind {
-                lineto_doc::ElementKind::Shape {
-                    kind,
-                    bounds,
-                    text,
-                    text_runs,
-                } => lineto_doc::ElementKind::Shape {
-                    kind: *kind,
-                    bounds: offset_rect(*bounds, dx, dy),
-                    text: text.clone(),
-                    text_runs: text_runs.clone(),
-                },
-                lineto_doc::ElementKind::Text {
-                    bounds,
-                    text,
-                    text_runs,
-                } => lineto_doc::ElementKind::Text {
-                    bounds: offset_rect(*bounds, dx, dy),
-                    text: text.clone(),
-                    text_runs: text_runs.clone(),
-                },
-                lineto_doc::ElementKind::Arrow { start, end, label } => {
-                    // 集合内的绑定改指向新元素；集合外的先解析成当前位置。
-                    let rebind = |endpoint: ArrowEndpoint| match endpoint {
-                        ArrowEndpoint::Bound(old) => match remap.get(&old) {
-                            Some(&new) => ArrowEndpoint::Bound(new),
-                            None => ArrowEndpoint::Free(self.endpoint_position(old)),
-                        },
-                        free => free,
+    /// 在源文档中把选区外的绑定转成复制当时的可见坐标。
+    /// 无法确定可见坐标时保留原剪贴板，由界面提示。
+    pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {
+        let store = self.doc.elements();
+        ids.iter()
+            .map(|id| {
+                let mut element = store.get(*id)?.clone();
+                if let ElementKind::Arrow { start, end, .. } = &mut element.kind {
+                    let external = |endpoint: ArrowEndpoint| {
+                        endpoint.binding().is_some_and(|id| !ids.contains(&id))
                     };
-                    lineto_doc::ElementKind::Arrow {
-                        start: rebind(*start).translated(dx, dy),
-                        end: rebind(*end).translated(dx, dy),
-                        label: label.clone(),
+                    if external(*start) || external(*end) {
+                        let route = store.arrow_route(*start, *end)?;
+                        if external(*start) {
+                            *start = ArrowEndpoint::Free(*route.first()?);
+                        }
+                        if external(*end) {
+                            *end = ArrowEndpoint::Free(*route.last()?);
+                        }
                     }
                 }
-            };
-            pasted.push(lineto_doc::Element {
-                id: new_id,
-                name: String::new(),
-                kind,
-                style: element.style.clone(),
-                z: 0,
-            });
-        }
-        let ids: Vec<ElementId> = pasted.iter().map(|e| e.id).collect();
-        for element in pasted {
-            let name = self.doc.next_name(element.type_name());
-            let mut element = element;
-            element.name = name;
-            self.doc.add(element);
-        }
-        self.selection.set(ids);
+                Some(element)
+            })
+            .collect()
     }
 
-    /// 某元素中心的当前坐标，用于把断开的箭头端点变成自由坐标。
-    fn endpoint_position(&self, id: ElementId) -> lineto_geom::Point {
-        self.doc
-            .elements()
-            .get(id)
-            .map_or(lineto_geom::Point::new(0.0, 0.0), |e| e.bounds().center())
+    /// 先在临时文档中重绑并验证整个选区，成功后才替换画布和选择。
+    fn paste(&mut self, elements: Vec<Element>, dx: f64, dy: f64) {
+        use std::collections::HashMap;
+
+        if elements.is_empty() || !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let mut next = self.doc.clone();
+        let mut remap = HashMap::with_capacity(elements.len());
+        for element in &elements {
+            if remap.insert(element.id, next.alloc_id()).is_some() {
+                return;
+            }
+        }
+        let place = |endpoint| match endpoint {
+            ArrowEndpoint::Bound(old) => remap.get(&old).copied().map(ArrowEndpoint::Bound),
+            ArrowEndpoint::Fixed { target, direction } => remap
+                .get(&target)
+                .map(|&target| ArrowEndpoint::Fixed { target, direction }),
+            free => Some(free.translated(dx, dy)),
+        };
+        let mut ids = Vec::with_capacity(elements.len());
+        for mut element in elements {
+            element.id = remap[&element.id];
+            match &mut element.kind {
+                ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
+                    *bounds = offset_rect(*bounds, dx, dy);
+                    if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+                        .into_iter()
+                        .all(f64::is_finite)
+                    {
+                        return;
+                    }
+                }
+                ElementKind::Arrow { start, end, .. } => {
+                    let (Some(a), Some(b)) = (place(*start), place(*end)) else {
+                        return;
+                    };
+                    (*start, *end) = (a, b);
+                }
+            }
+            element.name = next.next_name(element.type_name());
+            element.z = 0;
+            ids.push(element.id);
+            next.add(element);
+        }
+        let store = next.elements();
+        for id in &ids {
+            if let Some(ElementKind::Arrow { start, end, .. }) = store.get(*id).map(|e| &e.kind)
+                && !store.valid_arrow_structure(*start, *end)
+            {
+                return;
+            }
+        }
+        self.history.record(std::mem::replace(&mut self.doc, next));
+        self.selection.set(ids);
     }
 
     pub fn undo(&mut self) {
@@ -537,7 +562,7 @@ fn offset_rect(bounds: lineto_geom::Rect, dx: f64, dy: f64) -> lineto_geom::Rect
 mod tests {
     use super::*;
     use lineto_doc::{ElementKind, ShapeKind, Style};
-    use lineto_geom::Rect;
+    use lineto_geom::{Point, Rect};
 
     fn add_shape(session: &mut Session, x: f64) -> ElementId {
         session.execute(Command::AddShape {
@@ -647,7 +672,7 @@ mod tests {
                         ArrowEndpoint::Bound(id) => {
                             assert!(new_ids.contains(id), "箭头应绑定到粘贴集合内的新形状");
                         }
-                        ArrowEndpoint::Free(_) => panic!("集合内绑定不应退化为自由端点"),
+                        _ => panic!("自动绑定应保留"),
                     }
                 }
             }
@@ -676,20 +701,23 @@ mod tests {
             .find(|e| matches!(e.kind, ElementKind::Arrow { .. }))
             .cloned()
             .expect("箭头存在");
-        session.execute(Command::Paste {
-            elements: vec![arrow],
-            dx: 0.0,
-            dy: 0.0,
+        let snapshot = session.copy_elements(&[arrow.id]).expect("复制可见端点");
+        let mut destination = Session::new();
+        let _ = add_shape(&mut destination, 1200.0); // 与源目标有相同的编号
+        destination.execute(Command::Paste {
+            elements: snapshot,
+            dx: 16.0,
+            dy: 16.0,
         });
-        let pasted = session
+        let pasted = destination
             .doc()
             .elements()
             .iter()
             .filter(|e| matches!(e.kind, ElementKind::Arrow { .. }))
             .count();
-        assert_eq!(pasted, 2, "应多出第二条箭头");
+        assert_eq!(pasted, 1, "目标图应得到一条箭头");
         // 粘贴出的箭头不能留下指向旧形状的悬空绑定。
-        let new_arrow = session
+        let new_arrow = destination
             .doc()
             .elements()
             .iter_rev()
@@ -697,11 +725,79 @@ mod tests {
             .expect("新箭头");
         match &new_arrow.kind {
             ElementKind::Arrow { start, end, .. } => {
-                assert!(matches!(start, ArrowEndpoint::Free(_)));
-                assert!(matches!(end, ArrowEndpoint::Free(_)));
+                assert_eq!(*start, ArrowEndpoint::Free(Point::new(256.0, 148.0)));
+                assert_eq!(*end, ArrowEndpoint::Free(Point::new(416.0, 148.0)));
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn paste_fixed_endpoint_remaps_shape_or_preserves_visible_point() {
+        let mut session = Session::new();
+        let shape = add_shape(&mut session, 100.0);
+        let direction = Point::new(0.0, -1.0);
+        let start = ArrowEndpoint::Fixed {
+            target: shape,
+            direction,
+        };
+        let end = ArrowEndpoint::Free(Point::new(460.0, 30.0));
+        session.execute(Command::AddArrow {
+            start,
+            end,
+            style: Style::default(),
+        });
+        let arrow = session.selection().ids()[0];
+        let export_arrow = session.doc().elements().get(arrow).unwrap().clone();
+        let (a, b) = session.doc().elements().arrow_points(start, end).unwrap();
+        for with_shape in [false, true] {
+            let ids = if with_shape {
+                vec![shape, arrow]
+            } else {
+                vec![arrow]
+            };
+            let elements = session.copy_elements(&ids).expect("复制快照");
+            session.execute(Command::Paste {
+                elements,
+                dx: 15.0,
+                dy: 20.0,
+            });
+            let selected = session.selection().ids();
+            let copied = session
+                .doc()
+                .elements()
+                .get(*selected.last().unwrap())
+                .unwrap();
+            let ElementKind::Arrow { start, end, .. } = copied.kind else {
+                panic!("expected arrow")
+            };
+            if with_shape {
+                assert_eq!(
+                    start,
+                    ArrowEndpoint::Fixed {
+                        target: selected[0],
+                        direction
+                    }
+                );
+            } else {
+                assert_eq!(
+                    start,
+                    ArrowEndpoint::Free(Point::new(a.x + 15.0, a.y + 20.0))
+                );
+            }
+            assert_eq!(
+                session.doc().elements().arrow_points(start, end),
+                Some((
+                    Point::new(a.x + 15.0, a.y + 20.0),
+                    Point::new(b.x + 15.0, b.y + 20.0)
+                ))
+            );
+            session.undo();
+        }
+        session.execute(Command::Delete { ids: vec![shape] });
+        assert!(session.doc().elements().get(arrow).is_none());
+        session.undo();
+        assert_eq!(session.doc().elements().get(arrow), Some(&export_arrow));
     }
 
     #[test]
@@ -741,6 +837,42 @@ mod tests {
         session.execute(Command::Delete { ids: vec![a] });
         assert_eq!(session.doc().elements().len(), 1);
         assert!(session.doc().elements().iter().all(|e| e.is_shape()));
+    }
+
+    #[test]
+    fn overlapping_targets_preserve_existing_connection_and_reject_new_ones() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 100.0);
+        let b = add_shape(&mut session, 400.0);
+        let (start, end) = (ArrowEndpoint::Bound(a), ArrowEndpoint::Bound(b));
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
+        session.execute(Command::Translate {
+            ids: vec![b],
+            dx: -300.0,
+            dy: 0.0,
+        });
+        assert!(session.doc().elements().valid_arrow_structure(start, end));
+        assert!(session.doc().elements().arrow_route(start, end).is_none());
+        session.execute(Command::Connect {
+            from: a,
+            to: b,
+            style: Style::default(),
+        });
+        session.execute(Command::AddArrow {
+            start,
+            end,
+            style: Style::default(),
+        });
+        assert_eq!(session.doc().elements().len(), 3);
+        session.undo();
+        assert_eq!(session.doc().elements().len(), 3);
+        assert!(session.doc().elements().arrow_route(start, end).is_some());
+        session.redo();
+        assert!(session.doc().elements().arrow_route(start, end).is_none());
     }
 
     #[test]
@@ -912,6 +1044,27 @@ mod tests {
         assert!(s.history().can_redo());
         s.redo();
         assert_eq!(s.doc().elements().get(a).map(|e| &e.style), Some(&style));
+    }
+    #[test]
+    fn save_point_follows_undo_redo_and_distinguishes_a_new_branch() {
+        let mut session = Session::new();
+        assert!(!session.has_unsaved_changes());
+        let a = add_shape(&mut session, 100.0);
+        session.mark_saved();
+        assert!(!session.has_unsaved_changes());
+        session.undo();
+        assert!(session.has_unsaved_changes());
+        session.redo();
+        assert!(!session.has_unsaved_changes());
+        session.execute(Command::Delete { ids: vec![a] });
+        assert!(session.has_unsaved_changes());
+        session.undo();
+        assert!(!session.has_unsaved_changes());
+        session.undo();
+        add_shape(&mut session, 200.0);
+        assert!(session.has_unsaved_changes());
+        session.load(Document::new());
+        assert!(!session.has_unsaved_changes());
     }
     #[test]
     fn resize_validates_target_preserves_content_and_undo_redo() {

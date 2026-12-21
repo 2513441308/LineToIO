@@ -23,6 +23,17 @@ impl Placement {
         }
         let dx = x - self.start.x;
         let dy = y - self.start.y;
+        if self.kind == ShapeKind::Circle {
+            let side = dx.abs().max(dy.abs()).max(32.0);
+            let end = Point::new(
+                self.start.x + side.copysign(dx),
+                self.start.y + side.copysign(dy),
+            );
+            if end.x.is_finite() && end.y.is_finite() {
+                self.bounds = Rect::from_points(self.start, end);
+            }
+            return;
+        }
         let end = Point::new(
             self.start.x
                 + if dx < 0.0 {

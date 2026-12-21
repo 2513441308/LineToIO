@@ -456,23 +456,25 @@ fn midpoint_fallback_is_never_accepted_as_valid_binding() {
 }
 
 #[test]
-fn final_validation_failure_leaves_document_unchanged() {
+fn invalid_target_is_rejected_before_it_can_block_shape_movement() {
     let mut session = Session::new();
     let invalid_shape = add_shape(&mut session, Rect::new(10.0, 10.0, 10.0, 40.0));
     let a = add_shape(&mut session, Rect::new(0.0, 0.0, 140.0, 64.0));
     let p = Point::new(245.0, 132.0);
-    let arrow = add_arrow(
-        &mut session,
-        ArrowEndpoint::Bound(invalid_shape),
-        ArrowEndpoint::Free(p),
-    );
-    let arrow_before = endpoints(&session, arrow);
-    let shape_before = shape_bounds(&session, a);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(invalid_shape),
+        end: ArrowEndpoint::Free(p),
+        style: Style::default(),
+    });
+    assert_eq!(session.doc().elements().len(), 2);
 
     move_and_snap(&mut session, a, 100.0, 100.0, 14.0);
 
-    assert_eq!(shape_bounds(&session, a), shape_before);
-    assert_eq!(endpoints(&session, arrow), arrow_before);
+    assert_eq!(
+        shape_bounds(&session, a),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(session.doc().elements().len(), 2);
 }
 
 #[test]

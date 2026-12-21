@@ -2327,6 +2327,274 @@ fn app_ctrl_key(pressed: bool) -> egui::Event {
 }
 
 #[test]
+fn workspace_circle_rect_connection_commits_at_release_not_later_pointer_position() {
+    use lineto_doc::{ArrowEndpoint, ElementKind, ShapeKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::Rect;
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let mut add = |kind, bounds| {
+        app.session.execute(Command::AddShape {
+            kind,
+            bounds,
+            style: Style::default(),
+        });
+        app.session.selection().ids()[0]
+    };
+    let circle = add(ShapeKind::Circle, Rect::new(398.0, 145.0, 513.0, 260.0));
+    let rect = add(ShapeKind::Rect, Rect::new(738.0, 254.0, 909.0, 418.0));
+    let from = egui::pos2(455.0, 203.0);
+    let at = egui::pos2(790.0, 348.0);
+    let step = |app: &mut LineToIoApp, events| {
+        workspace_frame(&ctx, app, events).drop_without_applying_deltas();
+    };
+    step(&mut app, vec![]);
+    app.toolbar.active = Tool::Connect;
+    step(&mut app, vec![]);
+    step(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(from),
+            app_pointer_button(from, true),
+        ],
+    );
+    step(&mut app, vec![egui::Event::PointerMoved(at)]);
+    assert_eq!(app.session.doc().elements().len(), 2, "拖动中只有预览");
+    step(
+        &mut app,
+        vec![
+            app_pointer_button(at, false),
+            egui::Event::PointerMoved(from),
+        ],
+    );
+    let id = app.session.selection().ids()[0];
+    assert!(
+        matches!(app.session.doc().elements().get(id).map(|element| &element.kind),
+        Some(ElementKind::Arrow { start: ArrowEndpoint::Bound(a), end: ArrowEndpoint::Bound(b), .. })
+            if *a == circle && *b == rect),
+        "松手后光标已移回圆，不得覆盖在矩形处的实际松手点"
+    );
+    assert_eq!(app.toolbar.active, Tool::Select);
+    assert_eq!(app.session.doc().elements().len(), 3);
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().len(), 2);
+}
+
+#[test]
+fn workspace_ellipse_arrow_body_and_endpoint_drag_do_not_snap_to_blank_corner()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, ShapeKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let mut add = |bounds| {
+        app.session.execute(Command::AddShape {
+            kind: ShapeKind::Ellipse,
+            bounds,
+            style: Style::default(),
+        });
+        app.session.selection().ids()[0]
+    };
+    let a = add(Rect::new(463.0, 196.0, 575.0, 257.0));
+    let b = add(Rect::new(747.0, 382.0, 937.0, 505.0));
+    let original = (ArrowEndpoint::Bound(a), ArrowEndpoint::Bound(b));
+    app.session.execute(Command::AddArrow {
+        start: original.0,
+        end: original.1,
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let (a0, b0) = app
+        .session
+        .doc()
+        .elements()
+        .arrow_points(original.0, original.1)
+        .ok_or("原箭头应有两个可见端点")?;
+    let screen = |p: Point| egui::pos2(p.x as f32, p.y as f32);
+    let midpoint = egui::pos2(((a0.x + b0.x) * 0.5) as f32, ((a0.y + b0.y) * 0.5) as f32);
+    let endpoints = |app: &LineToIoApp| match app
+        .session
+        .doc()
+        .elements()
+        .get(arrow)
+        .map(|element| &element.kind)
+    {
+        Some(ElementKind::Arrow { start, end, .. }) => Ok((*start, *end)),
+        _ => Err("原箭头应保持同一个对象 ID"),
+    };
+    let frame = |app: &mut LineToIoApp, events| {
+        workspace_frame(&ctx, app, events).drop_without_applying_deltas();
+    };
+    let drag = |app: &mut LineToIoApp, from, to| {
+        frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(from),
+                app_pointer_button(from, true),
+            ],
+        );
+        frame(app, vec![egui::Event::PointerMoved(to)]);
+        // egui-winit 在触控松手后同帧发送 PointerGone；已经收到松手不应被当作取消。
+        frame(
+            app,
+            vec![app_pointer_button(to, false), egui::Event::PointerGone],
+        );
+    };
+    frame(&mut app, vec![]);
+    workspace_click(&ctx, &mut app, midpoint);
+    assert_eq!(app.session.selection().ids(), &[arrow]);
+    assert!(app.style_editor.open, "与反馈一致：属性面板已打开");
+    let dst = midpoint + egui::vec2(60.0, 150.0);
+    drag(&mut app, midpoint, dst);
+    let (ArrowEndpoint::Free(a1), ArrowEndpoint::Free(b1)) = endpoints(&app)? else {
+        return Err("拖动线身应整体移走".into());
+    };
+    for (from, to) in [(a0, a1), (b0, b1)] {
+        assert!(((to.x - from.x) - 60.0).abs() < 0.001);
+        assert!(((to.y - from.y) - 150.0).abs() < 0.001);
+    }
+    app.session.undo();
+    assert_eq!(endpoints(&app)?, original);
+    workspace_click(&ctx, &mut app, midpoint);
+
+    let new_anchor = Point::new(842.0, 382.0);
+    drag(&mut app, screen(b0), screen(new_anchor));
+    let pinned = endpoints(&app)?;
+    assert_eq!(pinned.0, original.0);
+    assert_eq!(pinned.1.binding(), Some(b));
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .arrow_points(pinned.0, pinned.1)
+            .map(|(_, end)| end),
+        Some(new_anchor),
+        "沿同一椭圆换位置不应弹回原自动连接点"
+    );
+    let saved = lineto_io::json::to_string(app.session.doc())?;
+    let reopened = lineto_io::json::from_str(&saved)?;
+    assert_eq!(
+        reopened.elements().get(arrow),
+        app.session.doc().elements().get(arrow)
+    );
+    assert_eq!(
+        reopened.elements().arrow_points(pinned.0, pinned.1),
+        Some((a0, new_anchor))
+    );
+    app.session.execute(Command::Translate {
+        ids: vec![b],
+        dx: 30.0,
+        dy: 20.0,
+    });
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .fixed_endpoint_point(b, Point::new(0.0, -1.0)),
+        Some(Point::new(872.0, 402.0))
+    );
+    app.session.execute(Command::Resize {
+        id: b,
+        bounds: Rect::new(777.0, 412.0, 997.0, 562.0),
+    });
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .arrow_points(pinned.0, pinned.1)
+            .map(|(_, end)| end),
+        Some(Point::new(887.0, 412.0))
+    );
+    app.session.undo();
+    app.session.undo();
+    app.session.undo();
+    assert_eq!(endpoints(&app)?, original);
+    app.session.redo();
+    assert_eq!(endpoints(&app)?, pinned);
+    workspace_click(
+        &ctx,
+        &mut app,
+        egui::pos2(
+            ((a0.x + new_anchor.x) * 0.5) as f32,
+            ((a0.y + new_anchor.y) * 0.5) as f32,
+        ),
+    );
+
+    let corner = Point::new(750.0, 389.0);
+    assert!(((corner.x - 842.0) / 95.0).powi(2) + ((corner.y - 443.5) / 61.5).powi(2) > 1.0);
+    // 该点仍在外接框内，但距真实轮廓大于 14 个逻辑点。
+    assert!(
+        lineto_doc::outline_proximity(
+            ShapeKind::Ellipse,
+            Rect::new(747.0, 382.0, 937.0, 505.0),
+            0.0,
+            corner
+        )
+        .is_some_and(|proximity| proximity.distance > 14.0)
+    );
+    drag(&mut app, screen(new_anchor), screen(corner));
+    assert_eq!(
+        endpoints(&app)?,
+        (original.0, ArrowEndpoint::Free(corner)),
+        "拖到可见空白时只解开拖动的一端"
+    );
+    drag(&mut app, screen(corner), egui::pos2(742.0, 443.5));
+    let rebound = (
+        original.0,
+        ArrowEndpoint::Fixed {
+            target: b,
+            direction: Point::new(-1.0, 0.0),
+        },
+    );
+    assert_eq!(endpoints(&app)?, rebound, "靠近真实轮廓会固定在新的位置");
+    let left = egui::pos2(747.0, 443.5);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(left),
+            app_pointer_button(left, true),
+        ],
+    );
+    frame(&mut app, vec![egui::Event::PointerMoved(screen(corner))]);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerGone,
+            app_pointer_button(screen(corner), false),
+        ],
+    );
+    assert_eq!(
+        endpoints(&app)?,
+        rebound,
+        "先失去指针再收到松手，不能补交取消的草稿"
+    );
+    let old_source = Rect::new(970.0, 500.0, 1090.0, 640.0);
+    app.session.execute(Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: old_source,
+        style: Style::default(),
+    });
+    let c = app.session.selection().ids()[0];
+    app.session.selection_mut().set(vec![arrow]);
+    frame(&mut app, vec![]);
+    drag(&mut app, left, egui::pos2(1030.0, 500.0));
+    assert_eq!(
+        endpoints(&app)?,
+        (
+            original.0,
+            ArrowEndpoint::Fixed {
+                target: c,
+                direction: Point::new(0.0, -1.0)
+            }
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn global_actions_cancel_shape_drag_without_dropping_concurrent_operation() {
     let ctx = egui::Context::default();
     let start = egui::pos2(370.0, 182.0);
@@ -2433,14 +2701,21 @@ fn global_actions_cancel_shape_drag_without_dropping_concurrent_operation() {
         .map_or(0.0, |e| e.bounds().min_x);
     assert_eq!(after_undo, 300.0);
 
-    // New：取消草稿并清空文档；释放不得补交。
+    // New：取消草稿，确认放弃后清空文档；释放不得补交。
     let mut app = LineToIoApp::new();
     let _ = app_shape_for_drag(&mut app);
     workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     app_drag_shape_to(&ctx, &mut app, start, end);
     workspace_frame(&ctx, &mut app, app_key(cmd, egui::Key::N)).drop_without_applying_deltas();
     assert!(!app.canvas.is_shape_dragging());
-    assert!(app.session.doc().is_empty(), "New 应创建新空白文档");
+    assert!(app.pending_document_change.is_some());
+    assert!(!app.session.doc().is_empty());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    let _ = ctx
+        .run_ui(egui::RawInput::default(), |_| {
+            app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+        })
+        .drop_without_applying_deltas();
     workspace_frame(
         &ctx,
         &mut app,
@@ -2534,6 +2809,39 @@ struct SavePickerProbe {
     called: std::rc::Rc<std::cell::Cell<bool>>,
     saw_dragging: std::rc::Rc<std::cell::Cell<bool>>,
     current_seen: std::rc::Rc<std::cell::RefCell<Option<std::path::PathBuf>>>,
+}
+
+#[test]
+fn unsaved_switch_keeps_document_on_cancel_failure_or_cancelled_save() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let before = app_shape_for_drag(&mut app);
+    ctx.run_ui(egui::RawInput::default(), |_| {
+        app.execute_action(&ctx, Action::New);
+        assert!(app.pending_document_change.is_some());
+        app.resolve_document_change(&ctx, UnsavedChoice::Cancel);
+        assert!(app.session.doc().elements().get(before).is_some());
+        assert!(app.session.history().can_undo());
+
+        app.new_document(&ctx);
+        app_install_save_picker(&mut app, None);
+        app.resolve_document_change(&ctx, UnsavedChoice::Save);
+        assert!(app.session.doc().elements().get(before).is_some());
+        assert!(app.session.has_unsaved_changes());
+
+        let missing = app_temp_save_path("unsaved-open-missing");
+        app.request_document_change(&ctx, DocumentChange::Open(missing));
+        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+        assert!(app.session.doc().elements().get(before).is_some());
+        assert!(app.file_path.is_none());
+        assert!(app.session.history().can_undo());
+
+        app.new_document(&ctx);
+        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+        assert!(app.session.doc().is_empty());
+        assert!(!app.session.has_unsaved_changes());
+    })
+    .drop_without_applying_deltas();
 }
 
 fn app_install_save_picker(

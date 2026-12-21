@@ -62,14 +62,32 @@ impl From<std::io::Error> for Error {
 pub fn to_string(doc: &Document) -> Result<String, Error> {
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
     out.push_str("{\n  \"version\": ");
-    let has_named_font = doc.elements().iter().any(|e| {
+    let has_fixed = doc.elements().iter().any(|e| {
+        matches!(
+            e.kind,
+            ElementKind::Arrow {
+                start: ArrowEndpoint::Fixed { .. },
+                ..
+            } | ElementKind::Arrow {
+                end: ArrowEndpoint::Fixed { .. },
+                ..
+            }
+        )
+    });
+    let has_installed_font = doc.elements().iter().any(|e| {
         matches!(e.style.font_family, FontFamily::Installed(_))
             || e.kind
                 .text_runs()
                 .iter()
                 .any(|run| matches!(run.style.font_family, Some(FontFamily::Installed(_))))
     });
-    out.push_str(if has_named_font { "3" } else { "1" });
+    out.push_str(if has_installed_font {
+        "3"
+    } else if has_fixed {
+        "2"
+    } else {
+        "1"
+    });
     out.push_str(",\n  \"elements\": [");
     for (i, element) in doc.elements().iter().enumerate() {
         if i > 0 {
@@ -105,7 +123,7 @@ fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
             out.push_str("{\"shape\":{\"kind\":\"");
             out.push_str(shape_name(*kind));
             out.push_str("\",\"bounds\":");
-            write_rect(out, *bounds);
+            write_rect(out, *bounds)?;
             out.push_str(",\"text\":");
             write_string(out, text);
             out.push_str(",\"text_runs\":");
@@ -118,7 +136,7 @@ fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
             text_runs,
         } => {
             out.push_str("{\"text\":{\"bounds\":");
-            write_rect(out, *bounds);
+            write_rect(out, *bounds)?;
             out.push_str(",\"text\":");
             write_string(out, text);
             out.push_str(",\"text_runs\":");
@@ -127,9 +145,9 @@ fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
         }
         ElementKind::Arrow { start, end, label } => {
             out.push_str("{\"arrow\":{\"start\":");
-            write_endpoint(out, *start);
+            write_endpoint(out, *start)?;
             out.push_str(",\"end\":");
-            write_endpoint(out, *end);
+            write_endpoint(out, *end)?;
             out.push_str(",\"label\":");
             write_string(out, label);
             out.push_str("}}");
@@ -147,11 +165,11 @@ fn write_style(out: &mut String, style: &Style) -> Result<(), Error> {
     out.push_str(",\"text_color\":");
     write_rgba(out, style.text_color);
     out.push_str(",\"stroke_width\":");
-    write_f64(out, f64::from(style.stroke_width));
+    write_f64(out, f64::from(style.stroke_width))?;
     out.push_str(",\"corner_radius\":");
-    write_f64(out, f64::from(style.corner_radius));
+    write_f64(out, f64::from(style.corner_radius))?;
     out.push_str(",\"font_size\":");
-    write_f64(out, f64::from(style.font_size));
+    write_f64(out, f64::from(style.font_size))?;
     out.push_str(",\"font_family\":");
     write_font(out, &style.font_family)?;
     out.push_str(",\"font_weight\":\"");
@@ -188,7 +206,7 @@ fn write_text_runs(out: &mut String, runs: &[TextRun]) -> Result<(), Error> {
                 out.push(',');
             }
             out.push_str("\"font_size\":");
-            write_f64(out, f64::from(size));
+            write_f64(out, f64::from(size))?;
             first = false;
         }
         if let Some(weight) = run.style.font_weight {
@@ -205,25 +223,26 @@ fn write_text_runs(out: &mut String, runs: &[TextRun]) -> Result<(), Error> {
     Ok(())
 }
 
-fn write_rect(out: &mut String, rect: Rect) {
+fn write_rect(out: &mut String, rect: Rect) -> Result<(), Error> {
     out.push_str("{\"min_x\":");
-    write_f64(out, rect.min_x);
+    write_f64(out, rect.min_x)?;
     out.push_str(",\"min_y\":");
-    write_f64(out, rect.min_y);
+    write_f64(out, rect.min_y)?;
     out.push_str(",\"max_x\":");
-    write_f64(out, rect.max_x);
+    write_f64(out, rect.max_x)?;
     out.push_str(",\"max_y\":");
-    write_f64(out, rect.max_y);
+    write_f64(out, rect.max_y)?;
     out.push('}');
+    Ok(())
 }
 
-fn write_endpoint(out: &mut String, endpoint: ArrowEndpoint) {
+fn write_endpoint(out: &mut String, endpoint: ArrowEndpoint) -> Result<(), Error> {
     match endpoint {
         ArrowEndpoint::Free(p) => {
             out.push_str("{\"free\":{\"x\":");
-            write_f64(out, p.x);
+            write_f64(out, p.x)?;
             out.push_str(",\"y\":");
-            write_f64(out, p.y);
+            write_f64(out, p.y)?;
             out.push_str("}}");
         }
         ArrowEndpoint::Bound(id) => {
@@ -231,7 +250,17 @@ fn write_endpoint(out: &mut String, endpoint: ArrowEndpoint) {
             out.push_str(&id.0.to_string());
             out.push('}');
         }
+        ArrowEndpoint::Fixed { target, direction } => {
+            out.push_str("{\"bound\":");
+            out.push_str(&target.0.to_string());
+            out.push_str(",\"direction\":{\"x\":");
+            write_f64(out, direction.x)?;
+            out.push_str(",\"y\":");
+            write_f64(out, direction.y)?;
+            out.push_str("}}");
+        }
     }
+    Ok(())
 }
 
 fn write_rgba(out: &mut String, rgba: [u8; 4]) {
@@ -246,16 +275,16 @@ fn write_rgba(out: &mut String, rgba: [u8; 4]) {
 }
 
 /// 浮点写出：整数值不带小数点，其余用最短可往返表示。
-fn write_f64(out: &mut String, value: f64) {
+fn write_f64(out: &mut String, value: f64) -> Result<(), Error> {
     if !value.is_finite() {
-        out.push('0');
-        return;
+        return Err(invalid("数值必须是有限数"));
     }
     if value == value.trunc() && value.abs() < 1e15 {
         out.push_str(&(value as i64).to_string());
     } else {
         out.push_str(&format!("{value}"));
     }
+    Ok(())
 }
 
 fn write_string(out: &mut String, text: &str) {
@@ -355,12 +384,17 @@ fn arrow_head_name(head: ArrowHead) -> &'static str {
 
 /// 从 JSON 文本读入文档。
 pub fn from_str(text: &str) -> Result<Document, Error> {
-    let value = Parser::new(text).parse_value()?;
+    let mut parser = Parser::new(text);
+    let value = parser.parse_value()?;
+    parser.skip_ws();
+    if parser.peek().is_some() {
+        return Err(invalid("文档结束后还有多余内容"));
+    }
     let root = value.as_object().ok_or_else(|| invalid("顶层必须是对象"))?;
-    let version = root
-        .get("version")
-        .and_then(Value::as_number)
-        .ok_or_else(|| invalid("缺少 version"))? as u32;
+    let version = get_unsigned(root, "version")?;
+    if version == 0 {
+        return Err(invalid("文件版本必须大于 0"));
+    }
     if version > FORMAT_VERSION {
         return Err(Error::UnsupportedVersion(version));
     }
@@ -372,19 +406,41 @@ pub fn from_str(text: &str) -> Result<Document, Error> {
     let mut doc = Document::new();
     for item in elements {
         let element = read_element(version, item)?;
+        if doc.elements().get(element.id).is_some() {
+            return Err(invalid(&format!("元素编号 {} 重复", element.id.0)));
+        }
         doc.reserve_ids_above(element.id);
         doc.add(element);
+    }
+    for element in doc.elements().iter() {
+        if let ElementKind::Arrow { start, end, .. } = element.kind {
+            for endpoint in [start, end] {
+                if matches!(endpoint, ArrowEndpoint::Fixed { .. }) && version < 2 {
+                    return Err(invalid("固定端点需要版本 2 或更高"));
+                }
+            }
+            if !doc.elements().valid_arrow_structure(start, end) {
+                return Err(invalid(&format!(
+                    "箭头 {} 的端点或绑定目标无效",
+                    element.id.0
+                )));
+            }
+        }
     }
     Ok(doc)
 }
 
 fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
     let obj = value.as_object().ok_or_else(|| invalid("元素必须是对象"))?;
-    let id = get_number(obj, "id")? as u64;
-    let z = obj.get("z").and_then(Value::as_number).unwrap_or(0.0) as u32;
+    let id = get_unsigned(obj, "id")?;
+    let z = if obj.contains_key("z") {
+        get_unsigned(obj, "z")?
+    } else {
+        0
+    };
     let style = obj
         .get("style")
-        .map(|value| read_style(version, value))
+        .map(|style| read_style(version, style))
         .transpose()?
         .unwrap_or_default();
     let kind_obj = obj
@@ -459,9 +515,9 @@ fn read_style(version: u32, value: &Value) -> Result<Style, Error> {
         fill: read_rgba(obj.get("fill")).unwrap_or(default.fill),
         stroke: read_rgba(obj.get("stroke")).unwrap_or(default.stroke),
         text_color: read_rgba(obj.get("text_color")).unwrap_or(default.text_color),
-        stroke_width: opt_f32(obj, "stroke_width").unwrap_or(default.stroke_width),
-        corner_radius: opt_f32(obj, "corner_radius").unwrap_or(default.corner_radius),
-        font_size: opt_f32(obj, "font_size").unwrap_or(default.font_size),
+        stroke_width: opt_f32(obj, "stroke_width")?.unwrap_or(default.stroke_width),
+        corner_radius: opt_f32(obj, "corner_radius")?.unwrap_or(default.corner_radius),
+        font_size: opt_f32(obj, "font_size")?.unwrap_or(default.font_size),
         font_family: obj
             .get("font_family")
             .map(|value| read_font(version, value))
@@ -507,8 +563,8 @@ fn read_text_runs(version: u32, value: Option<&Value>) -> Result<Vec<TextRun>, E
         let obj = item
             .as_object()
             .ok_or_else(|| invalid("text_runs 项必须是对象"))?;
-        let start = get_number(obj, "start")? as usize;
-        let end = get_number(obj, "end")? as usize;
+        let start = get_unsigned(obj, "start")?;
+        let end = get_unsigned(obj, "end")?;
         if start >= end {
             return Err(invalid("text_runs 区间必须满足 start < end"));
         }
@@ -524,7 +580,7 @@ fn read_text_runs(version: u32, value: Option<&Value>) -> Result<Vec<TextRun>, E
                     .get("font_family")
                     .map(|value| read_font(version, value))
                     .transpose()?,
-                font_size: opt_f32(style, "font_size"),
+                font_size: opt_f32(style, "font_size")?,
                 font_weight: style
                     .get("font_weight")
                     .and_then(Value::as_str)
@@ -556,8 +612,18 @@ fn read_endpoint(value: &Value) -> Result<ArrowEndpoint, Error> {
             get_number(point, "y")?,
         )));
     }
-    if let Some(bound) = obj.get("bound").and_then(Value::as_number) {
-        return Ok(ArrowEndpoint::Bound(ElementId(bound as u64)));
+    if obj.contains_key("bound") {
+        let target = ElementId(get_unsigned(obj, "bound")?);
+        if let Some(direction) = obj.get("direction") {
+            let direction = direction
+                .as_object()
+                .ok_or_else(|| invalid("固定端点方向必须是对象"))?;
+            return Ok(ArrowEndpoint::Fixed {
+                target,
+                direction: Point::new(get_number(direction, "x")?, get_number(direction, "y")?),
+            });
+        }
+        return Ok(ArrowEndpoint::Bound(target));
     }
     Err(invalid("端点缺少 free 或 bound"))
 }
@@ -571,8 +637,27 @@ fn read_rgba(value: Option<&Value>) -> Option<[u8; 4]> {
     Some(out)
 }
 
-fn opt_f32(obj: &Object, key: &str) -> Option<f32> {
-    obj.get(key).and_then(Value::as_number).map(|v| v as f32)
+fn opt_f32(obj: &Object, key: &str) -> Result<Option<f32>, Error> {
+    obj.get(key)
+        .map(|_| {
+            let value = get_number(obj, key)? as f32;
+            if value.is_finite() {
+                Ok(value)
+            } else {
+                Err(invalid(&format!("数值字段 {key} 超出范围")))
+            }
+        })
+        .transpose()
+}
+
+fn get_unsigned<T: std::str::FromStr>(obj: &Object, key: &str) -> Result<T, Error> {
+    if let Some(Value::Number(raw)) = obj.get(key)
+        && raw.bytes().all(|digit| digit.is_ascii_digit())
+        && let Ok(number) = raw.parse()
+    {
+        return Ok(number);
+    }
+    Err(invalid(&format!("字段 {key} 必须是范围内的非负整数")))
 }
 
 fn get_number(obj: &Object, key: &str) -> Result<f64, Error> {
@@ -667,6 +752,17 @@ fn invalid(msg: &str) -> Error {
 
 // ---------------------------------------------------------------- 极简 JSON
 
+fn is_json_number(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let integer = unsigned.split(['.', 'e', 'E']).next().unwrap_or_default();
+    !integer.is_empty()
+        && (integer.len() == 1 || !integer.starts_with('0'))
+        && integer.bytes().all(|b| b.is_ascii_digit())
+        && !unsigned.contains(".e")
+        && !unsigned.contains(".E")
+        && !unsigned.ends_with('.')
+}
+
 type Object = std::collections::BTreeMap<String, Value>;
 
 /// 只覆盖本格式所需的 JSON 子集：对象、数组、字符串、数字、布尔、null。
@@ -674,7 +770,7 @@ type Object = std::collections::BTreeMap<String, Value>;
 enum Value {
     Null,
     Bool(bool),
-    Number(f64),
+    Number(String),
     Str(String),
     Array(Vec<Value>),
     Object(Object),
@@ -701,7 +797,7 @@ impl Value {
     }
     fn as_number(&self) -> Option<f64> {
         match self {
-            Value::Number(n) => Some(*n),
+            Value::Number(n) => n.parse::<f64>().ok().filter(|n| n.is_finite()),
             _ => None,
         }
     }
@@ -880,9 +976,10 @@ impl<'a> Parser<'a> {
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| invalid("数字含非法字节"))?;
-        text.parse::<f64>()
-            .map(Value::Number)
-            .map_err(|_| invalid(&format!("非法数字 {text}")))
+        if !is_json_number(text) || !text.parse::<f64>().is_ok_and(f64::is_finite) {
+            return Err(invalid(&format!("非法数字 {text}")));
+        }
+        Ok(Value::Number(text.into()))
     }
 
     fn parse_literal(&mut self, word: &str, value: Value) -> Result<Value, Error> {
@@ -1011,12 +1108,29 @@ mod tests {
 
     #[test]
     fn ids_do_not_collide_after_load() {
-        let doc = sample();
+        let mut doc = sample();
+        let element = doc.elements().iter().next().cloned().expect("示例元素");
+        let ids = [9007199254740992, 9007199254740993, u64::MAX];
+        for id in ids {
+            doc.add(Element {
+                id: ElementId(id),
+                ..element.clone()
+            });
+        }
         let text = to_string(&doc).expect("写出");
         let mut back = from_str(&text).expect("读回");
+        assert_eq!(back.elements().len(), doc.elements().len());
+        for id in ids {
+            assert_eq!(
+                back.elements().get(ElementId(id)),
+                doc.elements().get(ElementId(id))
+            );
+        }
         let new_id = back.alloc_id();
         let existing: Vec<_> = back.elements().iter().map(|e| e.id).collect();
         assert!(!existing.contains(&new_id), "新编号不能复用文件里的标识");
+        let duplicate = text.replace("9007199254740993", "9007199254740992");
+        assert!(from_str(&duplicate).is_err());
     }
 
     #[test]
@@ -1104,6 +1218,10 @@ mod tests {
             "[]",
             "{\"version\":1}",
             "{\"version\":1,\"elements\":{}}",
+            "{\"version\":1,\"elements\":[]} trailing",
+            "{\"version\":1.5,\"elements\":[]}",
+            "{\"version\":4294967296,\"elements\":[]}",
+            "{\"version\":1,\"elements\":[],\"number\":1e999}",
         ] {
             assert!(from_str(bad).is_err(), "应拒绝 {bad:?}");
         }

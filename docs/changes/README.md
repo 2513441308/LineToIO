@@ -25,4 +25,6 @@
   - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复（已被追补批次部分替代）
   - `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补）
   - `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复
+  - `2026-12-21-pre-merge-verification.md` 当前候选合入前验收、缺项及 PR 草稿
+  - `2026-12-21-taskbar-arrow-drag.md` Windows 任务栏图标与箭头线身拖动
   - `2026-12-21-bundled-fonts.md` 系统字体与随包保底、字体滚轮及打包验证

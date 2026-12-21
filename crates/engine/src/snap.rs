@@ -63,6 +63,29 @@ struct CandidateOutcome {
     distance: f64,
 }
 
+/// 查找指针附近的形状，与移动形状时的反向吸附使用同一套候选排序。
+pub fn snap_shape_at(doc: &Document, point: Point, threshold: f64) -> Option<ElementId> {
+    best_candidate(shape_candidates(doc), point, threshold).map(|hit| hit.id)
+}
+
+fn shape_candidates(doc: &Document) -> impl Iterator<Item = ShapeCandidate> + '_ {
+    doc.elements()
+        .iter()
+        .enumerate()
+        .filter_map(|(order, element)| {
+            let ElementKind::Shape { kind, bounds, .. } = element.kind else {
+                return None;
+            };
+            Some(ShapeCandidate {
+                id: element.id,
+                order,
+                kind,
+                bounds,
+                corner_radius: f64::from(element.style.corner_radius),
+            })
+        })
+}
+
 /// 根据移动后的最终矩形规划反向吸附。返回 `None` 表示参数或移动目标无效。
 pub(crate) fn plan_reverse_snap(
     doc: &Document,
@@ -87,25 +110,7 @@ pub(crate) fn plan_reverse_snap(
         return None;
     }
 
-    let shapes: Vec<ShapeCandidate> = doc
-        .elements()
-        .iter()
-        .enumerate()
-        .filter_map(|(order, element)| match &element.kind {
-            ElementKind::Shape { kind, bounds, .. } => Some(ShapeCandidate {
-                id: element.id,
-                order,
-                kind: *kind,
-                bounds: if element.id == moved_shape {
-                    final_bounds
-                } else {
-                    *bounds
-                },
-                corner_radius: f64::from(element.style.corner_radius),
-            }),
-            _ => None,
-        })
-        .collect();
+    let shapes: Vec<_> = shape_candidates(&trial_doc).collect();
 
     let arrows: Vec<(ElementId, ArrowEndpoint, ArrowEndpoint)> = doc
         .elements()
@@ -196,15 +201,18 @@ fn free_endpoint_hits_moved(
     let ArrowEndpoint::Free(point) = endpoint else {
         return None;
     };
-    let best = best_candidate(shapes, point, snap_threshold)?;
+    let best = best_candidate(shapes.iter().copied(), point, snap_threshold)?;
     (best.id == moved_shape).then_some(best)
 }
 
 fn best_candidate(
-    shapes: &[ShapeCandidate],
+    shapes: impl IntoIterator<Item = ShapeCandidate>,
     point: Point,
     snap_threshold: f64,
 ) -> Option<CandidateOutcome> {
+    if !snap_threshold.is_finite() || snap_threshold < 0.0 {
+        return None;
+    }
     let mut best: Option<(ShapeCandidate, OutlineProximity)> = None;
     for shape in shapes {
         // 候选几何距离唯一入口：无效几何（None）直接排除。
@@ -222,7 +230,7 @@ fn best_candidate(
         let is_better = match &best {
             None => true,
             Some((current, current_proximity)) => candidate_is_better(
-                shape,
+                &shape,
                 proximity.inside,
                 proximity.distance,
                 current,
@@ -231,7 +239,7 @@ fn best_candidate(
             ),
         };
         if is_better {
-            best = Some((*shape, proximity));
+            best = Some((shape, proximity));
         }
     }
     best.map(|(shape, proximity)| CandidateOutcome {
@@ -449,15 +457,16 @@ fn validate_endpoint(
     side: EndpointSide,
     resolved: Point,
 ) -> bool {
-    match side {
-        EndpointSide::Start => match start {
-            ArrowEndpoint::Free(point) => resolved == point && point_is_finite(point),
-            ArrowEndpoint::Bound(id) => bound_point_on_outline(doc, id, start, end, side, resolved),
-        },
-        EndpointSide::End => match end {
-            ArrowEndpoint::Free(point) => resolved == point && point_is_finite(point),
-            ArrowEndpoint::Bound(id) => bound_point_on_outline(doc, id, start, end, side, resolved),
-        },
+    let endpoint = match side {
+        EndpointSide::Start => start,
+        EndpointSide::End => end,
+    };
+    match endpoint {
+        ArrowEndpoint::Free(point) => resolved == point && point_is_finite(point),
+        ArrowEndpoint::Bound(id) => bound_point_on_outline(doc, id, start, end, side, resolved),
+        ArrowEndpoint::Fixed { target, direction } => {
+            doc.elements().fixed_endpoint_point(target, direction) == Some(resolved)
+        }
     }
 }
 

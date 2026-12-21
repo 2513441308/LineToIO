@@ -471,7 +471,7 @@ fn degenerate_direction_and_overlap_fallbacks_are_rejected() {
 }
 
 #[test]
-fn invalid_target_geometry_is_excluded_by_outline_but_not_valid_arrow_alone() {
+fn invalid_target_geometry_is_excluded_from_snapping_and_arrow_creation() {
     for kind in all_shape_kinds() {
         let mut session = Session::new();
         let invalid = add_shape(&mut session, kind, Rect::new(10.0, 10.0, 10.0, 40.0), 8.0);
@@ -483,8 +483,7 @@ fn invalid_target_geometry_is_excluded_by_outline_but_not_valid_arrow_alone() {
         let elements = session.doc().elements();
         let endpoint = ArrowEndpoint::Bound(invalid);
         let free = ArrowEndpoint::Free(Point::new(100.0, 100.0));
-        // 记录现有实现行为：boundary_point 对无效尺寸回退中心，arrow_points
-        // 仍可能返回有限点，valid_arrow 本身不检查目标几何有效性。
+        // 算几何的低层函数仍有中心回退，正式连接校验必须拒绝这类目标。
         let pair = elements
             .arrow_points(endpoint, free)
             .expect("无效尺寸形状当前仍由 boundary_point 回退中心");
@@ -496,8 +495,8 @@ fn invalid_target_geometry_is_excluded_by_outline_but_not_valid_arrow_alone() {
         );
         assert_eq!(pair.0, bounds.center(), "{kind:?}: 回退点为中心");
         assert!(
-            elements.valid_arrow(endpoint, free),
-            "{kind:?}: 现有 valid_arrow 单独不拒绝无效目标几何（需规划器用 outline_proximity 过滤）"
+            !elements.valid_arrow(endpoint, free),
+            "{kind:?}: 正式连接必须拒绝无效目标几何"
         );
     }
 

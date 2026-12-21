@@ -1083,6 +1083,7 @@ dependencies = [
  "lineto-geom",
  "lineto-render",
  "lineto-ui",
+ "winit",
  "winresource",
 ]
 

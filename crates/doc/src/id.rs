@@ -6,10 +6,16 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ElementId(pub u64);
 
-/// 单调递增的标识分配器。撤销快照会连同计数器一起克隆，回退后不会复用旧标识。
-#[derive(Clone, Debug, Default)]
+/// 标识候选分配器。抵达最大值后从 1 继续，由文档排除已经占用的编号。
+#[derive(Clone, Debug)]
 pub struct IdGen {
     next: u64,
+}
+
+impl Default for IdGen {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl IdGen {
@@ -19,7 +25,7 @@ impl IdGen {
 
     pub fn alloc(&mut self) -> ElementId {
         let id = self.next;
-        self.next = self.next.saturating_add(1);
+        self.next = self.next.checked_add(1).unwrap_or(1);
         ElementId(id)
     }
 

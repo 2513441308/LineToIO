@@ -31,6 +31,19 @@ const TOOL_GLYPH_RATIO: f32 = 0.45;
 type TestSavePicker =
     Box<dyn FnMut(Option<&std::path::Path>, &CanvasView) -> Option<std::path::PathBuf>>;
 
+enum DocumentChange {
+    New,
+    Open(std::path::PathBuf),
+    Close,
+}
+
+#[derive(Clone, Copy)]
+enum UnsavedChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
 /// Ctrl+V 组合键状态。
 ///
 /// egui-winit 在系统剪贴板为空时会吞掉 V 的按下事件，只留下 V 释放事件；
@@ -69,6 +82,8 @@ pub struct LineToIoApp {
     titlebar_tinted: bool,
     /// 当前文件路径。`None` 表示还没保存过，`Ctrl+S` 会弹出另存为。
     file_path: Option<std::path::PathBuf>,
+    pending_document_change: Option<DocumentChange>,
+    close_confirmed: bool,
     /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
     clipboard: Vec<lineto_doc::Element>,
     /// Ctrl+V 组合键的跨帧状态，见 [`PasteChord`]。
@@ -109,6 +124,8 @@ impl LineToIoApp {
             font_loader: None,
             titlebar_tinted: false,
             file_path: None,
+            pending_document_change: None,
+            close_confirmed: false,
             clipboard: Vec::new(),
             paste_chord: PasteChord::default(),
             file_notice: None,
@@ -145,7 +162,7 @@ impl LineToIoApp {
     ) -> bool {
         let needs_dialog = save_as || self.file_path.is_none();
         let target = if needs_dialog {
-            self.canvas.cancel_shape_drag();
+            self.canvas.cancel_drag_drafts();
             pick_save(self.file_path.as_deref(), &self.canvas)
         } else {
             self.file_path.clone()
@@ -162,6 +179,7 @@ impl LineToIoApp {
                     .unwrap_or("文件")
                     .to_owned();
                 self.file_path = Some(path);
+                self.session.mark_saved();
                 self.notify(now, format!("已保存：{name}"));
                 true
             }
@@ -174,44 +192,121 @@ impl LineToIoApp {
 
     /// 打开文件并替换当前文档。
     fn open(&mut self, ctx: &egui::Context) {
-        self.canvas.cancel_shape_drag();
+        self.canvas.cancel_drag_drafts();
         let Some(path) = crate::file_dialog_open() else {
             return;
         };
-        let now = ctx.input(|i| i.time);
-        match lineto_io::open(&path) {
-            Ok(doc) => {
-                self.session.load(doc);
-                self.canvas.reset_view();
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("文件")
-                    .to_owned();
-                self.file_path = Some(path);
-                self.notify(now, format!("已打开：{name}"));
-            }
-            Err(err) => self.notify(now, format!("打开失败：{err}")),
+        self.request_document_change(ctx, DocumentChange::Open(path));
+    }
+
+    fn new_document(&mut self, ctx: &egui::Context) {
+        self.request_document_change(ctx, DocumentChange::New);
+    }
+
+    fn request_document_change(&mut self, ctx: &egui::Context, change: DocumentChange) {
+        if self.pending_document_change.is_some() {
+            return;
+        }
+        if self.canvas.text_editor.is_open() {
+            self.notify(ctx.input(|i| i.time), "请先完成或取消文字编辑");
+            return;
+        }
+        if self.session.has_unsaved_changes() {
+            self.canvas.cancel_drag_drafts();
+            egui::Popup::close_all(ctx);
+            self.pending_document_change = Some(change);
+        } else {
+            self.apply_document_change(ctx, change);
         }
     }
 
-    /// 新建空白画布。不清空文件路径之外的东西：撤销历史和选择随文档一起重置。
-    fn new_document(&mut self, ctx: &egui::Context) {
-        self.canvas.cancel_shape_drag();
-        self.session.load(lineto_doc::Document::new());
-        self.canvas.reset_view();
-        self.file_path = None;
-        let now = ctx.input(|i| i.time);
-        self.notify(now, "已新建画布");
+    fn apply_document_change(&mut self, ctx: &egui::Context, change: DocumentChange) {
+        let (doc, path, notice) = match change {
+            DocumentChange::Close => {
+                self.close_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            DocumentChange::New => (lineto_doc::Document::new(), None, "已新建画布".to_owned()),
+            DocumentChange::Open(path) => {
+                let doc = match lineto_io::open(&path) {
+                    Ok(doc) => doc,
+                    Err(err) => {
+                        self.notify(ctx.input(|i| i.time), format!("打开失败：{err}"));
+                        return;
+                    }
+                };
+                let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("文件");
+                let notice = format!("已打开：{name}");
+                (doc, Some(path), notice)
+            }
+        };
+        self.canvas.reset_document_view();
+        self.session.load(doc);
+        self.style_editor = Default::default();
+        self.file_path = path;
+        self.notify(ctx.input(|i| i.time), notice);
+    }
+
+    fn resolve_document_change(&mut self, ctx: &egui::Context, choice: UnsavedChoice) {
+        let Some(change) = self.pending_document_change.take() else {
+            return;
+        };
+        match choice {
+            UnsavedChoice::Save if self.save(ctx, false) => self.apply_document_change(ctx, change),
+            UnsavedChoice::Discard => self.apply_document_change(ctx, change),
+            UnsavedChoice::Save | UnsavedChoice::Cancel => {}
+        }
+    }
+
+    fn show_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending_document_change.is_none() {
+            return;
+        }
+        let response = egui::Modal::new(egui::Id::new("unsaved_document"))
+            .frame(crate::ui_style::frame())
+            .show(ctx, |ui| {
+                ui.heading("当前画布有未保存的修改");
+                ui.label("继续前是否保存当前画布？");
+                ui.horizontal(|ui| {
+                    for (choice, label) in [
+                        (UnsavedChoice::Save, "保存"),
+                        (UnsavedChoice::Discard, "不保存"),
+                        (UnsavedChoice::Cancel, "取消"),
+                    ] {
+                        if crate::ui_style::button(
+                            ui,
+                            label,
+                            matches!(choice, UnsavedChoice::Save),
+                            egui::vec2(80.0, 32.0),
+                        )
+                        .clicked()
+                        {
+                            return Some(choice);
+                        }
+                    }
+                    None
+                })
+                .inner
+            });
+        if let Some(choice) = response.inner {
+            self.resolve_document_change(ctx, choice);
+        } else if response.should_close() {
+            self.resolve_document_change(ctx, UnsavedChoice::Cancel);
+        }
     }
 
     /// 复制当前选中的元素到内部剪贴板。
-    fn copy_selection(&mut self) {
+    fn copy_selection(&mut self, ctx: &egui::Context) {
         let selected = self.session.selection().ids();
-        self.clipboard = selected
-            .iter()
-            .filter_map(|id| self.session.doc().elements().get(*id).cloned())
-            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        if let Some(elements) = self.session.copy_elements(selected) {
+            self.clipboard = elements;
+        } else {
+            self.notify(ctx.input(|i| i.time), "复制失败：无法确定箭头端点的位置");
+        }
     }
 
     /// 粘贴内部剪贴板，整体偏移一点，避免与原对象完全重叠。
@@ -280,67 +375,78 @@ impl LineToIoApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        ui.add_enabled_ui(!self.canvas.text_editor.is_open(), |ui| {
-                            if tool_button(
-                                ui,
-                                &theme,
-                                "V",
-                                "选择 (V)",
-                                matches!(self.toolbar.active, Tool::Select),
-                            )
-                            .clicked()
-                            {
-                                self.toolbar.active = Tool::Select;
-                            }
-                            ui.add_space(2.0);
-                            ui.separator();
-                            ui.add_space(2.0);
-                            // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
-                            for group in ShapeGroup::ALL {
-                                let kind = self.shape_variants.get(group);
-                                let label = shape_label(kind);
-                                let active =
-                                    matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-                                let response =
-                                    tool_button_content(ui, &theme, "", label, active, Some(kind));
-                                shape_variant_menu(
-                                    &response,
-                                    group,
-                                    &mut self.shape_variants,
-                                    &mut self.toolbar,
+                        ui.add_enabled_ui(
+                            self.pending_document_change.is_none()
+                                && !self.canvas.text_editor.is_open(),
+                            |ui| {
+                                if tool_button(
+                                    ui,
+                                    &theme,
+                                    "V",
+                                    "选择 (V)",
+                                    matches!(self.toolbar.active, Tool::Select),
+                                )
+                                .clicked()
+                                {
+                                    self.toolbar.active = Tool::Select;
+                                }
+                                ui.add_space(2.0);
+                                ui.separator();
+                                ui.add_space(2.0);
+                                // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
+                                for group in ShapeGroup::ALL {
+                                    let kind = self.shape_variants.get(group);
+                                    let label = shape_label(kind);
+                                    let active =
+                                        matches!(self.toolbar.active, Tool::Place(k) if k == kind);
+                                    let response = tool_button_content(
+                                        ui,
+                                        &theme,
+                                        "",
+                                        label,
+                                        active,
+                                        Some(kind),
+                                    );
+                                    shape_variant_menu(
+                                        &response,
+                                        group,
+                                        &mut self.shape_variants,
+                                        &mut self.toolbar,
+                                    );
+                                }
+                                let connect_active = matches!(self.toolbar.active, Tool::Connect);
+                                let connect = tool_button_content_with_arrow(
+                                    ui,
+                                    &theme,
+                                    "箭头",
+                                    connect_active,
+                                    self.toolbar.arrow_head,
                                 );
-                            }
-                            let connect_active = matches!(self.toolbar.active, Tool::Connect);
-                            let connect = tool_button_content_with_arrow(
-                                ui,
-                                &theme,
-                                "箭头",
-                                connect_active,
-                                self.toolbar.arrow_head,
-                            );
-                            if connect.clicked() {
-                                self.toolbar.active = Tool::Connect;
-                            }
-                            if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar) {
-                                let mut style = self.tool_styles.get(Tool::Connect);
-                                style.arrow_head = head;
-                                self.tool_styles.set(Tool::Connect, style);
-                            }
-                            ui.add_space(2.0);
-                            ui.separator();
-                            ui.add_space(2.0);
-                            if tool_button(
-                                ui,
-                                &theme,
-                                "T",
-                                "文字 (T)",
-                                matches!(self.toolbar.active, Tool::Text),
-                            )
-                            .clicked()
-                            {
-                                self.toolbar.active = Tool::Text;
-                            }
-                        });
+                                if connect.clicked() {
+                                    self.toolbar.active = Tool::Connect;
+                                }
+                                if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar)
+                                {
+                                    let mut style = self.tool_styles.get(Tool::Connect);
+                                    style.arrow_head = head;
+                                    self.tool_styles.set(Tool::Connect, style);
+                                }
+                                ui.add_space(2.0);
+                                ui.separator();
+                                ui.add_space(2.0);
+                                if tool_button(
+                                    ui,
+                                    &theme,
+                                    "T",
+                                    "文字 (T)",
+                                    matches!(self.toolbar.active, Tool::Text),
+                                )
+                                .clicked()
+                                {
+                                    self.toolbar.active = Tool::Text;
+                                }
+                            },
+                        );
                     });
                 });
             });
@@ -370,11 +476,13 @@ impl LineToIoApp {
     }
 
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
-        if !action.enabled(&self.session, self.canvas.text_editor.is_open()) {
+        if self.pending_document_change.is_some()
+            || !action.enabled(&self.session, self.canvas.text_editor.is_open())
+        {
             return;
         }
         if !action_keeps_shape_drag(&action) {
-            self.canvas.cancel_shape_drag();
+            self.canvas.cancel_drag_drafts();
         }
         let return_focus = self
             .canvas
@@ -471,7 +579,7 @@ impl LineToIoApp {
     fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) {
         use crate::ui_icons::Icon;
         let mut action = None;
-        let enabled = !self.dialogs.is_open();
+        let enabled = self.pending_document_change.is_none() && !self.dialogs.is_open();
         egui::Area::new(egui::Id::new("history_controls"))
             .fixed_pos(egui::pos2(left, screen.bottom() - 12.0))
             .pivot(egui::Align2::LEFT_BOTTOM)
@@ -836,6 +944,17 @@ fn action_keeps_shape_drag(action: &Action) -> bool {
 }
 
 impl eframe::App for LineToIoApp {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !self.close_confirmed
+            && ctx.input(|i| i.viewport().close_requested())
+            && (self.session.has_unsaved_changes() || self.canvas.text_editor.is_open())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_document_change(ctx, DocumentChange::Close);
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.ensure_fonts(ui.ctx());
         self.tint_titlebar(frame);
@@ -847,6 +966,8 @@ impl LineToIoApp {
     /// 实际窗口与输入回归共用完整工作区入口。
     fn show_contents(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.canvas
+            .trace_arrow_frame("workspace-in", &ctx, self.toolbar.active, &self.session);
         crate::ui_style::install(&ctx);
         crate::ui_diagnostics::begin_frame(&ctx);
         if let Some(loader) = &mut self.font_loader {
@@ -879,12 +1000,14 @@ impl LineToIoApp {
         }
         self.dialogs
             .restore_focus(&ctx, self.canvas.text_editor.is_open());
-        if !self.dialogs.is_open()
+        if self.pending_document_change.is_none()
+            && !self.dialogs.is_open()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
         {
             self.execute_action(&ctx, Action::Commands);
         }
-        if !self.dialogs.is_open()
+        if self.pending_document_change.is_none()
+            && !self.dialogs.is_open()
             && !self.canvas.text_editor.is_open()
             && !ctx.egui_wants_keyboard_input()
         {
@@ -895,7 +1018,7 @@ impl LineToIoApp {
                     || (i.modifiers.command
                         && (i.key_pressed(egui::Key::Z) || i.key_pressed(egui::Key::Y)));
                 if context_changes {
-                    self.canvas.cancel_shape_drag();
+                    self.canvas.cancel_drag_drafts();
                 }
                 if i.key_pressed(egui::Key::T) {
                     self.toolbar.active = Tool::Text;
@@ -1050,32 +1173,32 @@ impl LineToIoApp {
             });
             self.paste_chord = chord;
             if pointer_release_with_command {
-                self.canvas.cancel_shape_drag();
+                self.canvas.cancel_drag_drafts();
             }
             if new {
                 self.new_document(&ctx);
             }
-            if save_as || save {
+            if self.pending_document_change.is_none() && (save_as || save) {
                 self.save(&ctx, save_as);
             }
-            if open {
+            if self.pending_document_change.is_none() && open {
                 self.open(&ctx);
             }
-            if copy {
-                self.copy_selection();
+            if self.pending_document_change.is_none() && copy {
+                self.copy_selection(&ctx);
             }
             let paste = paste_event || paste_pressed;
-            if paste {
-                self.canvas.cancel_shape_drag();
+            if self.pending_document_change.is_none() && paste {
+                self.canvas.cancel_drag_drafts();
                 self.paste_clipboard();
                 self.paste_chord.paste_handled = true;
             }
-            if fallback_v_release && !paste {
-                self.canvas.cancel_shape_drag();
+            if self.pending_document_change.is_none() && fallback_v_release && !paste {
+                self.canvas.cancel_drag_drafts();
                 self.paste_clipboard();
             }
-            if select_all {
-                self.canvas.cancel_shape_drag();
+            if self.pending_document_change.is_none() && select_all {
+                self.canvas.cancel_drag_drafts();
                 let all: Vec<_> = self.session.doc().elements().iter().map(|e| e.id).collect();
                 self.session.selection_mut().set(all);
             }
@@ -1097,7 +1220,8 @@ impl LineToIoApp {
                 egui::Rect::from_min_size(egui::pos2(12.0, 78.0), egui::vec2(220.0, 640.0))
                     .contains(p)
             });
-        self.canvas.overlay_input_blocked = self.dialogs.is_open() || panel_hit;
+        self.canvas.overlay_input_blocked =
+            self.pending_document_change.is_some() || self.dialogs.is_open() || panel_hit;
         let loading = self.font_loader.as_ref().and_then(|loader| {
             loader
                 .pending()
@@ -1158,7 +1282,19 @@ impl LineToIoApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {
+                self.canvas.trace_arrow_frame(
+                    "canvas-in",
+                    &ctx,
+                    self.toolbar.active,
+                    &self.session,
+                );
                 self.canvas.show(ui, &mut self.session, &mut self.toolbar);
+                self.canvas.trace_arrow_frame(
+                    "canvas-out",
+                    &ctx,
+                    self.toolbar.active,
+                    &self.session,
+                );
             });
 
         self.empty_hint(ui.painter(), screen);
@@ -1172,6 +1308,7 @@ impl LineToIoApp {
         {
             self.execute_action(&ctx, action);
         }
+        self.show_unsaved_dialog(&ctx);
         if let Some(loader) = &mut self.font_loader {
             if let Some(family) = self.style_editor.take_font_request() {
                 loader.prewarm(&family, &ctx);

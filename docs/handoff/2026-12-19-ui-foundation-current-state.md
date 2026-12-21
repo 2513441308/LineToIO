@@ -3,7 +3,7 @@
 - 日期：2026-12-19
 - 替代：`docs/handoff/2026-12-17-current-state.md`
 - 分支：`feat/font-picker`
-- 基线提交：`f098d57`
+- 历史基线：`f098d57`；续作以文末 2026-12-21 更新为准。
 - 关联草案：`docs/proposals/2026-12-19-ui-foundation-stage.md`
 - 关联变更记录：`docs/changes/2026-12-19-ui-foundation-in-progress.md`
 
@@ -73,3 +73,10 @@
 - 新增测试 `crates/ui/src/text_ink.rs`：由 TextShape + 字体图集 alpha 生成像素墨迹掩码，覆盖 11 字族（9 降级 + 微软雅黑/等线）× 14/24/36/48px × 左/中/右对齐 × 常规/粗体 × 编辑/成品，共 132 例 / 528 渲染状态；另覆盖 ppp 1.0/1.25/1.5、zoom 1/2、叠画偏移与字距缩放、失败 BMP 留图。临时恢复旧 `out.galley_pos` 时首例 `Hei 14 Center ppp1.25` 失败（iou=0.5083），证明测试有效。
 - 验证：UI 测试 98 passed；Release 重新构建并真实窗口复现黑体 24px 粗体居中场景；编辑/成品画布区域像素差异由 7571/257600 降为 0/257600，编辑态深色像素 7758→6757 与成品一致，stderr 无 `[ui-layout]`。
 - 文档：`docs/issues/2026-12-20-inline-bold-overlap-edit-origin.md`、`docs/changes/2026-12-20-inline-bold-overlap-edit-origin.md`、`docs/data/2026-12-20-inline-bold-overlap-edit-origin/`；真实窗口对比图 `compare.png`。
+
+## 2026-12-21 合入前交接（当前）
+
+- 首轮合入前验收候选为 `feat/font-picker@1ffc581`，基准 `main@033f837`。旧工作区和当时未提交的说明均为历史记录；续测以功能分支最新构建为准。
+- UI 基础层已进入 `530b2fa`；字体候选列表撑宽已修于 `a1b0976`，内联粗体错位已修于 `b35119d`。内联粗体单场景的 Release 像素复验已有记录，不能代替高 DPI/超高文字的整条交互验证。
+- 反向吸附第一版已进入 `522b151` 和 `1ffc581`，随分支推送，尚未合入；既有 Windows 实测及范围见[实施记录](../changes/2026-12-20-arrow-reverse-snap.md#15-测试结果)。无需重复开发。
+- 下一步：从[合入前验收记录](../changes/2026-12-21-pre-merge-verification.md)补齐仍开放的项，先对齐当前 Release 的进程与产物身份，再验证真实中文 IME、高 DPI/超高文字、原生打开与框选；需占用前台鼠标键盘时另行确认。证据齐备再创建 PR，不把草稿当已创建或已获准合并。

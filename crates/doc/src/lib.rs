@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod arrow;
+mod arrow_route;
 mod document;
 mod element;
 mod id;

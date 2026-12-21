@@ -6,7 +6,6 @@
 |---|---|---|---|
 | `proposals/` | 开发草案、需求确认单 | `YYYY-MM-DD-<主题>.md` | `assets/proposal.md`、`assets/intent.md` |
 | `changes/` | 实际变更记录：改了什么、为什么、验收证据 | `YYYY-MM-DD-<主题>.md` | `assets/change.md` |
-| `changes/` | `2026-12-21-bundled-fonts.md` 系统字体与随包保底、旧图映射、候选滚轮 | 全量门禁通过，Debug/Release 已验证启动 |
 | `issues/` | 问题登记与根因报告 | `YYYY-MM-DD-<主题>.md` | `assets/incident.md`、`assets/cause.md` |
 | `handoff/` | 任务交接：当前状态、已完成、下一步 | `YYYY-MM-DD-<主题>.md` | `assets/handoff.md` |
 | `data/` | 实测数据、调研原始结果、CSV 表格 | `YYYY-MM-DD-<批次>/` 每批一个目录，内含 `README.md` | 无固定模板 |
@@ -35,7 +34,7 @@
 | `proposals/` | `2026-12-18-text-editing.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-18-connectors.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-18-desktop-verification.md` | 规格已确认，实施计划待审 |
-| `proposals/` | `2026-12-19-ui-foundation-stage.md` UI 基础层改造当前阶段草案 | 已确认，实施中 |
+| `proposals/` | `2026-12-19-ui-foundation-stage.md` UI 基础层改造阶段草案 | 已实施，现行待验项见合入前验收记录 |
 | `proposals/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已被追补草案部分替代 |
 | `proposals/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已完成（release 目视待验） |
 | `proposals/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已确认并已执行 |
@@ -60,15 +59,19 @@
 | `changes/` | `2026-12-18-save-open-clipboard.md` 保存/打开与复制粘贴、框选 | 已完成，桌面交互待确认 |
 | `changes/` | `2026-12-19-font-picker-release-v1.md` 字体选择器、11 种字体与文件入口 | 已完成，桌面观感待确认 |
 | `changes/` | `2026-12-19-panel-fixes-icon-tool-groups.md` 面板浮层遮挡修复、应用图标与形状分组工具栏 | 已完成，桌面观感待确认 |
-| `changes/` | `2026-12-19-ui-foundation-in-progress.md` UI 基础层改造当前变更记录 | 实施中，未提交 |
+| `changes/` | `2026-12-19-ui-foundation-in-progress.md` UI 基础层改造历史变更记录 | 实现已提交（`530b2fa`），后续证据见交接 |
 | `changes/` | `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复 | 已被追补批次部分替代 |
 | `changes/` | `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（复审追补） | 已实施，待 release 目视复验 |
-| `changes/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已验证，待提交 |
-| `changes/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复 | 已验证，待提交 |
+| `changes/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已验证，已提交（`a1b0976`） |
+| `changes/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复 | 已验证，已提交（`b35119d`） |
 | `changes/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版）实施与回归修复 | 已完成，自动化与真实 GUI 验收通过 |
+| `changes/` | `2026-12-21-pre-merge-verification.md` 合入前验收与 PR 草稿 | P14/K1–K5 仍开放 |
+| `changes/` | `2026-12-21-taskbar-arrow-drag.md` Windows 任务栏图标与箭头线身拖动 | Release 已构建，底栏实机可见性待验 |
+| `changes/` | `2026-12-21-bundled-fonts.md` 系统字体与随包保底、旧图映射、候选滚轮 | 全量门禁通过，Debug/Release 已验证启动 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `issues/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈（含文件写入错误独立调查） | 字体宽度已解决；写文件错误已定位为外部输入法 |
 | `issues/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠 | 已解决 |
+| `issues/` | `2026-12-21-document-and-canvas-review.md` 构建、文档与画布交互正反链路追查及修复记录 | 9 项已修复，桌面交互待验 |
 | `handoff/` | `2026-12-17-current-state.md` 旧状态交接 | 已被替代 |
 | `handoff/` | `2026-12-19-ui-foundation-current-state.md` UI 基础层改造当前状态 | 最新 |
 | `data/` | `2026-12-16-research/` 知乎调研批次 | 已归档 |

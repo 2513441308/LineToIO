@@ -40,6 +40,7 @@ pub struct ShapeDisplay {
 pub struct ArrowDisplay {
     pub start: Point,
     pub end: Point,
+    pub route: Vec<Point>,
     pub style: Style,
     pub selected: bool,
     /// 箭头头型（无头、单头、双头）。
@@ -114,12 +115,16 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                 });
             }
             ElementKind::Arrow { start, end, label } => {
-                let Some((start, end)) = doc.elements().arrow_points(*start, *end) else {
+                let Some(route) = doc.elements().arrow_route(*start, *end) else {
+                    continue;
+                };
+                let (Some(&start), Some(&end)) = (route.first(), route.last()) else {
                     continue;
                 };
                 items.push(DisplayItem::Arrow(ArrowDisplay {
                     start,
                     end,
+                    route,
                     style: element.style.clone(),
                     selected,
                     arrow_head: element.style.arrow_head,

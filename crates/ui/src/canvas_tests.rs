@@ -582,6 +582,68 @@ fn resize_gesture_previews_then_commits_once_or_cancels() {
 }
 
 #[test]
+fn interrupted_resize_does_not_reach_a_replacement_document() {
+    for interrupt in ["focus", "tool", "document"] {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut session = Session::new();
+        let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+        let bounds = shape_bounds(&session, id);
+        let start = Pos2::new(240.0, 164.0);
+        let end = Pos2::new(280.0, 210.0);
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        assert!(view.resizing.is_some(), "{interrupt}: 应已有预览");
+        session.mark_saved();
+        match interrupt {
+            "tool" => frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                Tool::Text,
+                vec![button(end, false)],
+            ),
+            "document" => {
+                session.load(session.doc().clone());
+                frame(
+                    &ctx,
+                    &mut view,
+                    &mut session,
+                    Tool::Select,
+                    vec![button(end, false)],
+                );
+            }
+            _ => {
+                let mut input = raw_input(vec![button(end, false)]);
+                input.focused = false;
+                ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        view.show(ui, &mut session, &mut Toolbar::default())
+                    });
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+        assert!(view.resizing.is_none(), "{interrupt}");
+        assert_eq!(shape_bounds(&session, id), bounds, "{interrupt}");
+        assert!(!session.has_unsaved_changes(), "{interrupt}");
+    }
+}
+
+#[test]
 fn all_resize_handles_keep_screen_hit_size_and_interrupt_cleanly() {
     for zoom in [0.5, 1.0, 2.0] {
         for (h, expected) in [
@@ -629,6 +691,152 @@ fn all_resize_handles_keep_screen_hit_size_and_interrupt_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn fixed_diamond_endpoint_routes_outside_after_the_ellipse_moves_across_it()
+-> Result<(), &'static str> {
+    let view = CanvasView::new();
+    let mut s = Session::new();
+    let ellipse = add_shape(&mut s, ShapeKind::Ellipse, 100.0);
+    s.execute(Command::AddShape {
+        kind: ShapeKind::Diamond,
+        bounds: Rect::new(400.0, 100.0, 560.0, 260.0),
+        style: Style::default(),
+    });
+    let diamond = s.selection().ids()[0];
+    let start = ArrowEndpoint::Bound(ellipse);
+    let fixed = ArrowEndpoint::Fixed {
+        target: diamond,
+        direction: Point::new(-1.0, 0.0),
+    };
+    s.execute(Command::AddArrow {
+        start,
+        end: fixed,
+        style: Style::default(),
+    });
+    let id = s.selection().ids()[0];
+    assert_eq!(
+        s.doc()
+            .elements()
+            .arrow_route(start, fixed)
+            .map(|route| route.len()),
+        Some(2),
+        "未遮挡时保持直线"
+    );
+    s.execute(Command::Translate {
+        ids: vec![ellipse],
+        dx: 540.0,
+        dy: 0.0,
+    });
+    let route = s
+        .doc()
+        .elements()
+        .arrow_route(start, fixed)
+        .ok_or("遮挡后应有外侧路线")?;
+    assert!(route.len() > 2);
+    assert_eq!(
+        route.last(),
+        Some(&Point::new(400.0, 180.0)),
+        "固定端不移动"
+    );
+    assert_eq!(arrow_endpoints(&s, id), (start, fixed));
+    for segment in route.windows(2) {
+        for i in 1..100 {
+            let t = f64::from(i) / 100.0;
+            let p = Point::new(
+                segment[0].x * (1.0 - t) + segment[1].x * t,
+                segment[0].y * (1.0 - t) + segment[1].y * t,
+            );
+            assert!(((p.x - 480.0) / 80.0).abs() + ((p.y - 180.0) / 80.0).abs() >= 1.0 - 1e-8);
+            assert!(((p.x - 710.0) / 70.0).powi(2) + ((p.y - 132.0) / 32.0).powi(2) >= 1.0 - 1e-8);
+        }
+    }
+    let display = lineto_render::build(s.doc(), &[id]);
+    assert!(display.items.iter().any(
+        |item| matches!(item, DisplayItem::Arrow(arrow) if arrow.route == route && arrow.selected)
+    ));
+    let bend = route[1];
+    assert_eq!(view.hit_test(&s, bend.x, bend.y), Some(id));
+    assert!(display.bounds.is_some_and(|bounds| bounds.contains(bend)));
+    // 当直线无法通过时，自动端应朝固定点选择另一侧，不改写端点模型。
+    let b = add_shape_bounds(&mut s, Rect::new(500.0, 420.0, 650.0, 540.0));
+    let c = add_shape_bounds(&mut s, Rect::new(620.0, 365.0, 900.0, 415.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: c,
+        direction: Point::new(-1.0, 1.0),
+    };
+    let auto = ArrowEndpoint::Bound(b);
+    let elements = s.doc().elements();
+    let (old, _) = elements
+        .arrow_points(auto, fixed)
+        .ok_or("应能解析原自动端点")?;
+    let updated = elements
+        .arrow_route(auto, fixed)
+        .ok_or("自动端应能调整出路线")?;
+    assert_eq!(updated.len(), 2);
+    assert_ne!(updated[0], old);
+    assert_eq!(updated[1], Point::new(620.0, 415.0));
+    Ok(())
+}
+
+#[test]
+fn new_arrows_share_a_visible_start_without_changing_the_existing_arrow() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 240.0, 450.0, 340.0));
+    let right = add_shape_bounds(&mut session, Rect::new(710.0, 240.0, 790.0, 340.0));
+    let top = add_shape_bounds(&mut session, Rect::new(360.0, 100.0, 440.0, 160.0));
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    let from = egui::pos2(450.0, 290.0);
+    let to = egui::pos2(400.0, 130.0);
+    frame(&ctx, &mut view, &mut session, Tool::Connect, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![button(to, false)],
+    );
+    let second = session.selection().ids()[0];
+    assert_ne!(second, first);
+    let shared = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    assert_eq!(
+        arrow_endpoints(&session, second),
+        (shared, ArrowEndpoint::Bound(top))
+    );
+    assert_eq!(
+        arrow_endpoints(&session, first),
+        (ArrowEndpoint::Bound(source), ArrowEndpoint::Bound(right))
+    );
+    session.execute(Command::Delete { ids: vec![first] });
+    assert_eq!(
+        arrow_endpoints(&session, second),
+        (shared, ArrowEndpoint::Bound(top))
+    );
 }
 
 #[test]
@@ -721,6 +929,7 @@ fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
     s.selection_mut().set(vec![a]);
     v.resizing = Some(resize::ResizeDraft {
         id: a,
+        kind: ShapeKind::Ellipse,
         original: Rect::new(100.0, 100.0, 244.0, 204.0),
         bounds: Rect::new(100.0, 100.0, 244.0, 300.0),
         handle: (0, 1),
@@ -1015,6 +1224,90 @@ fn long_creation_is_one_history_step_and_small_drag_has_minimum_size() {
 }
 
 #[test]
+fn circle_creation_and_eight_resize_handles_stay_square_while_ellipse_stretches()
+-> Result<(), &'static str> {
+    for kind in [ShapeKind::Circle, ShapeKind::Ellipse] {
+        for (h, vdir) in resize::HANDLES {
+            let ctx = egui::Context::default();
+            let mut v = CanvasView::new();
+            let mut s = Session::new();
+            let circle = kind == ShapeKind::Circle;
+            let a = egui::pos2(340.0, 230.0);
+            let b = a + egui::vec2(-140.0, 60.0);
+            frame(&ctx, &mut v, &mut s, Tool::Place(kind), vec![]);
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Place(kind),
+                vec![egui::Event::PointerMoved(a), button(a, true)],
+            );
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Place(kind),
+                vec![egui::Event::PointerMoved(b)],
+            );
+            let expected_height = if circle { 140.0 } else { 60.0 };
+            let initial = Rect::new(200.0, 230.0, 340.0, 230.0 + expected_height);
+            assert_eq!(
+                v.placement.as_ref().map(|draft| draft.bounds),
+                Some(initial),
+                "创建预览"
+            );
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Place(kind),
+                vec![button(b, false)],
+            );
+            let id = s.selection().ids()[0];
+            let bounds = |s: &Session| s.doc().elements().get(id).map(|element| element.bounds());
+            assert_eq!(bounds(&s), Some(initial), "释放后保存相同尺寸");
+            frame(&ctx, &mut v, &mut s, Tool::Select, vec![]);
+            let from = resize::handle_position(v.screen_rect(Pos2::ZERO, initial), (h, vdir));
+            let to = from + egui::vec2(60.0 * f32::from(h), 20.0 * f32::from(vdir));
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Select,
+                vec![egui::Event::PointerMoved(from), button(from, true)],
+            );
+            frame(
+                &ctx,
+                &mut v,
+                &mut s,
+                Tool::Select,
+                vec![egui::Event::PointerMoved(to)],
+            );
+            let resized = v.resizing.as_ref().ok_or("拖动手柄应生成拉伸预览")?.bounds;
+            if circle {
+                let side = if h == 0 { 160.0 } else { 200.0 };
+                assert_eq!((resized.width(), resized.height()), (side, side));
+                assert_eq!(
+                    resize::handle_position(v.screen_rect(Pos2::ZERO, resized), (-h, -vdir)),
+                    resize::handle_position(v.screen_rect(Pos2::ZERO, initial), (-h, -vdir))
+                );
+            } else {
+                assert_eq!(
+                    resized,
+                    initial.resized((h, vdir), 60.0 * f64::from(h), 20.0 * f64::from(vdir), 32.0)
+                );
+            }
+            assert_eq!(bounds(&s), Some(initial), "预览不写文档");
+            frame(&ctx, &mut v, &mut s, Tool::Select, vec![button(to, false)]);
+            assert_eq!(bounds(&s), Some(resized));
+            s.undo();
+            assert_eq!(bounds(&s), Some(initial));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn arrow_can_be_drawn_on_empty_canvas_and_moved_as_one_history_step() {
     let ctx = egui::Context::default();
     let mut v = CanvasView::new();
@@ -1071,6 +1364,106 @@ fn arrow_can_be_drawn_on_empty_canvas_and_moved_as_one_history_step() {
     assert!(s.doc().is_empty());
     s.redo();
     assert_eq!(lineto_render::build(s.doc(), &[]), display);
+}
+
+#[test]
+fn bound_arrow_body_drag_moves_both_ends_and_undo_restores_bindings() -> Result<(), &'static str> {
+    for bind_both in [false, true] {
+        let ctx = egui::Context::default();
+        let mut v = CanvasView::new();
+        let mut s = Session::new();
+        let a = add_shape(&mut s, ShapeKind::Rect, 100.0);
+        let b = add_shape(&mut s, ShapeKind::Rect, 480.0);
+        let start = ArrowEndpoint::Bound(a);
+        let end = if bind_both {
+            ArrowEndpoint::Bound(b)
+        } else {
+            ArrowEndpoint::Free(Point::new(460.0, 132.0))
+        };
+        s.execute(Command::AddArrow {
+            start,
+            end,
+            style: Style::default(),
+        });
+        let id = s.selection().ids()[0];
+        let (a0, b0) = s
+            .doc()
+            .elements()
+            .arrow_points(start, end)
+            .ok_or("绑定箭头应有可见端点")?;
+        let original = s.doc().clone();
+        let mid = egui::pos2(350.0, 132.0);
+        let moved = mid + egui::vec2(35.0, 100.0);
+        let finish = mid + egui::vec2(40.0, 120.0);
+        let step =
+            |v: &mut CanvasView, s: &mut Session, events| frame(&ctx, v, s, Tool::Select, events);
+        step(&mut v, &mut s, vec![]);
+        step(
+            &mut v,
+            &mut s,
+            vec![egui::Event::PointerMoved(mid), button(mid, true)],
+        );
+        step(&mut v, &mut s, vec![button(mid, false)]);
+        assert_eq!(s.selection().ids(), &[id]);
+        assert_eq!(
+            s.doc().elements().iter().collect::<Vec<_>>(),
+            original.elements().iter().collect::<Vec<_>>(),
+            "单击不解绑"
+        );
+        step(&mut v, &mut s, vec![button(mid, true)]);
+        step(&mut v, &mut s, vec![egui::Event::PointerMoved(moved)]);
+        let preview = |q: Point| ArrowEndpoint::Free(Point::new(q.x + 35.0, q.y + 100.0));
+        assert_eq!(v.arrow_preview(), Some((id, (preview(a0), preview(b0)))));
+        step(&mut v, &mut s, vec![key_event(egui::Key::Escape)]);
+        step(&mut v, &mut s, vec![button(moved, false)]);
+        assert_eq!(arrow_endpoints(&s, id), (start, end));
+        assert!(v.arrow_preview().is_none());
+        step(
+            &mut v,
+            &mut s,
+            vec![egui::Event::PointerMoved(mid), button(mid, true)],
+        );
+        step(&mut v, &mut s, vec![egui::Event::PointerMoved(moved)]);
+        step(
+            &mut v,
+            &mut s,
+            vec![egui::Event::PointerMoved(mid), button(mid, false)],
+        );
+        assert_eq!(arrow_endpoints(&s, id), (start, end), "移回原位不解绑");
+        step(&mut v, &mut s, vec![button(mid, true)]);
+        step(&mut v, &mut s, vec![egui::Event::PointerMoved(moved)]);
+        assert_eq!(
+            s.doc().elements().iter().collect::<Vec<_>>(),
+            original.elements().iter().collect::<Vec<_>>(),
+            "拖动预览不能提前解绑"
+        );
+        step(
+            &mut v,
+            &mut s,
+            vec![egui::Event::PointerMoved(finish), button(finish, false)],
+        );
+        let offset = |q: Point| ArrowEndpoint::Free(Point::new(q.x + 40.0, q.y + 120.0));
+        assert_eq!(arrow_endpoints(&s, id), (offset(a0), offset(b0)));
+        for shape in [a, b] {
+            assert_eq!(
+                s.doc().elements().get(shape),
+                original.elements().get(shape)
+            );
+        }
+        let detached = s.doc().clone();
+        s.undo();
+        assert_eq!(
+            s.doc().elements().iter().collect::<Vec<_>>(),
+            original.elements().iter().collect::<Vec<_>>(),
+            "一步撤销恢复位置和绑定"
+        );
+        s.redo();
+        assert_eq!(
+            s.doc().elements().iter().collect::<Vec<_>>(),
+            detached.elements().iter().collect::<Vec<_>>()
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -1197,7 +1590,7 @@ fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
     });
     assert_eq!(visible(&s).map(|v| v.1), Some(p(270.0, 132.0)));
     assert!(
-        matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Arrow{end:ArrowEndpoint::Bound(target),..}) if *target==shape)
+        matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(ElementKind::Arrow{end:ArrowEndpoint::Fixed { target, .. },..}) if *target==shape)
     );
     s.execute(Command::Delete { ids: vec![shape] });
     assert!(s.doc().is_empty());
@@ -1215,6 +1608,36 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
     assert_eq!(inside, Some(ArrowEndpoint::Bound(shape)));
     let outside = v.arrow_endpoint_at(&s, 262.0, 132.0, None);
     assert!(matches!(outside, Some(ArrowEndpoint::Free(_))));
+
+    for zoom in [0.5, 1.0, 2.0] {
+        let mut view = CanvasView::new();
+        view.zoom = zoom;
+        let mut source = Session::new();
+        source.execute(Command::AddShape {
+            kind: ShapeKind::Circle,
+            bounds: Rect::new(0.0, 0.0, 200.0, 200.0),
+            style: Style::default(),
+        });
+        let id = source.selection().ids()[0];
+        let corner = Point::new(5.0, 5.0);
+        assert_eq!(
+            view.arrow_endpoint_at(&source, corner.x, corner.y, None),
+            Some(ArrowEndpoint::Free(corner))
+        );
+        assert_eq!(
+            view.edited_arrow_endpoint_at(&source, corner, ElementId(999)),
+            Some(ArrowEndpoint::Free(corner))
+        );
+        let near_edge = Point::new(200.0 + 10.0 / zoom, 100.0);
+        assert_eq!(
+            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y, None),
+            Some(ArrowEndpoint::Bound(id))
+        );
+        assert!(
+            matches!(view.edited_arrow_endpoint_at(&source, near_edge, ElementId(999)),
+            Some(ArrowEndpoint::Fixed { target, .. }) if target == id)
+        );
+    }
 }
 
 fn shape_bounds(session: &Session, id: ElementId) -> Rect {

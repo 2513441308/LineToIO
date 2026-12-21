@@ -1,6 +1,6 @@
 //! 固定屏幕尺寸的八点手柄与只读文档上的尺寸草稿。
 use egui::{CursorIcon, Pos2};
-use lineto_doc::ElementId;
+use lineto_doc::{ElementId, ShapeKind};
 use lineto_geom::Rect;
 
 pub(super) const HANDLES: [(i8, i8); 8] = [
@@ -45,6 +45,7 @@ pub(super) fn cursor(h: (i8, i8)) -> CursorIcon {
 #[derive(Debug)]
 pub(super) struct ResizeDraft {
     pub id: ElementId,
+    pub kind: ShapeKind,
     pub original: Rect,
     pub bounds: Rect,
     pub handle: (i8, i8),
@@ -52,8 +53,41 @@ pub(super) struct ResizeDraft {
 }
 impl ResizeDraft {
     pub fn update(&mut self, x: f64, y: f64) {
-        self.bounds = self
-            .original
-            .resized(self.handle, x - self.start.0, y - self.start.1, 32.0);
+        let (dx, dy) = (x - self.start.0, y - self.start.1);
+        let original = self.original;
+        if self.kind != ShapeKind::Circle {
+            self.bounds = original.resized(self.handle, dx, dy, 32.0);
+            return;
+        }
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let (h, v) = self.handle;
+        let horizontal = dx * f64::from(h);
+        let vertical = dy * f64::from(v);
+        if horizontal == 0.0 && vertical == 0.0 {
+            self.bounds = original;
+            return;
+        }
+        // 角点按位移较大的轴决定直径，固定对角；边点固定对边中点。
+        let side = if v == 0 || (h != 0 && horizontal.abs() >= vertical.abs()) {
+            original.width() + horizontal
+        } else {
+            original.height() + vertical
+        }
+        .max(32.0);
+        let axis = |min, max, handle| match handle {
+            -1 => (max - side, max),
+            1 => (min, min + side),
+            _ => {
+                let center = min * 0.5 + max * 0.5;
+                (center - side * 0.5, center + side * 0.5)
+            }
+        };
+        let (left, right) = axis(original.min_x, original.max_x, h);
+        let (top, bottom) = axis(original.min_y, original.max_y, v);
+        if [left, right, top, bottom].into_iter().all(f64::is_finite) {
+            self.bounds = Rect::new(left, top, right, bottom);
+        }
     }
 }

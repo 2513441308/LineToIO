@@ -2,9 +2,50 @@
 use super::*;
 
 /// 吸附阈值：屏幕距离，不随缩放变化；只对最近候选生效。
-const ARROW_SNAP_RADIUS: f32 = 14.0;
+const ARROW_SNAP_RADIUS: f64 = 14.0;
 
 impl CanvasView {
+    /// 优先复用靠近指针的既有起点，而不建立箭头之间的依赖。
+    pub(super) fn shared_arrow_start(
+        &self,
+        session: &Session,
+        point: Point,
+    ) -> Option<(ArrowEndpoint, Point)> {
+        let elements = session.doc().elements();
+        let radius = 8.0 / self.zoom;
+        let mut best = None::<(f64, ArrowEndpoint, Point)>;
+        for element in elements.iter_rev() {
+            let ElementKind::Arrow { start, end, .. } = element.kind else {
+                continue;
+            };
+            // 先以文档端点粗筛；只有可能命中时才计算绕行路线。
+            let Some((actual, _)) = elements.arrow_points(start, end) else {
+                continue;
+            };
+            if actual.distance(point) > radius && !matches!(start, ArrowEndpoint::Bound(_)) {
+                continue;
+            }
+            let Some(visible) = elements
+                .arrow_route(start, end)
+                .and_then(|route| route.first().copied())
+            else {
+                continue;
+            };
+            let distance = visible.distance(point);
+            if distance > radius || best.is_some_and(|(old, ..)| distance >= old) {
+                continue;
+            }
+            let shared = match start {
+                ArrowEndpoint::Bound(id) => elements.fixed_endpoint_at(id, visible),
+                other => Some(other),
+            };
+            if let Some(shared) = shared {
+                best = Some((distance, shared, visible));
+            }
+        }
+        best.map(|(_, endpoint, visible)| (endpoint, visible))
+    }
+
     pub(super) fn arrow_endpoint_at(
         &self,
         session: &Session,
@@ -12,67 +53,43 @@ impl CanvasView {
         y: f64,
         ignore: Option<ElementId>,
     ) -> Option<ArrowEndpoint> {
-        if let Some(id) = self.snap_shape_at(session, x, y) {
-            Some(ArrowEndpoint::Bound(id))
-        } else if self
-            .hit_test(session, x, y)
-            .is_none_or(|id| Some(id) == ignore)
-        {
-            Some(ArrowEndpoint::Free(lineto_geom::Point::new(x, y)))
-        } else {
-            None
-        }
+        self.endpoint_at(session, Point::new(x, y), ignore, false)
     }
-    /// 在屏幕阈值内找最近形状；形状内部直接吸附，外部只吸附中心或边界点。
-    pub(super) fn snap_shape_at(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
-        let (px, py) = self.to_screen(x, y);
-        let pointer = egui::pos2(px as f32, py as f32);
-        let mut best: Option<(f32, ElementId, Pos2)> = None;
-        for element in session.doc().elements().iter_rev() {
-            let ElementKind::Shape { bounds, .. } = &element.kind else {
-                continue;
+
+    pub(super) fn edited_arrow_endpoint_at(
+        &self,
+        session: &Session,
+        point: Point,
+        arrow: ElementId,
+    ) -> Option<ArrowEndpoint> {
+        self.endpoint_at(session, point, Some(arrow), true)
+    }
+
+    fn endpoint_at(
+        &self,
+        session: &Session,
+        point: Point,
+        ignore: Option<ElementId>,
+        fixed: bool,
+    ) -> Option<ArrowEndpoint> {
+        let elements = session.doc().elements();
+        if let Some(id) = self.snap_shape_at(session, point) {
+            return if fixed {
+                elements.fixed_endpoint_at(id, point)
+            } else {
+                Some(ArrowEndpoint::Bound(id))
             };
-            let rect = self.screen_rect(egui::Pos2::ZERO, *bounds);
-            if rect.contains(pointer) {
-                return Some(element.id);
-            }
-            let candidates = [
-                rect.center(),
-                rect.left_center(),
-                rect.right_center(),
-                rect.center_top(),
-                rect.center_bottom(),
-            ];
-            for candidate in candidates {
-                let distance = candidate.distance(pointer);
-                if distance <= ARROW_SNAP_RADIUS && best.is_none_or(|(old, _, _)| distance < old) {
-                    best = Some((distance, element.id, candidate));
-                }
-            }
         }
-        best.map(|(_, id, _)| id)
+        self.hit_test(session, point.x, point.y)
+            .and_then(|id| elements.get(id))
+            .is_none_or(|element| Some(element.id) == ignore || element.is_shape())
+            .then_some(ArrowEndpoint::Free(point))
     }
-    fn snap_marker_point(&self, session: &Session, x: f64, y: f64) -> Option<(ElementId, Pos2)> {
-        let (px, py) = self.to_screen(x, y);
-        let pointer = egui::pos2(px as f32, py as f32);
-        let id = self.snap_shape_at(session, x, y)?;
-        let element = session.doc().elements().get(id)?;
-        let rect = self.screen_rect(egui::Pos2::ZERO, element.bounds());
-        if rect.contains(pointer) {
-            return Some((id, pointer));
-        }
-        let candidates = [
-            rect.center(),
-            rect.left_center(),
-            rect.right_center(),
-            rect.center_top(),
-            rect.center_bottom(),
-        ];
-        candidates
-            .into_iter()
-            .min_by(|a, b| a.distance(pointer).total_cmp(&b.distance(pointer)))
-            .map(|p| (id, p))
+
+    fn snap_shape_at(&self, session: &Session, point: Point) -> Option<ElementId> {
+        lineto_engine::snap_shape_at(session.doc(), point, ARROW_SNAP_RADIUS / self.zoom)
     }
+
     pub(super) fn draw_snap_marker(
         &self,
         painter: &egui::Painter,
@@ -82,10 +99,63 @@ impl CanvasView {
     ) {
         let local = pointer - origin;
         let (x, y) = self.to_doc(local.x as f64, local.y as f64);
-        let Some((_, marker)) = self.snap_marker_point(session, x, y) else {
+        if self.connecting_from.is_none()
+            && let Some((_, point)) = self.shared_arrow_start(session, Point::new(x, y))
+        {
+            let (x, y) = self.to_screen(point.x, point.y);
+            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
+            return;
+        }
+        let point = Point::new(x, y);
+        let elements = session.doc().elements();
+        let Some(id) = self.snap_shape_at(session, point) else {
             return;
         };
-        let center = origin + marker.to_vec2();
+        let marker = if let Some(start) = self.connecting_from {
+            elements
+                .arrow_route(start, ArrowEndpoint::Bound(id))
+                .and_then(|route| route.last().copied())
+        } else {
+            elements.fixed_endpoint_at(id, point).and_then(|endpoint| {
+                let ArrowEndpoint::Fixed { target, direction } = endpoint else {
+                    return None;
+                };
+                elements.fixed_endpoint_point(target, direction)
+            })
+        };
+        if let Some(marker) = marker {
+            let (x, y) = self.to_screen(marker.x, marker.y);
+            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
+        }
+    }
+
+    pub(super) fn draw_edited_endpoint_snap_marker(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        session: &Session,
+    ) {
+        let Some(draft) = self.arrow_edit.as_ref().filter(|draft| draft.valid) else {
+            return;
+        };
+        let (start, end) = draft.endpoints;
+        let editing = if draft.editing_start { start } else { end };
+        if editing.binding().is_none() {
+            return;
+        }
+        if let Some(route) = session.doc().elements().arrow_route(start, end)
+            && let Some(p) = if draft.editing_start {
+                route.first()
+            } else {
+                route.last()
+            }
+        {
+            let (x, y) = self.to_screen(p.x, p.y);
+            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
+        }
+    }
+
+    fn paint_snap_marker(&self, painter: &egui::Painter, center: Pos2) {
         let color = color32(self.theme.palette.selection);
         painter.circle_stroke(center, 7.0, Stroke::new(1.5, color));
         painter.circle_filled(center, 2.0, color);
@@ -101,8 +171,8 @@ impl CanvasView {
         let ElementKind::Arrow { start, end, .. } = e.kind else {
             return None;
         };
-        let (a, b) = session.doc().elements().arrow_points(start, end)?;
-        for (editing_start, p) in [(true, a), (false, b)] {
+        let route = session.doc().elements().arrow_route(start, end)?;
+        for (editing_start, p) in [(true, route.first()?), (false, route.last()?)] {
             let (x, y) = self.to_screen(p.x, p.y);
             let screen = origin + egui::vec2(x as f32, y as f32);
             if screen.distance(pointer) <= 7.0 {
@@ -135,14 +205,13 @@ impl CanvasView {
             return;
         };
         let (start, end) = self
-            .arrow_edit
-            .as_ref()
-            .filter(|d| d.id == e.id && d.valid)
-            .map_or((start, end), |d| d.endpoints);
-        let Some((a, b)) = session.doc().elements().arrow_points(start, end) else {
+            .arrow_preview()
+            .filter(|(id, _)| *id == e.id)
+            .map_or((start, end), |(_, endpoints)| endpoints);
+        let Some(route) = session.doc().elements().arrow_route(start, end) else {
             return;
         };
-        for p in [a, b] {
+        for p in route.first().into_iter().chain(route.last()) {
             let (x, y) = self.to_screen(p.x, p.y);
             let p = origin + egui::vec2(x as f32, y as f32);
             painter.circle(

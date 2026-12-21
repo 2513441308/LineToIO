@@ -67,16 +67,24 @@ impl ElementStore {
         Some(removed)
     }
 
+    /// 单个元素的实际可见包围盒（含箭头绕行段）。
+    pub fn visible_bounds(&self, element: &Element) -> Option<lineto_geom::Rect> {
+        match element.kind {
+            crate::ElementKind::Arrow { start, end, .. } => self
+                .arrow_route(start, end)?
+                .into_iter()
+                .map(|p| lineto_geom::Rect::from_points(p, p))
+                .reduce(lineto_geom::Rect::union),
+            _ => Some(element.bounds()),
+        }
+    }
+
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
-        let mut bounds = self.items.iter().filter_map(|element| match &element.kind {
-            crate::ElementKind::Shape { bounds, .. } | crate::ElementKind::Text { bounds, .. } => {
-                Some(*bounds)
-            }
-            crate::ElementKind::Arrow { start, end, .. } => self
-                .arrow_points(*start, *end)
-                .map(|(a, b)| lineto_geom::Rect::from_points(a, b)),
-        });
+        let mut bounds = self
+            .items
+            .iter()
+            .filter_map(|element| self.visible_bounds(element));
         let first = bounds.next()?;
         Some(bounds.fold(first, |acc, rect| acc.union(rect)))
     }

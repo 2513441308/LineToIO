@@ -170,16 +170,21 @@ impl Default for Style {
     }
 }
 
-/// 箭头端点：自由坐标或绑定形状。绑定端随轮廓移动，不缓存过时像素。
+/// 箭头端点：自由坐标、自动绑定或形状局部方向上的固定绑定。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ArrowEndpoint {
     Free(Point),
     Bound(ElementId),
+    /// `direction` 是形状局部坐标中从中心指向轮廓的方向，不是屏幕坐标。
+    Fixed {
+        target: ElementId,
+        direction: Point,
+    },
 }
 impl ArrowEndpoint {
     pub fn binding(self) -> Option<ElementId> {
         match self {
-            Self::Bound(id) => Some(id),
+            Self::Bound(id) | Self::Fixed { target: id, .. } => Some(id),
             Self::Free(_) => None,
         }
     }
@@ -271,7 +276,7 @@ impl Element {
             ElementKind::Arrow { start, end, .. } => {
                 let point = |e: &ArrowEndpoint| match e {
                     ArrowEndpoint::Free(p) => *p,
-                    ArrowEndpoint::Bound(_) => Point::ORIGIN,
+                    ArrowEndpoint::Bound(_) | ArrowEndpoint::Fixed { .. } => Point::ORIGIN,
                 };
                 Rect::from_points(point(start), point(end))
             }

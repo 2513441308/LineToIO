@@ -69,8 +69,8 @@ pub enum Command {
     },
     /// 粘贴一批完整元素，整体偏移后分配新标识。
     ///
-    /// 元素内部的箭头绑定会按 `remap` 改指向新标识，指向粘贴集合之外的
-    /// 端点退化为自由坐标，避免粘贴出悬空引用。
+    /// 集合内的绑定换成新标识。集合外的端点需由 `Session::copy_elements`
+    /// 预先转换为源图中的可见坐标。
     Paste {
         elements: Vec<lineto_doc::Element>,
         dx: f64,

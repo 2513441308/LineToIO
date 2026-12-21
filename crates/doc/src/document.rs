@@ -26,7 +26,12 @@ impl Document {
     }
 
     pub fn alloc_id(&mut self) -> ElementId {
-        self.ids.alloc()
+        loop {
+            let id = self.ids.alloc();
+            if self.elements.get(id).is_none() {
+                return id;
+            }
+        }
     }
 
     /// 载入已有元素后推进标识分配器，防止新元素复用文件里的编号。
