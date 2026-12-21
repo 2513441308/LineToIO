@@ -331,6 +331,15 @@ fn legacy_system_names(family: &FontFamily) -> &[&str] {
     }
 }
 
+// Only the picker is filtered. The full catalog also resolves fonts from existing documents.
+const COMMON_SYSTEM_FAMILIES: [&[&str]; 5] = [
+    &["Microsoft YaHei", "微软雅黑"],
+    &["SimSun", "宋体"],
+    &["SimHei", "黑体"],
+    &["KaiTi", "KaiTi_GB2312", "楷体"],
+    &["Arial"],
+];
+
 type Aliases = Arc<HashMap<FontFamily, String>>;
 fn aliases_id() -> egui::Id {
     egui::Id::new("lineto-font-aliases")
@@ -621,12 +630,20 @@ impl FontLoader {
     }
 
     pub fn picker_choices(&self) -> FontChoices {
-        let (bundled, system) = self.entries.split_at(self.bundled_count);
-        let families =
-            |entries: &[catalog::Entry]| entries.iter().map(|entry| entry.family.clone()).collect();
         FontChoices {
-            bundled: families(bundled),
-            system: families(system),
+            bundled: self.entries[..self.bundled_count]
+                .iter()
+                .map(|entry| entry.family.clone())
+                .collect(),
+            system: COMMON_SYSTEM_FAMILIES
+                .iter()
+                .filter_map(|aliases| {
+                    aliases.iter().find_map(|name| {
+                        let &index = self.index.get(&catalog::normalized(name))?;
+                        (index >= self.bundled_count).then(|| self.entries[index].family.clone())
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -664,13 +681,6 @@ impl FontLoader {
 
     pub fn request_bold(&mut self, family: &FontFamily, ctx: &egui::Context) {
         self.request_face(family, true, ctx);
-    }
-
-    // Hover is speculative: never queue a backlog from rows passing under the mouse.
-    pub fn prewarm(&mut self, family: &FontFamily, ctx: &egui::Context) {
-        if self.reading.is_none() {
-            self.request(family, ctx);
-        }
     }
 
     fn request_face(&mut self, family: &FontFamily, bold: bool, ctx: &egui::Context) {
@@ -1031,6 +1041,7 @@ mod tests {
         let grouped = loader.picker_choices();
         assert_eq!(grouped.bundled.len(), 9);
         assert!(grouped.system.contains(&arial));
+        assert!(grouped.system.len() <= 5);
         let mut symbols = Vec::new();
         for (name, file) in [
             ("Symbol", "symbol.ttf"),
@@ -1042,7 +1053,8 @@ mod tests {
                 .any(|dir| dir.join(file).is_file())
             {
                 let family = FontFamily::Installed(name.into());
-                assert!(grouped.system.contains(&family), "missing {name}");
+                assert!(!grouped.system.contains(&family));
+                assert!(loader.choices().contains(&family), "missing {name}");
                 assert!(!loader.is_loaded(&family), "discovery must not load {name}");
                 loader.request(&family, &ctx);
                 assert!(wait_loaded(&mut loader, &ctx, &family));
@@ -1259,7 +1271,7 @@ mod tests {
         );
     }
     #[test]
-    fn startup_reads_one_font_and_hover_preload_is_deduplicated() {
+    fn startup_reads_one_font_and_explicit_load_is_deduplicated() {
         let ctx = egui::Context::default();
         let mut fonts = FontLoader::install(&ctx);
         assert_eq!(

@@ -61,6 +61,8 @@ pub struct CanvasView {
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
     pub(crate) overlay_input_blocked: bool,
+    pub(crate) blank_clicked: bool,
+    pub(crate) confirm_tool_style_on_blank: bool,
     /// 普通形状拖动草稿：只改本地状态，释放时一次提交。
     shape_drag: Option<shape_drag::ShapeDragDraft>,
     /// 正在拖动文字元素时，鼠标上一帧的文档坐标。
@@ -121,6 +123,8 @@ impl CanvasView {
             text_editor: Default::default(),
             text_input_blocked: false,
             overlay_input_blocked: false,
+            blank_clicked: false,
+            confirm_tool_style_on_blank: false,
             shape_drag: None,
             dragging: None,
             marquee: None,
@@ -308,6 +312,7 @@ impl CanvasView {
             self.last_pointer = None;
         }
         let viewport = ui.available_rect_before_wrap();
+        self.blank_clicked = false;
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
@@ -341,6 +346,21 @@ impl CanvasView {
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
             self.draw_elements(&painter, origin, session);
+            if top_layer_owns_pointer
+                && response.clicked_by(egui::PointerButton::Primary)
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let p = pos - origin;
+                let (x, y) = self.to_doc(p.x as f64, p.y as f64);
+                if self.hit_test(session, x, y).is_none()
+                    && self
+                        .text_editor
+                        .bounds()
+                        .is_none_or(|b| !b.contains(Point::new(x, y)))
+                {
+                    self.text_editor.request(text_editor::TextAction::Accept);
+                }
+            }
             self.show_text_editor(ui.ctx(), session, origin);
             return;
         }
@@ -702,11 +722,14 @@ impl CanvasView {
                 && !self.suppress_click
                 && !self.cancel_placement_until_release
             {
+                let hit = self.hit_test(session, doc_x, doc_y);
+                self.blank_clicked = hit.is_none();
                 match toolbar.active {
-                    Tool::Select => match self.hit_test(session, doc_x, doc_y) {
+                    Tool::Select => match hit {
                         Some(id) => session.selection_mut().set(vec![id]),
                         None => session.selection_mut().clear(),
                     },
+                    Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
                     Tool::Place(kind) => {
                         let (w, h) = kind.default_size();
                         let bounds = Rect::new(

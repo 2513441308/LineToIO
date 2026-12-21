@@ -245,16 +245,7 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
         center.is_some_and(|p| (p - pos).length() < 1.0),
         "真实入口文字应在椭圆中央: {center:?}"
     );
-    let done = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "完成" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
+    let done = egui::pos2(760.0, 520.0);
     out.drop_without_applying_deltas();
     for pressed in [true, false] {
         run(
@@ -271,7 +262,7 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
         )
         .drop_without_applying_deltas();
     }
-    assert!(!app.canvas.text_editor.is_open(), "完成按钮坐标 {done:?}");
+    assert!(!app.canvas.text_editor.is_open(), "空白点击坐标 {done:?}");
     assert!(
         matches!(app.session.doc().elements().get(id).map(|e|&e.kind),Some(lineto_doc::ElementKind::Shape{text,..}) if text=="中文居中\nEnglish")
     );
@@ -388,133 +379,67 @@ fn opened_legacy_inline_styles_request_their_bundled_faces()
 }
 
 #[test]
-fn font_picker_lives_in_panel_and_applies_only_the_selected_target() {
+fn font_picker_is_only_in_text_editing_and_commits_once_on_blank_click() {
+    use lineto_doc::{FontFamily, Style};
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
     app.session.execute(lineto_engine::Command::AddShape {
         kind: ShapeKind::Rect,
         bounds: lineto_geom::Rect::new(360.0, 180.0, 560.0, 320.0),
-        style: lineto_doc::Style::default(),
+        style: Style::default(),
     });
     let id = app.session.selection().ids()[0];
-    let run = |app: &mut LineToIoApp, events| {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1100.0, 720.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.show_contents(ui),
-        )
-    };
-    let click = |app: &mut LineToIoApp, p: egui::Pos2| {
-        for pressed in [true, false] {
-            run(
-                app,
-                vec![
-                    egui::Event::PointerMoved(p),
-                    egui::Event::PointerButton {
-                        pos: p,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            )
-            .drop_without_applying_deltas();
-        }
-    };
     for _ in 0..3 {
-        run(&mut app, vec![]).drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let labels: Vec<_> = out
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        labels.iter().any(|s| s == "字体"),
-        "面板必须常驻字体区: {labels:?}"
-    );
-    assert!(labels.iter().any(|s| s == "粗体"), "面板必须能切字重");
-    assert!(
-        !labels.iter().any(|s| s == "选择字体"),
-        "当前字体行本身就是选择器，不应再有重复按钮: {labels:?}"
-    );
-    let open = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Noto Sans SC" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    for label in ["字体", "应用", "取消", "文字设置"] {
+        assert!(!out.shapes.iter().any(|x| matches!(&x.shape,
+            egui::Shape::Text(t) if t.galley.text() == label)));
+    }
     out.drop_without_applying_deltas();
-    click(&mut app, open);
-    let mut out = run(&mut app, vec![]);
+    let center = egui::pos2(460.0, 250.0);
+    workspace_click(&ctx, &mut app, center);
+    assert!(!app.canvas.text_editor.is_open());
+    workspace_click(&ctx, &mut app, center);
+    assert!(app.canvas.text_editor.is_open());
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = workspace_frame(&ctx, &mut app, vec![]);
+    assert!(!out.shapes.iter().any(|x| matches!(&x.shape,
+        egui::Shape::Text(t) if matches!(t.galley.text(), "描边" | "填充" | "应用" | "取消" | "完成"))));
     out.textures_delta.clear();
-    let song = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Noto Serif SC" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
-    assert!(song.x > 0.0, "候选列表里应有宋体");
     out.drop_without_applying_deltas();
-    click(&mut app, song);
-    assert!(
+    let picker = workspace_label(&ctx, &mut app, "Noto Sans SC");
+    workspace_click(&ctx, &mut app, picker);
+    let serif = workspace_label(&ctx, &mut app, "Noto Serif SC");
+    workspace_click(&ctx, &mut app, serif);
+    assert!(app.canvas.text_editor.is_open());
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| &e.style),
+        Some(&Style::default())
+    );
+    workspace_click(&ctx, &mut app, egui::pos2(800.0, 500.0));
+    assert!(!app.canvas.text_editor.is_open());
+    assert_eq!(
         app.session
             .doc()
             .elements()
             .get(id)
-            .is_some_and(|e| e.style.font_family == lineto_doc::FontFamily::Sans),
-        "字体选择仍是草稿"
+            .map(|e| e.style.font_family.clone()),
+        Some(FontFamily::Installed("Noto Serif SC".into()))
     );
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let apply = out
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "应用" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .max_by(|a, b| a.x.total_cmp(&b.x))
-        .unwrap_or(egui::pos2(-100.0, -100.0));
-    out.drop_without_applying_deltas();
-    click(&mut app, apply);
-    assert!(app.session.doc().elements().get(id).is_some_and(
-        |e| e.style.font_family == lineto_doc::FontFamily::Installed("Noto Serif SC".into())
-    ));
     app.session.undo();
-    assert!(
-        app.session
-            .doc()
-            .elements()
-            .get(id)
-            .is_some_and(|e| e.style.font_family == lineto_doc::FontFamily::Sans)
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| &e.style),
+        Some(&Style::default())
     );
 }
 
 #[test]
-fn property_footer_remains_visible_at_minimum_window_size() {
+fn property_card_stays_clear_of_bottom_controls_at_minimum_window_size() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.toolbar.active = Tool::Place(ShapeKind::Rect);
@@ -529,34 +454,12 @@ fn property_footer_remains_visible_at_minimum_window_size() {
         )
         .drop_without_applying_deltas();
     }
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        },
-        |ui| app.show_contents(ui),
-    );
-    out.textures_delta.clear();
-    for text in ["应用", "取消"] {
-        let r = out.shapes.iter().find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == text => {
-                Some(t.galley.rect.translate(t.pos.to_vec2()))
-            }
-            _ => None,
-        });
-        assert!(
-            r.is_some_and(|r| screen.contains_rect(r) && r.max.y < 360.0),
-            "最小窗口不能把 {text} 藏在滚动区外: {r:?}"
-        );
-        // 面板底边必须停在底部工具条预留带之上，否则会盖住缩放胶囊与撤销按钮。
-        let bottom_limit = screen.height() - crate::style_editor::BOTTOM_BAR_RESERVE;
-        assert!(
-            r.is_some_and(|r| r.max.y < bottom_limit),
-            "{text} 压到了底部工具条上: {r:?}"
-        );
-    }
-    out.drop_without_applying_deltas();
+    let panel = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")));
+    assert!(panel.is_some_and(
+        |r| r.bottom() <= screen.bottom() - crate::style_editor::BOTTOM_BAR_RESERVE + 0.5
+    ));
 }
+
 #[test]
 fn inline_editing_keeps_font_picker_reachable() {
     let ctx = egui::Context::default();
@@ -819,8 +722,7 @@ fn arrow_group_right_click_picks_head_style_and_property_panel_sets_line_style_a
         assert!(p.x > 0.0, "箭头面板应提供 {label}");
         click(&mut app, p, egui::PointerButton::Primary);
     }
-    let apply = workspace_label(&ctx, &mut app, "应用");
-    workspace_click(&ctx, &mut app, apply);
+    workspace_click(&ctx, &mut app, egui::pos2(810.0, 540.0));
     let style = app.tool_styles.get(Tool::Connect);
     assert_eq!(style.arrow_head, lineto_doc::ArrowHead::Both);
     assert_eq!(style.stroke_style, lineto_doc::StrokeStyle::Dashed);
@@ -1063,8 +965,7 @@ fn new_tool_defaults_apply_to_created_object_without_changing_old_selection() {
         1.5,
         "未应用仍是草稿"
     );
-    let apply = workspace_label(&ctx, &mut app, "应用");
-    workspace_click(&ctx, &mut app, apply);
+    workspace_click(&ctx, &mut app, egui::pos2(810.0, 540.0));
     assert_eq!(
         app.tool_styles
             .get(Tool::Place(ShapeKind::Rect))
@@ -1274,10 +1175,9 @@ pub(super) fn painted_shapes(out: &egui::FullOutput) -> Vec<&egui::Shape> {
 /// 复现过的缺陷：候选列表向下展开盖住页脚，那一下点击落在字体行上，
 /// 只改了字体草稿、应用没有执行，用户看到的就是「应用完全不起作用」。
 #[test]
-fn apply_commits_fill_while_font_popup_was_open() {
+fn blank_click_commits_shape_appearance_as_one_undo_step() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
-    app.ensure_fonts(&ctx);
     app.session.execute(lineto_engine::Command::AddShape {
         kind: ShapeKind::Rect,
         bounds: lineto_geom::Rect::new(360.0, 180.0, 560.0, 320.0),
@@ -1287,119 +1187,55 @@ fn apply_commits_fill_while_font_popup_was_open() {
     for _ in 0..3 {
         workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    // 改填充色：取填充行（y > 300）的绿色块。
-    let out = workspace_frame(&ctx, &mut app, vec![]);
-    let fill_green = painted_shapes(&out)
-        .into_iter()
-        .filter_map(|s| match s {
-            egui::Shape::Rect(r)
-                if {
-                    let [rr, gg, bb, _] = r.fill.to_srgba_unmultiplied();
-                    (rr, gg, bb) == (30, 135, 80) && r.rect.center().y > 300.0
-                } =>
-            {
-                Some(r.rect.center())
-            }
-            _ => None,
-        })
-        .next();
-    out.drop_without_applying_deltas();
-    if let Some(g) = fill_green {
-        workspace_click(&ctx, &mut app, g);
-    }
-    // 打开字体候选，再直接点应用。
-    let out = workspace_frame(&ctx, &mut app, vec![]);
-    let open = out.shapes.iter().find_map(|c| match &c.shape {
-        egui::Shape::Text(t) if t.galley.text() == "Noto Sans SC" => {
-            Some(t.pos + t.galley.rect.center().to_vec2())
-        }
-        _ => None,
-    });
-    out.drop_without_applying_deltas();
-    if let Some(p) = open {
-        workspace_click(&ctx, &mut app, p);
-    }
-    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-    let out = workspace_frame(&ctx, &mut app, vec![]);
-    let apply = out
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "应用" => {
-                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
-            }
-            _ => None,
-        })
-        .max_by(|a, b| a.x.total_cmp(&b.x));
-    out.drop_without_applying_deltas();
-    if let Some(a) = apply {
-        workspace_click(&ctx, &mut app, a);
-    }
+    let coarse = workspace_label(&ctx, &mut app, "粗");
+    workspace_click(&ctx, &mut app, coarse);
     assert_eq!(
-        app.session.doc().elements().get(id).map(|e| e.style.fill),
-        Some([30, 135, 80, 255]),
-        "弹层开着时点应用也必须生效"
+        app.session
+            .doc()
+            .elements()
+            .get(id)
+            .map(|e| e.style.stroke_width),
+        Some(1.5)
+    );
+    assert_eq!(app.session.selection().ids(), &[id]);
+    workspace_click(&ctx, &mut app, egui::pos2(820.0, 530.0));
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .get(id)
+            .map(|e| e.style.stroke_width),
+        Some(3.0)
+    );
+    app.session.undo();
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .get(id)
+            .map(|e| e.style.stroke_width),
+        Some(1.5)
+    );
+}
+
+fn begin_font_card(app: &mut LineToIoApp, style: lineto_doc::Style) {
+    app.canvas.text_editor.begin(
+        None,
+        lineto_geom::Rect::new(355.0, 180.0, 580.0, 320.0),
+        "编辑中的文字".into(),
+        style,
     );
 }
 
 #[test]
-fn apply_button_reports_applied_state_and_font_list_stays_inside_panel() {
+fn font_picker_keeps_system_families_collapsed_until_requested() -> Result<(), &'static str> {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
-    app.toolbar.active = Tool::Place(ShapeKind::Rect);
-    for _ in 0..3 {
-        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-    }
-    let font_row = workspace_label(&ctx, &mut app, "Noto Sans SC");
-    workspace_click(&ctx, &mut app, font_row);
-    let mut out = workspace_frame(&ctx, &mut app, vec![]);
-    out.textures_delta.clear();
-    let song = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Noto Serif SC" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
-    assert!(song.x > 0.0, "字体候选应在面板内展开");
-    assert!(song.x < 260.0, "字体候选不能向右凸出到画布: {song:?}");
-    for label in ["Noto Sans SC", "Noto Serif SC", "霞鹜文楷 轻便版"] {
-        assert!(
-            out.shapes.iter().any(|c| matches!(&c.shape,
-                egui::Shape::Text(t) if t.galley.text() == label
-            )),
-            "随包字体候选应完整显示：{label}"
-        );
-    }
-    out.drop_without_applying_deltas();
-    let apply = workspace_label(&ctx, &mut app, "应用");
-    workspace_click(&ctx, &mut app, apply);
-    let mut out = workspace_frame(&ctx, &mut app, vec![]);
-    out.textures_delta.clear();
-    assert!(
-        out.shapes
-            .iter()
-            .any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "已应用")),
-        "应用按钮点击后应显示明确反馈"
-    );
-    out.drop_without_applying_deltas();
-}
-
-#[test]
-fn font_picker_keeps_system_families_collapsed_until_requested() {
-    let ctx = egui::Context::default();
-    let mut app = LineToIoApp::new();
-    app.ensure_fonts(&ctx);
-    let tool = Tool::Place(ShapeKind::Rect);
-    app.toolbar.active = tool;
+    begin_font_card(&mut app, lineto_doc::Style::default());
     app.font_choices
         .system
         .extend((0..8).map(|i| lineto_doc::FontFamily::Installed(format!("System Font {i}"))));
-    let before = app.tool_styles.get(tool);
     let shown = |app: &mut LineToIoApp, label: &str| {
         let mut out = workspace_frame(&ctx, app, vec![]);
         let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1418,7 +1254,18 @@ fn font_picker_keeps_system_families_collapsed_until_requested() {
     }
     let picker = workspace_label(&ctx, &mut app, "Noto Sans SC");
     workspace_click(&ctx, &mut app, picker);
-    assert!(shown(&mut app, "Noto Serif SC").is_some());
+    let serif = shown(&mut app, "Noto Serif SC").ok_or("随包宋体候选可见")?;
+    let bytes = app
+        .font_loader
+        .as_ref()
+        .ok_or("缺少字体加载器")?
+        .loaded_bytes;
+    workspace_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(serif)])
+        .drop_without_applying_deltas();
+    let loader = app.font_loader.as_ref().ok_or("缺少字体加载器")?;
+    assert!(loader.pending().is_none());
+    assert_eq!(loader.loaded_bytes, bytes);
+    assert_eq!(shown(&mut app, "Noto Serif SC"), Some(serif));
     assert!(shown(&mut app, "System Font 0").is_none());
     let toggle = workspace_label(&ctx, &mut app, "系统字体");
     workspace_click(&ctx, &mut app, toggle);
@@ -1426,7 +1273,8 @@ fn font_picker_keeps_system_families_collapsed_until_requested() {
     workspace_click(&ctx, &mut app, toggle);
     assert!(shown(&mut app, "System Font 0").is_none());
     assert!(shown(&mut app, "Noto Serif SC").is_some());
-    assert_eq!(app.tool_styles.get(tool), before);
+    assert!(app.canvas.text_editor.is_open());
+    Ok(())
 }
 
 #[test]
@@ -1435,12 +1283,10 @@ fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'stat
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
-    let tool = Tool::Place(ShapeKind::Rect);
-    app.toolbar.active = tool;
+    begin_font_card(&mut app, lineto_doc::Style::default());
     for _ in 0..3 {
         workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    let before = app.tool_styles.get(tool);
     let switch = workspace_label(&ctx, &mut app, "Noto Sans SC");
     workspace_click(&ctx, &mut app, switch);
     let mut time = ctx.input(|i| i.time);
@@ -1510,18 +1356,6 @@ fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'stat
         serif_before.y - serif_after.y > 20.0,
         "滚轮没有移动内层候选"
     );
-    let weight_before = visible_pos(&out, "字重", panel).ok_or("缺少字重标题")?;
-    out.textures_delta.clear();
-    out.drop_without_applying_deltas();
-    let outside = egui::pos2(panel.center().x, (list.top() + panel.top()) * 0.5);
-    assert!(panel.contains(outside) && !list.contains(outside));
-    frame(&mut app, wheel(outside, -60.0)).drop_without_applying_deltas();
-    for _ in 0..20 {
-        frame(&mut app, vec![]).drop_without_applying_deltas();
-    }
-    let mut out = frame(&mut app, vec![]);
-    let weight_after = visible_pos(&out, "字重", panel).ok_or("滚动后缺少字重标题")?;
-    assert!(weight_before.y - weight_after.y > 8.0, "外层滚动被拉回原位");
     let visible_list = viewport("font_list")
         .ok_or("滚动关闭了字体列表")?
         .intersect(panel);
@@ -1544,36 +1378,24 @@ fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'stat
         .drop_without_applying_deltas();
     }
     assert!(
-        app.style_editor
-            .draft_font()
-            .is_some_and(|(f, _)| *f == FontFamily::Installed("Inter".into()))
+        app.canvas
+            .text_editor
+            .font_styles()
+            .any(|(f, _)| *f == FontFamily::Installed("Inter".into()))
     );
-    assert_eq!(app.tool_styles.get(tool), before, "选字体仍是未应用草稿");
-    let mut out = frame(&mut app, vec![]);
-    let cancel = visible_pos(&out, "取消", Rect::EVERYTHING).ok_or("页脚取消不可见")?;
-    out.textures_delta.clear();
-    out.drop_without_applying_deltas();
-    for pressed in [true, false] {
-        frame(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(cancel),
-                egui::Event::PointerButton {
-                    pos: cancel,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        )
-        .drop_without_applying_deltas();
-    }
-    assert!(
-        app.style_editor
-            .draft_font()
-            .is_some_and(|(f, _)| *f == before.font_family)
+    assert!(app.session.doc().is_empty());
+    workspace_click(&ctx, &mut app, egui::pos2(810.0, 530.0));
+    assert!(!app.canvas.text_editor.is_open());
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .next()
+            .map(|e| e.style.font_family.clone()),
+        Some(FontFamily::Installed("Inter".into()))
     );
-    assert_eq!(app.tool_styles.get(tool), before);
+    app.session.undo();
     assert!(app.session.doc().is_empty());
     Ok(())
 }
@@ -1586,7 +1408,7 @@ fn shared_button_scales_down_on_press_and_returns_to_rest() {
     for _ in 0..3 {
         workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    let button = workspace_label(&ctx, &mut app, "应用");
+    let button = workspace_label(&ctx, &mut app, "粗");
     let mut pressed = workspace_frame(
         &ctx,
         &mut app,
@@ -1608,7 +1430,9 @@ fn shared_button_scales_down_on_press_and_returns_to_rest() {
     let pressed_rect = painted_shapes(&pressed)
         .into_iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Rect(r) if r.rect.contains(button) && r.rect.width() > 80.0 => {
+            egui::Shape::Rect(r)
+                if r.rect.contains(button) && (20.0..=32.0).contains(&r.rect.height()) =>
+            {
                 Some(r.rect)
             }
             _ => None,
@@ -1632,7 +1456,9 @@ fn shared_button_scales_down_on_press_and_returns_to_rest() {
     let rest_rect = painted_shapes(&released)
         .into_iter()
         .filter_map(|shape| match shape {
-            egui::Shape::Rect(r) if r.rect.contains(button) && r.rect.width() > 80.0 => {
+            egui::Shape::Rect(r)
+                if r.rect.contains(button) && (20.0..=32.0).contains(&r.rect.height()) =>
+            {
                 Some(r.rect)
             }
             _ => None,
@@ -1655,14 +1481,13 @@ fn font_name_stays_small_and_inside_panel_at_large_document_size() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
-    app.session.execute(lineto_engine::Command::AddShape {
-        kind: ShapeKind::Rect,
-        bounds: lineto_geom::Rect::new(360.0, 180.0, 560.0, 320.0),
-        style: lineto_doc::Style {
+    begin_font_card(
+        &mut app,
+        lineto_doc::Style {
             font_size: 96.0,
             ..Default::default()
         },
-    });
+    );
     for _ in 0..3 {
         workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
@@ -2211,7 +2036,6 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
     app.ensure_fonts(&ctx);
     let families = app.font_choices.bundled.clone();
     assert_eq!(families.len(), 9);
-    app.toolbar.active = Tool::Place(ShapeKind::Rect);
 
     let mut opened_min = f32::INFINITY;
     let mut opened_max = 0.0_f32;
@@ -2220,10 +2044,16 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
     for size in [14.0, 36.0, 96.0] {
         for family in &families {
             let label = crate::fonts::label(family);
-            let mut style = app.tool_styles.get(Tool::Place(ShapeKind::Rect));
-            style.font_size = size;
-            style.font_family = family.clone();
-            app.tool_styles.set(Tool::Place(ShapeKind::Rect), style);
+            let style = lineto_doc::Style {
+                font_size: size,
+                font_family: family.clone(),
+                ..Default::default()
+            };
+            if let Some((_, draft_style)) = app.canvas.text_editor.properties_mut() {
+                *draft_style = style;
+            } else {
+                begin_font_card(&mut app, style);
+            }
             for _ in 0..2 {
                 assert_font_list_layout_clean(&mut app, &ctx, &format!("展开前 {label}/{size}"));
             }

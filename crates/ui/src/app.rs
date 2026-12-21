@@ -1217,14 +1217,6 @@ impl LineToIoApp {
             .sync_context(&self.session, &self.canvas.new_style, property_tool);
         let editing = self.canvas.text_editor.is_open();
         self.canvas.text_input_blocked = editing;
-        let panel_hit = self.style_editor.open
-            && !editing
-            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
-                egui::Rect::from_min_size(egui::pos2(12.0, 78.0), egui::vec2(220.0, 640.0))
-                    .contains(p)
-            });
-        self.canvas.overlay_input_blocked =
-            self.pending_document_change.is_some() || self.dialogs.is_open() || panel_hit;
         let loading = self.font_loader.as_ref().and_then(|loader| {
             loader
                 .pending()
@@ -1233,10 +1225,9 @@ impl LineToIoApp {
         });
         let mut selection_style = self.canvas.text_editor.selection_style();
         let selection_before = selection_style.clone();
-        let action = self.style_editor.show(
+        self.style_editor.show(
             &ctx,
-            &mut self.session,
-            &mut self.canvas.new_style,
+            &self.session,
             &self.font_choices,
             self.canvas.text_editor.properties_mut(),
             self.font_warning.as_deref().or(loading.as_deref()),
@@ -1247,12 +1238,16 @@ impl LineToIoApp {
         {
             self.canvas.text_editor.apply_style_to_selection(selection);
         }
-        self.canvas.text_editor.request(action);
-        // 只有新建工具上下文才写回该工具的默认样式。
-        // 创建完成自动回到选择工具后，不能拿 Select 的空样式覆盖刚应用的默认值。
-        if !matches!(property_tool, Tool::Select) {
-            self.tool_styles
-                .set(property_tool, self.canvas.new_style.clone());
+        let panel_hit = !editing
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")))
+                    .is_some_and(|r| r.contains(p))
+            });
+        self.canvas.overlay_input_blocked =
+            self.pending_document_change.is_some() || self.dialogs.is_open() || panel_hit;
+        self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
+        if let Some(style) = self.style_editor.tool_draft() {
+            self.canvas.new_style = style.clone();
         }
         if property_tool == Tool::Connect {
             self.toolbar.arrow_head = self.canvas.new_style.arrow_head;
@@ -1300,6 +1295,23 @@ impl LineToIoApp {
                 );
             });
 
+        if editing != self.canvas.text_editor.is_open() {
+            ctx.request_repaint();
+        }
+        if !editing
+            && (self.canvas.blank_clicked
+                || (self.canvas.confirm_tool_style_on_blank
+                    && self.toolbar.active != property_tool))
+        {
+            self.style_editor
+                .apply(&mut self.session, &mut self.canvas.new_style);
+            if !matches!(property_tool, Tool::Select) {
+                self.tool_styles
+                    .set(property_tool, self.canvas.new_style.clone());
+            }
+            ctx.request_repaint();
+        }
+
         self.empty_hint(ui.painter(), screen);
         // 先画缩放胶囊，拿到它的实际右边缘，撤销条紧贴其后，两者永不重叠。
         let history_left = self.zoom_pill(&ctx, screen);
@@ -1314,13 +1326,7 @@ impl LineToIoApp {
         self.show_unsaved_dialog(&ctx);
         if let Some(loader) = &mut self.font_loader {
             if let Some(family) = self.style_editor.take_font_request() {
-                loader.prewarm(&family, &ctx);
-            }
-            if let Some((family, weight)) = self.style_editor.draft_font() {
-                loader.request(family, &ctx);
-                if weight == lineto_doc::FontWeight::Bold {
-                    loader.request_bold(family, &ctx);
-                }
+                loader.request(&family, &ctx);
             }
             for (family, weight) in self.canvas.text_editor.font_styles() {
                 loader.request(family, &ctx);

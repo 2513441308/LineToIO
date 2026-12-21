@@ -33,6 +33,9 @@ pub(super) fn show(
         stroke_style_buttons(ui, style);
         return;
     }
+    if kind == PropertyKind::Shape {
+        return;
+    }
     ui.add_space(8.0);
     font_picker(ui, style, fonts, requested, selection_style.as_deref_mut());
     ui.add_space(8.0);
@@ -176,7 +179,7 @@ fn stroke_style_buttons(ui: &mut egui::Ui, style: &mut Style) {
 
 /// 字体选择：常驻一行显示当前字体（用该字体本身渲染），点开是带预览的候选列表。
 ///
-/// 与 Word 一致，候选名即预览；悬停触发后台预热，未加载前用基础字形回退。
+/// 已加载的候选用自身字形预览，未加载时用基础字形。点选后才请求加载。
 fn font_picker(
     ui: &mut egui::Ui,
     style: &mut Style,
@@ -360,9 +363,6 @@ fn font_picker(
                                 .unwrap_or(&style.font_family);
                             let selected = crate::fonts::is_current(ui.ctx(), current, family);
                             let row = font_row(ui, family, selected, list_content_width);
-                            if row.hovered() {
-                                *requested = Some(family.clone());
-                            }
                             if row.clicked() {
                                 if let Some(selection) = selection_style.as_deref_mut() {
                                     selection.font_family = Some(family.clone());

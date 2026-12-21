@@ -1,4 +1,4 @@
-//! 明确确认/取消的原生多行文字草稿，编辑期间不修改文档。
+//! 原位多行文字草稿，空白点击或快捷键提交，编辑期间不修改文档。
 use lineto_doc::{ElementId, Style, TextAlign, TextRun, TextStyle};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
@@ -24,6 +24,7 @@ pub(crate) enum TextAction {
     #[default]
     None,
     Accept,
+    #[cfg(test)]
     Cancel,
 }
 
@@ -258,10 +259,11 @@ impl TextEditor {
                 !composing_this_frame
                     && ((i.modifiers.ctrl && i.key_pressed(egui::Key::Enter))
                         || matches!(self.action, TextAction::Accept)),
-                (!composing_this_frame && i.key_pressed(egui::Key::Escape))
-                    || matches!(self.action, TextAction::Cancel),
+                !composing_this_frame && i.key_pressed(egui::Key::Escape),
             )
         });
+        #[cfg(test)]
+        let cancel = cancel || matches!(self.action, TextAction::Cancel);
         if accept {
             ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter);
