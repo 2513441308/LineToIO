@@ -61,6 +61,33 @@ impl Obstacle {
         }
         at((lo + hi) * 0.5) < -1e-9
     }
+
+    /// 对边存在共同轴线时，从矩形的对应边垂直或水平连到另一图形的正面。
+    fn aligned_with_rect(self, other: Self) -> Option<(Point, Point)> {
+        if self.kind != ShapeKind::Rect {
+            return None;
+        }
+        let r = self.bounds;
+        let b = other.bounds;
+        let c = b.center();
+        if (r.min_x..=r.max_x).contains(&c.x) {
+            if r.max_y < b.min_y {
+                return Some((Point::new(c.x, r.max_y), Point::new(c.x, b.min_y)));
+            }
+            if b.max_y < r.min_y {
+                return Some((Point::new(c.x, r.min_y), Point::new(c.x, b.max_y)));
+            }
+        }
+        if (r.min_y..=r.max_y).contains(&c.y) {
+            if r.max_x < b.min_x {
+                return Some((Point::new(r.max_x, c.y), Point::new(b.min_x, c.y)));
+            }
+            if b.max_x < r.min_x {
+                return Some((Point::new(r.min_x, c.y), Point::new(b.max_x, c.y)));
+            }
+        }
+        None
+    }
 }
 
 impl ElementStore {
@@ -100,6 +127,28 @@ impl ElementStore {
         }
         if p != q && clear(p, q) {
             return Some(vec![p, q]);
+        }
+        // 混合绑定先尽量保留固定点。若直连被自身图形挡住，允许本次显示
+        // 改从相向轮廓出入。保存的固定方向不变，移回后仍能恢复原落点。
+        if let (ArrowEndpoint::Bound(from), ArrowEndpoint::Fixed { target: to, .. })
+        | (ArrowEndpoint::Fixed { target: from, .. }, ArrowEndpoint::Bound(to)) = (start, end)
+        {
+            if let (Some(source), Some(target)) = (source, target)
+                && let Some((p, q)) = source
+                    .aligned_with_rect(target)
+                    .or_else(|| target.aligned_with_rect(source).map(|(q, p)| (p, q)))
+                && crate::arrow::visible_length(p, q)
+                && clear(p, q)
+            {
+                return Some(vec![p, q]);
+            }
+            if let Some((p, q)) =
+                self.arrow_points(ArrowEndpoint::Bound(from), ArrowEndpoint::Bound(to))
+                && crate::arrow::visible_length(p, q)
+                && clear(p, q)
+            {
+                return Some(vec![p, q]);
+            }
         }
         for (p, q) in [(p, q), (a, b)] {
             if p == q

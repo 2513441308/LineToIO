@@ -22,7 +22,7 @@ impl CanvasView {
             let Some((actual, _)) = elements.arrow_points(start, end) else {
                 continue;
             };
-            if actual.distance(point) > radius && !matches!(start, ArrowEndpoint::Bound(_)) {
+            if actual.distance(point) > radius && start.binding().is_none() {
                 continue;
             }
             let Some(visible) = elements
@@ -37,6 +37,9 @@ impl CanvasView {
             }
             let shared = match start {
                 ArrowEndpoint::Bound(id) => elements.fixed_endpoint_at(id, visible),
+                ArrowEndpoint::Fixed { target, .. } if actual != visible => {
+                    elements.fixed_endpoint_at(target, visible)
+                }
                 other => Some(other),
             };
             if let Some(shared) = shared {

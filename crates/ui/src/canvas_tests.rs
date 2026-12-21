@@ -694,6 +694,89 @@ fn all_resize_handles_keep_screen_hit_size_and_interrupt_cleanly() {
 }
 
 #[test]
+fn rectangle_to_diamond_returns_to_a_direct_route_when_dragged_below() -> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut s = Session::new();
+    let rect = add_shape_bounds(&mut s, Rect::new(359.0, 172.0, 593.0, 364.0));
+    s.execute(Command::AddShape {
+        kind: ShapeKind::Diamond,
+        bounds: Rect::new(650.0, 100.0, 858.0, 338.0),
+        style: Style::default(),
+    });
+    let diamond = s.selection().ids()[0];
+    let start = ArrowEndpoint::Bound(rect);
+    let end = ArrowEndpoint::Fixed {
+        target: diamond,
+        direction: Point::new(-0.4, 1.0),
+    };
+    s.execute(Command::AddArrow {
+        start,
+        end,
+        style: Style::default(),
+    });
+    let id = s.selection().ids()[0];
+    let visible = |s: &Session| {
+        lineto_render::build(s.doc(), &[])
+            .items
+            .into_iter()
+            .find_map(|item| {
+                if let DisplayItem::Arrow(arrow) = item {
+                    Some(arrow.route)
+                } else {
+                    None
+                }
+            })
+            .ok_or("连接应显示")
+    };
+    let before = visible(&s)?;
+    assert_eq!(before.len(), 2);
+    let from = egui::pos2(754.0, 219.0);
+    let to = egui::pos2(433.0, 600.0);
+    frame(&ctx, &mut view, &mut s, Tool::Select, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    let during = frame_output(
+        &ctx,
+        &mut view,
+        &mut s,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    assert_eq!(visible(&s)?, before, "拖动预览不能提前写入文档");
+    frame(
+        &ctx,
+        &mut view,
+        &mut s,
+        Tool::Select,
+        vec![button(to, false)],
+    );
+    let after = visible(&s)?;
+    assert_eq!(after.len(), 2, "两图之间有空隙，应直接连线：{after:?}");
+    assert_eq!(after, [Point::new(433.0, 364.0), Point::new(433.0, 481.0)]);
+    assert_eq!(arrow_endpoints(&s, id), (start, end));
+    let positions = after
+        .iter()
+        .map(|p| egui::pos2(p.x as f32, p.y as f32))
+        .collect::<Vec<_>>();
+    assert!(
+        during.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::LineSegment { points, .. } if points.as_slice() == positions.as_slice()
+        ) || matches!(&shape.shape, egui::Shape::Path(path) if path.points == positions)),
+        "拖动中和松手后应显示同一条直线"
+    );
+    during.drop_without_applying_deltas();
+    s.undo();
+    assert_eq!(visible(&s)?, before);
+    Ok(())
+}
+
+#[test]
 fn fixed_diamond_endpoint_routes_outside_after_the_ellipse_moves_across_it()
 -> Result<(), &'static str> {
     let view = CanvasView::new();
@@ -705,7 +788,10 @@ fn fixed_diamond_endpoint_routes_outside_after_the_ellipse_moves_across_it()
         style: Style::default(),
     });
     let diamond = s.selection().ids()[0];
-    let start = ArrowEndpoint::Bound(ellipse);
+    let start = ArrowEndpoint::Fixed {
+        target: ellipse,
+        direction: Point::new(1.0, 0.2),
+    };
     let fixed = ArrowEndpoint::Fixed {
         target: diamond,
         direction: Point::new(-1.0, 0.0),
