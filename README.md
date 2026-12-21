@@ -110,4 +110,6 @@ bash scripts/clone-refs.sh
 
 ## 许可
 
-代码暂定 MIT OR Apache-2.0（待最终确认）。流程文档来自 project-workflow-skills，MIT，见 `LICENSE.project-workflow-skills`。
+LineToIO 项目代码采用 `MIT OR Apache-2.0` 双许可。使用者可在 MIT 和 Apache License 2.0 中任选一种。
+
+来自 project-workflow-skills 的流程文档按原有的 [MIT 许可](LICENSE.project-workflow-skills) 授权。
