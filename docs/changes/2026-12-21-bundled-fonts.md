@@ -19,3 +19,10 @@
 - **验收**：`cargo test --locked -p lineto-ui --lib font -- --nocapture` 30 项通过，含滚动内外两层、滚后选择 Inter、取消还原草稿、同名去重和真实 Windows Arial 延迟读取。`cargo test --locked -p lineto-io named_font_round_trip` 验证基础/行内名字往返和旧版本拒绝新版名字。`CARGO_NET_OFFLINE=true bash scripts/check-all.sh --full` 6/6 项通过，UI 140 项通过。
 - **构建与启动**：`cargo build --locked -p lineto`、`cargo build --locked -p lineto --release` 均通过；两个构建目录的 25 份字体与许可文件逐个匹配源文件摘要。Debug 原目录及 Release 独立便携目录分别启动到响应窗口，启动日志为空。未占用原生前台鼠标；实体滚轮手感仍待实机确认。
 - **归档**：纯字体改动已单独提交并推送（`5f46656`，同时推送了先前的 `4bdd8be`）；上文版本 1/2/3 的写出规则描述的是与固定端点改动一起运行的版本。该字体提交本身不含固定端点，只写版本 1 或 3。
+
+## 追补：系统字体折叠、符号字体名称可读
+
+- 原界面用候选字体绘制其名称。本机 Symbol、Wingdings、Webdings 的 Windows 符号字符映射会把名称中的拉丁字母画成符号；文件中的字体名没有损坏。
+- 默认只列 9 个随包字族，常规和粗体共一项。系统字体分组默认折叠，展开直接定位到系统候选，再次折叠回到随包列表；普通字族仍用自身字形预览。符号字面加载时识别其映射，候选和选中名称改用界面基础字体，画布字形和 `.lto` 字段不变。
+- `cargo test --locked -p lineto-ui --lib font -- --nocapture`：31 项通过。工作区回归验证旧界面没有系统组，修复后默认折叠、展开及再次折叠正常；既有内外滚轮和取消草稿回归保留。本机发现 162 个去重字族，其中 9 个随包；实际加载 Symbol、Wingdings、Webdings 和 Arial，核对名称预览不改变画布字面。
+- Debug 和 Release 均已构建，核对 25 个随包资源与源目录逐件一致、两个入口均启动到响应窗口且无启动警告；未接管鼠标，原生滚轮手感尚待实机确认。

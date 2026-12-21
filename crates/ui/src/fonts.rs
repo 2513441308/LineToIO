@@ -418,6 +418,25 @@ fn resolved_face(ctx: &egui::Context, family: &FontFamily, bold: bool) -> Option
     })
 }
 
+/// 符号字体会把名称里的字母也映射成图案。候选与当前值共用此规则，
+/// 只替换界面名称的字形，不改变文档或实际编辑字体。
+pub(crate) fn name_preview<'a>(
+    ctx: &egui::Context,
+    family: &'a FontFamily,
+    weight: FontWeight,
+) -> (&'a FontFamily, FontWeight) {
+    let id = font_id_for_weight(ctx, family, weight, 1.0, true);
+    if ctx.data(|d| d.get_temp::<bool>(symbol_face_id(&id.family))) == Some(true) {
+        (&FontFamily::Sans, FontWeight::Normal)
+    } else {
+        (family, weight)
+    }
+}
+
+fn symbol_face_id(family: &egui::FontFamily) -> egui::Id {
+    egui::Id::new("lineto-symbol-font").with(family)
+}
+
 fn real_bold_ready(painter: &egui::Painter, family: &FontFamily) -> bool {
     resolved_face(painter.ctx(), family, true).is_some()
 }
@@ -454,11 +473,17 @@ struct LoadTask {
 }
 
 type Receiver<T> = std::sync::mpsc::Receiver<T>;
-type FontRead = Result<egui::FontData, String>;
+type FontRead = Result<(egui::FontData, bool), String>;
+
+pub(crate) struct FontChoices {
+    pub bundled: Vec<FontFamily>,
+    pub system: Vec<FontFamily>,
+}
 
 pub(crate) struct FontLoader {
     definitions: egui::FontDefinitions,
     entries: Vec<catalog::Entry>,
+    bundled_count: usize,
     index: HashMap<String, usize>,
     aliases: Aliases,
     discovery: Option<Receiver<Vec<catalog::Entry>>>,
@@ -490,6 +515,7 @@ impl FontLoader {
         let mut loader = Self {
             definitions: defaults,
             entries: Vec::new(),
+            bundled_count: 0,
             index: HashMap::new(),
             aliases: Arc::default(),
             discovery: None,
@@ -511,9 +537,10 @@ impl FontLoader {
         for entry in bundle {
             loader.add_entry(entry);
         }
+        loader.bundled_count = loader.entries.len();
         if let Some(face) = loader.entry(BASE).map(|entry| entry.regular.clone()) {
             match face.load() {
-                Ok(data) => {
+                Ok((data, _)) => {
                     let key = face_key(BASE, false);
                     if let Some(default) = loader
                         .definitions
@@ -593,6 +620,17 @@ impl FontLoader {
         ctx.data_mut(|d| d.insert_temp(aliases_id(), self.aliases.clone()));
     }
 
+    pub fn picker_choices(&self) -> FontChoices {
+        let (bundled, system) = self.entries.split_at(self.bundled_count);
+        let families =
+            |entries: &[catalog::Entry]| entries.iter().map(|entry| entry.family.clone()).collect();
+        FontChoices {
+            bundled: families(bundled),
+            system: families(system),
+        }
+    }
+
+    #[cfg(test)]
     pub fn choices(&self) -> Vec<FontFamily> {
         self.entries
             .iter()
@@ -781,14 +819,19 @@ impl FontLoader {
                 let task = task.clone();
                 self.reading = None;
                 match result {
-                    Ok(data) => {
+                    Ok((data, symbol)) => {
                         use skrifa::MetadataProvider as _;
                         let name = fallback(&task.family);
                         let needs_cjk_bold = task.bold
                             && name != BASE
                             && skrifa::FontRef::from_index(&data.font, data.index)
                                 .is_ok_and(|font| font.charmap().map('中').is_none());
-                        self.register(face_key(name, task.bold), data);
+                        let key = face_key(name, task.bold);
+                        if symbol {
+                            let family = egui::FontFamily::Name(key.as_str().into());
+                            ctx.data_mut(|d| d.insert_temp(symbol_face_id(&family), true));
+                        }
+                        self.register(key, data);
                         if needs_cjk_bold {
                             self.request_bold(&FontFamily::Sans, ctx);
                         }
@@ -985,6 +1028,54 @@ mod tests {
         let font = skrifa::FontRef::from_index(&data.font, data.index)?;
         use skrifa::MetadataProvider;
         assert!(font.charmap().map('A').is_some());
+        let grouped = loader.picker_choices();
+        assert_eq!(grouped.bundled.len(), 9);
+        assert!(grouped.system.contains(&arial));
+        let mut symbols = Vec::new();
+        for (name, file) in [
+            ("Symbol", "symbol.ttf"),
+            ("Wingdings", "wingding.ttf"),
+            ("Webdings", "webdings.ttf"),
+        ] {
+            if catalog::system_dirs()
+                .iter()
+                .any(|dir| dir.join(file).is_file())
+            {
+                let family = FontFamily::Installed(name.into());
+                assert!(grouped.system.contains(&family), "missing {name}");
+                assert!(!loader.is_loaded(&family), "discovery must not load {name}");
+                loader.request(&family, &ctx);
+                assert!(wait_loaded(&mut loader, &ctx, &family));
+                symbols.push(family);
+            }
+        }
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            assert_eq!(
+                name_preview(&ctx, &arial, FontWeight::Normal),
+                (&arial, FontWeight::Normal)
+            );
+            for family in &symbols {
+                for weight in [FontWeight::Normal, FontWeight::Bold] {
+                    let style = Style {
+                        font_family: family.clone(),
+                        font_weight: weight,
+                        ..Style::default()
+                    };
+                    // Name fallback must not change the actual canvas face or the stored label.
+                    assert_eq!(
+                        name_preview(&ctx, family, weight),
+                        (&FontFamily::Sans, FontWeight::Normal)
+                    );
+                    assert_eq!(
+                        font_id(&ctx, &style, 1.0).family,
+                        egui::FontFamily::Name(family_key(family).into())
+                    );
+                    assert_eq!(current_label(&ctx, family), label(family));
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+        println!("Windows symbol names verified: {symbols:?}");
         assert!(loader.choices().len() > catalog::BUNDLE.len());
         println!(
             "Windows + bundled font families: {}",

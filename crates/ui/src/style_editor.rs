@@ -108,7 +108,7 @@ impl StyleEditor {
         ctx: &egui::Context,
         session: &mut Session,
         new_style: &mut Style,
-        fonts: &[FontFamily],
+        fonts: &crate::fonts::FontChoices,
         mut editing: Option<(Option<ElementId>, &mut Style)>,
         font_warning: Option<&str>,
         selection_style: Option<&mut TextStyle>,

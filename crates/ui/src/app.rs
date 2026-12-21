@@ -75,7 +75,7 @@ pub struct LineToIoApp {
     theme: Theme,
     style_editor: crate::style_editor::StyleEditor,
     fonts_installed: bool,
-    font_choices: Vec<lineto_doc::FontFamily>,
+    font_choices: fonts::FontChoices,
     font_warning: Option<String>,
     font_loader: Option<fonts::FontLoader>,
     /// 窗口标题栏是否已按主题重着色。
@@ -119,7 +119,10 @@ impl LineToIoApp {
             theme,
             style_editor: Default::default(),
             fonts_installed: false,
-            font_choices: vec![lineto_doc::FontFamily::Sans],
+            font_choices: fonts::FontChoices {
+                bundled: vec![lineto_doc::FontFamily::Sans],
+                system: Vec::new(),
+            },
             font_warning: None,
             font_loader: None,
             titlebar_tinted: false,
@@ -328,7 +331,7 @@ impl LineToIoApp {
             return;
         }
         let loader = fonts::FontLoader::install(ctx);
-        self.font_choices = loader.choices();
+        self.font_choices = loader.picker_choices();
         self.font_warning = loader.warning.clone();
         self.font_loader = Some(loader);
         self.fonts_installed = true;
@@ -972,7 +975,7 @@ impl LineToIoApp {
         crate::ui_diagnostics::begin_frame(&ctx);
         if let Some(loader) = &mut self.font_loader {
             if loader.poll(&ctx) {
-                self.font_choices = loader.choices();
+                self.font_choices = loader.picker_choices();
             }
             for e in self.session.doc().elements().iter() {
                 if matches!(&e.kind, lineto_doc::ElementKind::Shape{text,..}|lineto_doc::ElementKind::Text{text,..} if !text.is_empty())

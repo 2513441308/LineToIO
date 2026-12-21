@@ -1390,6 +1390,46 @@ fn apply_button_reports_applied_state_and_font_list_stays_inside_panel() {
 }
 
 #[test]
+fn font_picker_keeps_system_families_collapsed_until_requested() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let tool = Tool::Place(ShapeKind::Rect);
+    app.toolbar.active = tool;
+    app.font_choices
+        .system
+        .extend((0..8).map(|i| lineto_doc::FontFamily::Installed(format!("System Font {i}"))));
+    let before = app.tool_styles.get(tool);
+    let shown = |app: &mut LineToIoApp, label: &str| {
+        let mut out = workspace_frame(&ctx, app, vec![]);
+        let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let pos = t.pos + t.galley.rect.center().to_vec2();
+                shape.clip_rect.contains(pos).then_some(pos)
+            }
+            _ => None,
+        });
+        out.textures_delta.clear();
+        out.drop_without_applying_deltas();
+        pos
+    };
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let picker = workspace_label(&ctx, &mut app, "Noto Sans SC");
+    workspace_click(&ctx, &mut app, picker);
+    assert!(shown(&mut app, "Noto Serif SC").is_some());
+    assert!(shown(&mut app, "System Font 0").is_none());
+    let toggle = workspace_label(&ctx, &mut app, "系统字体");
+    workspace_click(&ctx, &mut app, toggle);
+    assert!(shown(&mut app, "System Font 0").is_some());
+    workspace_click(&ctx, &mut app, toggle);
+    assert!(shown(&mut app, "System Font 0").is_none());
+    assert!(shown(&mut app, "Noto Serif SC").is_some());
+    assert_eq!(app.tool_styles.get(tool), before);
+}
+
+#[test]
 fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'static str> {
     use lineto_doc::FontFamily;
     let ctx = egui::Context::default();
@@ -2169,7 +2209,7 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
-    let families = app.font_choices.clone();
+    let families = app.font_choices.bundled.clone();
     assert_eq!(families.len(), 9);
     app.toolbar.active = Tool::Place(ShapeKind::Rect);
 

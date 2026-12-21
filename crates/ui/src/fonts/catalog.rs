@@ -61,7 +61,7 @@ impl Face {
         }
     }
 
-    pub fn load(&self) -> io::Result<egui::FontData> {
+    pub fn load(&self) -> io::Result<(egui::FontData, bool)> {
         const MAX_FACE_FILE: u64 = 128 * 1024 * 1024;
         let file = File::open(&self.path)?;
         let mut bytes = Vec::new();
@@ -70,15 +70,17 @@ impl Face {
             return Err(io::Error::other("字体文件超过读取上限"));
         }
         let font = FontRef::from_index(&bytes, self.index).map_err(io::Error::other)?;
-        if !font.charmap().has_map() || font.outline_glyphs().format().is_none() {
+        let map = font.charmap();
+        if !map.has_map() || font.outline_glyphs().format().is_none() {
             return Err(io::Error::other("不支持该字面的字符表或轮廓"));
         }
+        let symbol = map.is_symbol();
         let mut data = egui::FontData::from_owned(bytes);
         data.index = self.index;
         if let Some(weight) = self.weight {
             data.tweak.coords.push(b"wght", weight);
         }
-        Ok(data)
+        Ok((data, symbol))
     }
 }
 
