@@ -21,12 +21,153 @@ show_command() {
   printf '%s\n' "$reset"
 }
 
+# 用固定语言识别 Git 原始报错，界面提示由助手提供。
+invoke_git() { LC_ALL=C "${git_cmd[@]}" "$@"; }
+readonly max_attempts=3
+
+classify_git_error() {
+  local message=${1,,}
+  case $message in
+    *'提交被阻止：'*|*'pre-commit hook failed'*|*'commit-msg hook failed'*|*'husky - pre-commit'*|\
+    *'hook declined'*|*'hook rejected'*|*'gh006'*|*'gh013'*) error_kind=hook ;;
+    *'author identity unknown'*|*'unable to auto-detect email address'*) error_kind=author ;;
+    *'permission denied (publickey'*|*'authentication failed'*|*'invalid username or token'*|\
+    *'could not read username'*|*'could not read password'*|*'terminal prompts disabled'*|\
+    *'returned error: 401'*) error_kind=identity ;;
+    *'repository not found'*|*'does not appear to be a git repository'*|*'not a git repository'*) error_kind=repository ;;
+    *'write access to repository not granted'*|*'returned error: 403'*) error_kind=permission ;;
+    *'ssl certificate'*|*'certificate verification failed'*|*'certificate verify failed'*|\
+    *'unable to get local issuer certificate'*|*'schannel:'*'cert_'*|*'host key verification failed'*) error_kind=trust ;;
+    *'could not resolve proxy'*|*'failed to connect to proxy'*|*'proxy connect aborted'*|\
+    *'connect tunnel failed'*|*'returned error: 407'*) error_kind=proxy ;;
+    *'could not resolve host'*|*'could not resolve hostname'*|*'name or service not known'*) error_kind=dns ;;
+    *'timed out'*|*'operation too slow'*|*'timeout was reached'*) error_kind=timeout ;;
+    *'connection was reset'*|*'connection reset'*|*'connection was closed'*|*'connection closed by'*|\
+    *'broken pipe'*|*'remote end hung up unexpectedly'*|*'unexpected disconnect'*) error_kind=disconnect ;;
+    *'failed to connect'*|*'could not connect to server'*|*'connection refused'*|\
+    *'network is unreachable'*|*'no route to host'*) error_kind=connect ;;
+    *'returned error: 429'*|*'returned error: 500'*|*'returned error: 502'*|\
+    *'returned error: 503'*|*'returned error: 504'*) error_kind=service ;;
+    *'non-fast-forward'*|*'[rejected]'*'(fetch first)'*|*'not possible to fast-forward'*) error_kind=diverged ;;
+    *'unmerged files'*|*'unmerged paths'*|*'you need to resolve your current index first'*) error_kind=conflict ;;
+    *'would be overwritten'*|*'you have unstaged changes'*|*'index contains uncommitted changes'*) error_kind=local_changes ;;
+    *'index.lock'*|*'cannot lock ref'*|*'unable to create '*'.lock'*) error_kind=lock ;;
+    *'permission denied'*) error_kind=permission ;;
+    *'nothing to commit'*|*'no changes added to commit'*) error_kind=empty ;;
+    *'couldn'\''t find remote ref'*|*'remote ref does not exist'*) error_kind=missing_ref ;;
+    *'failed to write commit object'*'gpg'*|*'gpg failed to sign the data'*|\
+    *'ssh-keygen failed'*) error_kind=signing ;;
+    *) error_kind=unknown ;;
+  esac
+}
+
+is_transient() {
+  case $1 in timeout|disconnect|connect|service) return 0 ;; *) return 1 ;; esac
+}
+
+describe_git_error() {
+  case $1 in
+    timeout) reason='连接远端超时。'; advice='检查网络或代理是否能访问远端。网络恢复后再试。' ;;
+    disconnect) reason='与远端的连接中途断开。'; advice='检查网络或代理是否稳定，恢复后再试。' ;;
+    connect) reason='连不上远端服务器。'; advice='检查网络与代理设置，并确认能打开远端仓库网页。' ;;
+    service) reason='远端服务暂时繁忙或不可用。'; advice='稍等再试。如果持续失败，请查看托管平台的服务状态。' ;;
+    dns) reason='无法把远端域名解析成网络地址。'; advice='确认远端域名写对了，再检查网络的域名解析设置。' ;;
+    proxy) reason='Git 无法通过代理连接远端。'; advice='检查代理地址、端口和登录是否有效。' ;;
+    identity) reason='远端没有通过 Git 的身份验证。'; advice='使用有仓库权限的账号重新登录。若用 SSH，请检查公钥是否已添加到托管平台。' ;;
+    author) reason='还没有设置提交者的姓名或邮箱。'; advice='用 git config user.name 和 git config user.email 设置当前仓库的提交身份，再提交。' ;;
+    permission) reason='操作被服务器、代理或本地文件权限拒绝。'; advice='根据错误详情核对账号的仓库权限、分支保护规则或本地文件权限。' ;;
+    repository) reason='Git 找不到仓库，或当前账号无权访问。'; advice='核对 origin 地址，并确认登录后能打开对应仓库。' ;;
+    trust) reason='无法验证服务器的证书或 SSH 主机身份。'; advice='检查系统时间、可信证书和 SSH 主机记录。向管理员确认后再重试。' ;;
+    diverged) reason='本地和远端的提交无法直接接上。'; advice='先查看两边新增了哪些提交，再按团队约定处理分叉。' ;;
+    conflict) reason='仓库还有未解决的冲突。'; advice='打开「查看 → 工作区状态」找出冲突文件，处理并暂存后再试。' ;;
+    local_changes) reason='当前操作可能覆盖本地改动，Git 已停止。'; advice='先查看并保存本地改动，再重试。' ;;
+    lock) reason='Git 暂时无法锁定暂存区或分支。'; advice='等其他 Git 操作结束。若仍失败，请在详情中核对锁文件和目录权限。' ;;
+    empty) reason='这次没有可提交的改动。'; advice='先在「整理文件」中暂存要提交的文件。' ;;
+    missing_ref) reason='远端没有找到目标分支。'; advice='确认远端分支名是否正确，以及分支是否已创建。' ;;
+    hook) reason='提交检查或远端仓库规则拦住了这次操作。'; advice='在「查看错误详情」中找出失败的检查或规则，处理后再试。' ;;
+    signing) reason='Git 未能给提交签名。'; advice='确认签名密钥可用，并检查签名程序是否正常。' ;;
+    cancelled) reason='Git 操作被中断。'; advice='查看本地和远端状态，确认操作做到哪一步后再继续。' ;;
+    query_target) reason='查询时的地址与实际推送地址不一致。'; advice='检查 Git 的远端地址改写规则，再核对远端分支。' ;;
+    query_response) reason='远端没有返回可用的目标提交号。'; advice='到远端仓库查看分支的最新提交，或稍后重新核对。' ;;
+    *) reason='目前无法确定原因。'; advice='打开「查看错误详情」核对原始报错，处理后再试。' ;;
+  esac
+}
+
+retry_notice() {
+  local reason advice
+  describe_git_error "$1"
+  info "${reason}等 $2 秒后重试（第 $(( $2 + 1 ))/$max_attempts 次尝试）。"
+  sleep "$2"
+}
+
+show_error_output() {
+  local title=$1 code=$2 remaining=$3 prefix raw entry
+  local url_pattern="([[:alpha:]][[:alnum:]+.-]*://[^[:space:]<>\"']+)"
+  printf '\n%s（退出码 %s）\n' "$title" "$code"
+  if [[ ! $remaining ]]; then printf '  Git 没有提供原始报错。\n'; return; fi
+  while IFS= read -r entry; do
+    remaining=$entry entry=''
+    while [[ $remaining =~ $url_pattern ]]; do
+      raw=${BASH_REMATCH[1]}
+      prefix=${remaining%%"$raw"*}
+      entry+="$prefix$(safe_url "$raw")"
+      remaining=${remaining#*"$raw"}
+    done
+    # 按行保留原文，同时阻止原始控制字符操作终端。
+    printf '  %s\n' "$(label "$entry$remaining")"
+  done <<< "$3"
+}
+
+report_git_error() {
+  local operation=$1 code=$2 output=$3 error_kind=$4 effect=${5:-}
+  local reason advice choice conflicts check lock_path
+  if [[ $code == 130 ]]; then error_kind=cancelled; fi
+  describe_git_error "$error_kind"
+  line "$red" '失败' "$operation。$reason"
+  if [[ $effect ]]; then info "$effect"; fi
+  case $error_kind in
+    conflict|diverged|local_changes)
+      if conflicts=$(git ls-files --unmerged 2>/dev/null) && [[ $conflicts ]]; then
+        info '已检查暂存区，发现尚未解决的冲突文件。'
+      fi ;;
+    lock)
+      if lock_path=$(git rev-parse --git-path index.lock 2>/dev/null) && [[ -f $lock_path ]]; then
+        info '已检查到暂存区锁文件。先确认有没有其他 Git 操作还在运行。'
+      fi ;;
+    hook)
+      # 当前项目的提交门禁会以 FAIL 标记没有通过的检查。
+      while IFS= read -r check; do
+        case $check in
+          '  FAIL  cargo fmt'*) info '未通过项目检查：Rust 代码格式。' ;;
+          '  FAIL  docs'*) info '未通过项目检查：项目文档。' ;;
+          '  FAIL  流程文档'*) info '未通过项目检查：开发流程文档。' ;;
+        esac
+      done <<< "$output" ;;
+  esac
+  info "建议：$advice"
+  while pick_item '处理错误' '查看错误详情'; do
+    show_error_output "$operation" "$code" "$output"
+    if [[ ${6:-} ]]; then
+      show_error_output '核对远端的报错' "$6" "$7"
+    fi
+  done
+  return 1
+}
+
 run_git() {
-  local code
+  local operation=$1 output code error_kind
+  shift
   show_command "$@"
-  "${git_cmd[@]}" "$@"
-  code=$?
-  (( code == 0 )) || fail "Git 退出码 $code，请查看上方原因。"
+  if output=$(invoke_git "$@" 2>&1); then
+    if [[ $output ]]; then printf '%s\n' "$output"; fi
+    return 0
+  else
+    code=$?
+    classify_git_error "$output"
+    if (( code == 130 )); then error_kind=cancelled; fi
+    report_git_error "$operation" "$code" "$output" "$error_kind"
+    return "$code"
+  fi
 }
 
 choose_number() {
@@ -172,7 +313,7 @@ label() {
 
 # -z 保留文件名原样，包括空格、括号和换行。用结尾空项确认 Git 成功。
 read_paths() {
-  mapfile -d '' -t paths < <("${git_cmd[@]}" "$@" && printf '\0')
+  mapfile -d '' -t paths < <(invoke_git "$@" 2>/dev/null && printf '\0')
   local size=${#paths[@]}
   if (( size == 0 )) || [[ -n ${paths[size-1]} ]]; then
     fail '读取文件清单失败。'
@@ -212,8 +353,8 @@ diff_menu() {
       '单个未暂存文件' '单个已暂存文件' '未跟踪文件清单' || return 0
     opts=()
     case $choice in
-      1) run_git diff --no-ext-diff --no-textconv ;;
-      2) run_git diff --cached --no-ext-diff --no-textconv ;;
+      1) run_git '查看改动失败' diff --no-ext-diff --no-textconv ;;
+      2) run_git '查看已暂存改动失败' diff --cached --no-ext-diff --no-textconv ;;
       3|4)
         mode=modified
         if (( choice == 4 )); then mode=staged; opts=(--cached); fi
@@ -221,9 +362,9 @@ diff_menu() {
         if (( ${#paths[@]} == 0 )); then info '这一组没有改动。'; continue; fi
         pick_item '选择文件' "${paths[@]}" || continue
         file=${paths[choice-1]}
-        run_git --literal-pathspecs diff "${opts[@]}" --no-ext-diff --no-textconv -- "$file"
+        run_git '查看文件改动失败' --literal-pathspecs diff "${opts[@]}" --no-ext-diff --no-textconv -- "$file"
         ;;
-      5) run_git ls-files --others --exclude-standard ;;
+      5) run_git '查看未跟踪文件失败' ls-files --others --exclude-standard ;;
     esac
   done
 }
@@ -267,7 +408,7 @@ index_menu() {
         printf '将%s %d 个文件\n' "$operation" "${#chosen[@]}"
         for file in "${chosen[@]}"; do printf '  - %s\n' "$(label "$file")"; done
         confirm "确认$operation？" || continue
-        if run_git --literal-pathspecs "${action[@]}" -- "${chosen[@]}"; then
+        if run_git "$operation 文件失败" --literal-pathspecs "${action[@]}" -- "${chosen[@]}"; then
           ok "已$operation ${#chosen[@]} 个文件。"
         fi
         return ;;
@@ -388,16 +529,22 @@ current_feature() {
 origin_url() {
   local -a flags=()
   [[ $1 == push ]] && flags=(--push)
-  url=$(git remote get-url --all "${flags[@]}" origin) || { fail '找不到 origin 远端。'; return; }
+  url=$(git remote get-url --all "${flags[@]}" origin 2>/dev/null) || {
+    fail '无法读取 origin 远端地址。请确认仓库已配置 origin。'
+    return
+  }
   if [[ ! $url || $url == *$'\n'* ]]; then fail 'origin 需要有且仅有一个适用的地址。'; return; fi
 }
 
 safe_url() {
-  if [[ $1 =~ ^([[:alpha:]][[:alnum:]+.-]*://)[^/@]+@(.*)$ ]]; then
-    printf '%s***@%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-  else
-    printf '%s' "$1"
+  local value=$1
+  if [[ $value == *://* ]]; then
+    value=${value%%[\?#]*}
+    if [[ $value =~ ^([[:alpha:]][[:alnum:]+.-]*://)[^/@]+@(.*)$ ]]; then
+      value="${BASH_REMATCH[1]}***@${BASH_REMATCH[2]}"
+    fi
   fi
+  printf '%s' "$value"
 }
 
 show_target() {
@@ -415,32 +562,58 @@ check_target() {
   fi
 }
 
-read_remote_tip() {
-  local target=$1 ref=$2 shown output code
+probe_remote_tip() {
+  local target=$1 ref=$2 shown
   remote_tip=''
+  query_output='' query_code=1 query_kind=query_target
   shown=$(safe_url "$target")
   # 已解析的推送地址若再次被 insteadOf 改写，就无法保证查询的是同一目标。
-  if [[ $(git ls-remote --get-url -- "$target" 2>/dev/null) != "$target" ]]; then
-    info '查询地址会被 Git 再次改写，无法确认是同一个远端。'
-    return 1
-  fi
+  [[ $(git ls-remote --get-url -- "$target" 2>/dev/null) == "$target" ]] || return 1
   show_command ls-remote --exit-code --refs -- "$shown" "$ref"
-  output=$("${git_cmd[@]}" ls-remote --exit-code --refs -- "$target" "$ref" 2>&1)
-  code=$?
-  if (( code == 2 )); then info '远端没有找到这个分支。'; return 1; fi
-  if (( code )); then
-    printf '%s\n' "${output//"$target"/"$shown"}"
+  if query_output=$(invoke_git ls-remote --exit-code --refs -- "$target" "$ref" 2>&1); then
+    query_code=0
+    verify_remote_response "$ref"
+  else
+    query_code=$?
+    if (( query_code == 2 )) && [[ ! $query_output ]]; then
+      query_kind=missing_ref
+      return 2
+    fi
+    local error_kind
+    classify_git_error "$query_output"
+    query_kind=$error_kind
+    if (( query_code == 130 )); then query_kind=cancelled; fi
     return 1
   fi
+}
+
+read_remote_tip() {
+  local target=$1 ref=$2 mode=${3:-report} attempt status
+  for ((attempt=1; attempt<=max_attempts; attempt++)); do
+    if probe_remote_tip "$target" "$ref"; then return 0; else status=$?; fi
+    if (( status == 2 )); then
+      if [[ $mode == report ]]; then info '远端没有找到这个分支。'; fi
+      return 2
+    fi
+    if (( attempt == max_attempts )) || ! is_transient "$query_kind"; then break; fi
+    retry_notice "$query_kind" "$attempt" || break
+  done
+  if [[ $mode == report ]]; then
+    report_git_error '核对远端分支失败' "$query_code" "$query_output" "$query_kind"
+  fi
+  return 1
+}
+
+verify_remote_response() {
   # ls-remote 的模式也匹配末尾路径。这里只接受完整分支名。
-  local oid name
+  local ref=$1 oid name
   while IFS=$'\t' read -r oid name; do
     if [[ $name == "$ref" && $oid =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]; then
       remote_tip=$oid
       return 0
     fi
-  done <<< "$output"
-  info '远端没有返回目标分支的提交号。'
+  done <<< "$query_output"
+  query_kind=query_response
   return 1
 }
 
@@ -459,10 +632,51 @@ show_push_range() {
   fi
 }
 
+push_with_retry() {
+  local expected_branch=$1 expected_url=$2 head=$3 ref=$4
+  local attempt code status error_kind query_code query_output query_kind advice reason query_reason
+  local -a args=(push --porcelain --no-follow-tags --recurse-submodules=no --set-upstream origin "$ref:$ref")
+  push_recovered=0
+  for ((attempt=1; attempt<=max_attempts; attempt++)); do
+    check_target "$expected_branch" "$expected_url" "$head" push || return 1
+    show_command "${args[@]}"
+    if output=$(invoke_git "${args[@]}" 2>&1); then return 0; else code=$?; fi
+    classify_git_error "$output"
+    if (( code == 130 )); then error_kind=cancelled; fi
+    if ! is_transient "$error_kind"; then
+      report_git_error "推送到 origin/$expected_branch 失败" "$code" "$output" "$error_kind" \
+        '本地提交仍保留。'
+      return 1
+    fi
+
+    describe_git_error "$error_kind"
+    info "${reason}先核对远端是否已收到提交。"
+    if read_remote_tip "$expected_url" "$ref" quiet; then status=0; else status=$?; fi
+    if (( status == 0 )) && [[ $remote_tip == "$head" ]]; then
+      push_recovered=1
+      return 0
+    fi
+    if (( status == 1 )); then
+      describe_git_error "$query_kind"
+      query_reason=$reason
+      report_git_error "推送到 origin/$expected_branch 的结果未确认" "$code" "$output" "$error_kind" \
+        "核对远端时也没成功。${query_reason}本地提交仍保留。为避免重复推送，已停止。恢复后先核对远端分支。" \
+        "$query_code" "$query_output"
+      return 1
+    fi
+    if (( attempt == max_attempts )); then
+      report_git_error "推送到 origin/$expected_branch 失败" "$code" "$output" "$error_kind" \
+        '已重试 2 次，核对时远端未指向本次提交。本地提交仍保留。'
+      return 1
+    fi
+    retry_notice "$error_kind" "$attempt" || return 1
+  done
+}
+
 push_head() {
   local expected_branch=$1 expected_url=$2 head=$3 hook_report=$4
   local ref="refs/heads/$expected_branch" remote_tip output flag refs summary base
-  local receipt_range='' hook_confirmed=0
+  local receipt_range='' hook_confirmed=0 push_recovered query_code query_output query_kind
   check_target "$expected_branch" "$expected_url" "$head" push || return 1
   if [[ $hook_report == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* ]]; then
     hook_confirmed=1
@@ -485,13 +699,13 @@ push_head() {
     check_target "$expected_branch" "$expected_url" "$head" push || return 1
   fi
 
-  # --porcelain 提供服务器报告的分支更新状态和推送前的提交号。
-  local -a args=(push --porcelain --no-follow-tags --recurse-submodules=no --set-upstream origin "$ref:$ref")
-  show_command "${args[@]}"
-  if ! output=$("${git_cmd[@]}" "${args[@]}" 2>&1); then
-    printf '%s\n' "${output//"$expected_url"/"$(safe_url "$expected_url")"}"
-    fail "推送到 origin/$expected_branch 失败，请查看上方原因。"
-    return 1
+  push_with_retry "$expected_branch" "$expected_url" "$head" "$ref" || return 1
+  if (( push_recovered )); then
+    ok "断线后已核实 origin/$expected_branch 收到了本次提交。"
+    show_commit_line '远端最新提交' "$remote_tip"
+    info '连接中断时未收到完整推送回执，无法核算本次同步数量。'
+    result_menu "$head" '' "$expected_branch" "$expected_url"
+    return 0
   fi
   local did_verify=0 short=${head:0:8}
   if read_remote_tip "$expected_url" "$ref"; then did_verify=1; fi
@@ -520,6 +734,51 @@ push_head() {
   return 0
 }
 
+pull_snapshot() {
+  local marker path index status
+  for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply sequencer; do
+    path=$(git rev-parse --git-path "$marker" 2>/dev/null) || return 1
+    [[ ! -e $path ]] || return 1
+  done
+  index=$(git ls-files --stage -z 2>/dev/null | git hash-object --stdin 2>/dev/null) || return 1
+  status=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  printf '%s %s\n' "$index" "$status"
+}
+
+pull_head() {
+  local expected_branch=$1 expected_url=$2 head=$3 snapshot attempt code output error_kind
+  local -a args=(pull --no-rebase --ff-only --no-tags --no-recurse-submodules origin "refs/heads/$expected_branch")
+  snapshot=$(pull_snapshot) || snapshot=''
+  for ((attempt=1; attempt<=max_attempts; attempt++)); do
+    check_target "$expected_branch" "$expected_url" "$head" pull || return 1
+    if (( attempt > 1 )) && [[ ! $snapshot || $(pull_snapshot) != "$snapshot" ]]; then
+      fail '本地状态有变化，已停止重试。请查看工作区和提交记录后再继续。'
+      return 1
+    fi
+    show_command "${args[@]}"
+    if output=$(invoke_git "${args[@]}" 2>&1); then
+      ok "拉取完成，当前提交 $(git rev-parse --short HEAD)。"
+      return 0
+    else
+      code=$?
+    fi
+    classify_git_error "$output"
+    if (( code == 130 )); then error_kind=cancelled; fi
+    if ! is_transient "$error_kind"; then
+      report_git_error '拉取失败' "$code" "$output" "$error_kind" '请先核对工作区和当前提交。'
+      return 1
+    elif (( attempt == max_attempts )); then
+      report_git_error '拉取失败' "$code" "$output" "$error_kind" '已重试 2 次，请在网络恢复后重试。'
+      return 1
+    elif [[ ! $snapshot || $(pull_snapshot) != "$snapshot" ]]; then
+      report_git_error '拉取失败' "$code" "$output" "$error_kind" '无法确认本地状态未变，已停止重试。'
+      return 1
+    fi
+    retry_notice "$error_kind" "$attempt" || return 1
+  done
+}
+
 manual_sync() {
   local direction=$1 branch url head expected_url expected_branch
   current_feature && origin_url "$direction" || return 0
@@ -534,15 +793,13 @@ manual_sync() {
   else
     show_target '拉取' pull
     confirm '确认拉取？仅允许快进，本地和远端分叉时会停止。' || return 0
-    check_target "$expected_branch" "$expected_url" "$head" pull || return 0
-    if run_git pull --no-rebase --ff-only --no-tags --no-recurse-submodules origin "refs/heads/$branch"; then
-      ok "拉取完成，当前提交 $(git rev-parse --short HEAD)。"
-    fi
+    pull_head "$expected_branch" "$expected_url" "$head"
   fi
 }
 
 commit_menu() {
   local mode=$1 branch url='' expected_branch expected_url='' before snapshot file summary message head result first
+  local code error_kind effect entry hook_failure=''
   local -a files messages
   current_feature || return 0
   expected_branch=$branch
@@ -589,13 +846,25 @@ commit_menu() {
     return
   fi
   show_command commit -m "$message"
-  if ! result=$("${git_cmd[@]}" commit -m "$message" 2>&1); then
-    printf '%s\n' "$result"
-    fail '提交失败，请查看上方原因。'
-    return
+  if result=$(invoke_git commit -m "$message" 2>&1); then
+    head=$(git rev-parse --verify -q HEAD) || { fail 'Git 报告提交成功，但无法读取提交号。'; return; }
+  else
+    code=$?
+    classify_git_error "$result"
+    head=$(git rev-parse --verify -q HEAD)
+    effect='没有发现新的本地提交。请查看暂存内容，处理后再提交。'
+    if [[ $head != "$before" ]]; then
+      effect='当前提交号发生了变化。请先核对提交记录，避免重复提交。'
+    fi
+    report_git_error '提交命令未正常完成' "$code" "$result" "$error_kind" "$effect"
+    return 1
   fi
-  printf '%s\n' "$result"
-  head=$(git rev-parse --verify HEAD) || { fail 'Git 已提交，但无法读取提交号。'; return; }
+  while IFS= read -r entry; do
+    case $entry in
+      '自动同步：当前累计 '*'/2 次提交，暂不推送') info "$entry" ;;
+      '自动归档失败：'*) hook_failure=${result#*自动归档失败：} ;;
+    esac
+  done <<< "$result"
   ok "已在 $expected_branch 创建本地提交。"
   show_commit_receipt "$head"
   if [[ $mode == push ]]; then
@@ -604,8 +873,11 @@ commit_menu() {
   elif [[ $result == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* && $expected_url ]]; then
     if push_head "$expected_branch" "$expected_url" "$head" "$result"; then return 0; fi
     info '提交钩子报告已同步，但当前目标已变化，请单独核对。'
-  elif [[ $result == *自动归档失败* ]]; then
+  elif [[ $hook_failure ]]; then
     line "$yellow" '部分成功' '本地提交已保存，项目自动同步未确认。'
+    classify_git_error "$hook_failure"
+    report_git_error '项目自动同步未确认' '未提供' "$hook_failure" "$error_kind" \
+      '可在「提交与同步 → 推送」中单独重试，无需重新提交。'
   fi
   result_menu "$head" '' "$expected_branch" "$expected_url"
 }
@@ -659,8 +931,8 @@ branch_details() {
 }
 
 verify_result_target() {
-  local branch_name=$1 target=$2 remote_tip current_url
-  current_url=$(git remote get-url --push --all origin)
+  local branch_name=$1 target=$2 remote_tip current_url query_code query_output query_kind
+  current_url=$(git remote get-url --push --all origin 2>/dev/null)
   if [[ $current_url != "$target" ]]; then
     info 'origin 推送地址已变化，请重新选择要核对的目标。'
     return
@@ -681,7 +953,7 @@ result_menu() {
     case $choice in
       1)
         if [[ $range ]]; then printf '\n本次同步的提交\n'; show_commit_list "$range" ''
-        else run_git show --no-notes --no-show-signature --stat --format='%h  %cs  %s' "$head" --; fi ;;
+        else run_git '查看提交详情失败' show --no-notes --no-show-signature --stat --format='%h  %cs  %s' "$head" --; fi ;;
       2) branch_overview local ;;
       3) branch_overview remote ;;
       4) verify_result_target "$branch_name" "$target" ;;
@@ -705,7 +977,7 @@ branch_menu() {
     pick_item '选择新分支名（从当前提交创建）' "${names[@]}" || return 0
     name=${names[choice-1]}
     confirm "确认新建并切换到 $name？" || return 0
-    run_git switch -c "$name" && ok "已新建并切换到 $name。"
+    run_git '新建分支失败' switch -c "$name" && ok "已新建并切换到 $name。"
   else
     refs=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/) || { fail '读取分支失败。'; return; }
     if [[ ! $refs ]]; then info '暂无可切换的本地分支。'; return; fi
@@ -713,7 +985,7 @@ branch_menu() {
     pick_item '选择要切换的本地分支' "${names[@]}" || return 0
     name=${names[choice-1]}
     confirm "确认切换到 $name？" || return 0
-    run_git switch -- "$name" && ok "当前分支为 $name。"
+    run_git '切换分支失败' switch -- "$name" && ok "当前分支为 $name。"
   fi
 }
 
@@ -724,9 +996,9 @@ view_menu() {
       1)
         if pick_item '查看工作区状态' '简明状态' '详细状态' '忽略文件也列出'; then
           case $choice in
-            1) run_git status --short --branch ;;
-            2) run_git status ;;
-            3) run_git status --short --branch --ignored ;;
+            1) run_git '读取工作区状态失败' status --short --branch ;;
+            2) run_git '读取工作区状态失败' status ;;
+            3) run_git '读取工作区状态失败' status --short --branch --ignored ;;
           esac
         fi ;;
       2) diff_menu ;;
@@ -734,9 +1006,9 @@ view_menu() {
         if ! git rev-parse --verify -q HEAD >/dev/null; then info '暂无提交。'
         elif pick_item '查看提交历史' '最近 5 条' '最近 15 条' '最近 30 条（含分支图）'; then
           case $choice in
-            1) run_git log -5 --oneline --decorate ;;
-            2) run_git log -15 --oneline --decorate ;;
-            3) run_git log -30 --oneline --decorate --graph --all ;;
+            1) run_git '读取提交历史失败' log -5 --oneline --decorate ;;
+            2) run_git '读取提交历史失败' log -15 --oneline --decorate ;;
+            3) run_git '读取提交历史失败' log -30 --oneline --decorate --graph --all ;;
           esac
         fi ;;
     esac
@@ -775,7 +1047,7 @@ branches_menu() {
           case $choice in
             1) branch_overview local ;;
             2) branch_overview remote ;;
-            3) run_git branch --all -vv ;;
+            3) run_git '读取分支列表失败' branch --all -vv ;;
             4) branch_details ;;
           esac
         fi ;;
@@ -789,7 +1061,10 @@ main() {
   local script_dir root choice=0
   local -a paths=()
   script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || return 1
-  root=$(git -C "$script_dir" rev-parse --show-toplevel) || { fail '找不到脚本所在的 Git 仓库。'; return 1; }
+  root=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null) || {
+    fail '找不到脚本所在的 Git 仓库。请确认 Git 已安装，并从仓库内运行脚本。'
+    return 1
+  }
   cd -- "$root" || return 1
   printf '%sLineToIO Git 助手%s\n工作区  %s\n' "$cyan" "$reset" "$root"
   while true; do
