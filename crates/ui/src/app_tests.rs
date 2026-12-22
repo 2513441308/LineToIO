@@ -1082,6 +1082,49 @@ pub(super) fn workspace_label(
     pos.unwrap_or(egui::pos2(-100.0, -100.0))
 }
 #[test]
+fn layer_buttons_move_the_selected_object_and_survive_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let mut ids = Vec::new();
+    for kind in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Diamond] {
+        app.session.execute(lineto_engine::Command::AddShape {
+            kind,
+            bounds: lineto_geom::Rect::new(390., 210., 590., 370.),
+            style: Default::default(),
+        });
+        ids.push(app.session.selection().ids()[0]);
+    }
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let label = workspace_label(&ctx, &mut app, "图层");
+    let panel = app.canvas.controls.panel;
+    let id = ids[2];
+    for (column, expected) in [(0, 0), (2, 1), (3, 2), (1, 1)] {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        let x = panel.left() + 40.0 + column as f32 * 56.0;
+        workspace_click(&ctx, &mut app, egui::pos2(x, label.y + 30.0));
+        assert_eq!(
+            app.session.doc().elements().position(id),
+            Some(expected),
+            "column {column}"
+        );
+    }
+    let path = app_temp_save_path("layer-order");
+    lineto_io::save(&path, app.session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    assert_eq!(reopened.elements().position(id), Some(1));
+    std::fs::remove_file(path)?;
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().position(id), Some(2));
+    app.session.redo();
+    assert_eq!(app.session.doc().elements().position(id), Some(1));
+    Ok(())
+}
+
+#[test]
 fn new_tool_defaults_apply_to_created_object_without_changing_old_selection() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();

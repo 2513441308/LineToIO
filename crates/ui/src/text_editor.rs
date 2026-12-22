@@ -330,12 +330,12 @@ impl TextEditor {
         }
         let content = outer.shrink(8.0 * zoom);
         let style = &d.style;
-        // 以形状内容区左边中点为锚点：文字高于形状时上下对称溢出，与成品绘制一致；
-        // 不再裁剪到形状内容区，只保留窗口/画布自身的视口裁剪。
+        let vertical = crate::fonts::vertical_align(style);
+        let anchor = egui::Align2([egui::Align::Min, vertical]);
         egui::Area::new(egui::Id::new("inline_text_area"))
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_CENTER)
-            .fixed_pos(egui::pos2(content.min.x, content.center().y))
+            .pivot(anchor)
+            .fixed_pos(anchor.pos_in_rect(&content))
             .constrain(false)
             .movable(false)
             .show(ctx, |ui| {
@@ -360,7 +360,7 @@ impl TextEditor {
                     .desired_rows(1)
                     .min_size(content.size())
                     .horizontal_align(horizontal(style))
-                    .vertical_align(egui::Align::Center)
+                    .vertical_align(vertical)
                     .layouter(&mut layouter)
                     .show(ui);
                 // TextEdit 只负责正文基础字形；粗体沿用画布同一套偏移叠画，
@@ -805,55 +805,62 @@ mod tests {
     #[test]
     fn editing_and_final_layout_match_at_multiple_zoom_and_alignment_values() {
         for zoom in [0.5, 1.0, 2.0] {
-            for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
-                let ctx = egui::Context::default();
-                let mut editor = TextEditor::default();
-                let mut session = Session::new();
-                let outer = egui::Rect::from_min_size(
-                    egui::pos2(260.0, 150.0),
-                    egui::vec2(240.0 * zoom, 160.0 * zoom),
-                );
-                let style = Style {
-                    text_align: align,
-                    font_size: 20.0,
-                    ..Default::default()
-                };
-                let text = "First line\nSecond line";
-                editor.begin(None, Rect::default(), text.into(), style.clone());
-                for _ in 0..2 {
-                    ctx.run_ui(egui::RawInput::default(), |_| {
+            for vertical_align in [
+                lineto_doc::VerticalAlign::Top,
+                lineto_doc::VerticalAlign::Center,
+                lineto_doc::VerticalAlign::Bottom,
+            ] {
+                for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+                    let ctx = egui::Context::default();
+                    let mut editor = TextEditor::default();
+                    let mut session = Session::new();
+                    let outer = egui::Rect::from_min_size(
+                        egui::pos2(260.0, 150.0),
+                        egui::vec2(240.0 * zoom, 160.0 * zoom),
+                    );
+                    let style = Style {
+                        vertical_align,
+                        text_align: align,
+                        font_size: 20.0,
+                        ..Default::default()
+                    };
+                    let text = "First line\nSecond line";
+                    editor.begin(None, Rect::default(), text.into(), style.clone());
+                    for _ in 0..2 {
+                        ctx.run_ui(egui::RawInput::default(), |_| {
+                            editor.show_at(&ctx, &mut session, outer, zoom)
+                        })
+                        .drop_without_applying_deltas();
+                    }
+                    let mut editing = ctx.run_ui(egui::RawInput::default(), |_| {
                         editor.show_at(&ctx, &mut session, outer, zoom)
-                    })
-                    .drop_without_applying_deltas();
+                    });
+                    editing.textures_delta.clear();
+                    let actual = editing.shapes.iter().find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.pos + t.galley.rect.min.to_vec2())
+                        }
+                        _ => None,
+                    });
+                    editing.drop_without_applying_deltas();
+                    let mut final_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        paint(ui.painter(), outer, text, &style, zoom)
+                    });
+                    final_output.textures_delta.clear();
+                    let expected = final_output.shapes.iter().find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.pos + t.galley.rect.min.to_vec2())
+                        }
+                        _ => None,
+                    });
+                    final_output.drop_without_applying_deltas();
+                    assert!(
+                        actual
+                            .zip(expected)
+                            .is_some_and(|(a, b)| (a - b).length() < 1.0),
+                        "编辑/显示文字坐标不一致: {align:?} {vertical_align:?} zoom {zoom}: {actual:?} vs {expected:?}"
+                    );
                 }
-                let mut editing = ctx.run_ui(egui::RawInput::default(), |_| {
-                    editor.show_at(&ctx, &mut session, outer, zoom)
-                });
-                editing.textures_delta.clear();
-                let actual = editing.shapes.iter().find_map(|c| match &c.shape {
-                    egui::Shape::Text(t) if t.galley.text() == text => {
-                        Some(t.pos + t.galley.rect.min.to_vec2())
-                    }
-                    _ => None,
-                });
-                editing.drop_without_applying_deltas();
-                let mut final_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    paint(ui.painter(), outer, text, &style, zoom)
-                });
-                final_output.textures_delta.clear();
-                let expected = final_output.shapes.iter().find_map(|c| match &c.shape {
-                    egui::Shape::Text(t) if t.galley.text() == text => {
-                        Some(t.pos + t.galley.rect.min.to_vec2())
-                    }
-                    _ => None,
-                });
-                final_output.drop_without_applying_deltas();
-                assert!(
-                    actual
-                        .zip(expected)
-                        .is_some_and(|(a, b)| (a - b).length() < 1.0),
-                    "编辑/显示文字坐标不一致: {align:?} zoom {zoom}: {actual:?} vs {expected:?}"
-                );
             }
         }
     }

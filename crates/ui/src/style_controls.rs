@@ -86,21 +86,22 @@ pub(super) fn show(
         }
     });
     ui.add_space(4.0);
-    ui_style::section(ui, "对齐");
+    use crate::ui_icons::Icon;
+    use lineto_doc::VerticalAlign;
+    ui_style::section(ui, "文本对齐");
     ui.horizontal(|ui| {
-        // 三枚对齐按钮平分当前可用宽度，窄视口下不再固定 66 宽造成横向溢出。
-        let options = [
-            (TextAlign::Left, "左"),
-            (TextAlign::Center, "居中"),
-            (TextAlign::Right, "右"),
-        ];
-        let width = ui_style::column_width(ui, options.len());
-        for (value, label) in options {
-            if ui_style::button(
+        let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
+        for (value, label, align) in [
+            (TextAlign::Left, "左对齐", egui::Align::Min),
+            (TextAlign::Center, "水平居中", egui::Align::Center),
+            (TextAlign::Right, "右对齐", egui::Align::Max),
+        ] {
+            if ui_style::property_button(
                 ui,
                 label,
                 style.text_align == value,
-                egui::vec2(width, ui_style::CONTROL_HEIGHT),
+                size,
+                Some(Icon::AlignText(align)),
             )
             .clicked()
             {
@@ -108,8 +109,55 @@ pub(super) fn show(
             }
         }
     });
+    ui.horizontal(|ui| {
+        let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
+        for (value, label, align) in [
+            (VerticalAlign::Top, "顶部对齐", egui::Align::Min),
+            (VerticalAlign::Center, "垂直居中", egui::Align::Center),
+            (VerticalAlign::Bottom, "底部对齐", egui::Align::Max),
+        ] {
+            if ui_style::property_button(
+                ui,
+                label,
+                style.vertical_align == value,
+                size,
+                Some(Icon::AlignVertical(align)),
+            )
+            .clicked()
+            {
+                style.vertical_align = value;
+            }
+        }
+    });
     ui.add_space(8.0);
     color_row(ui, "文字色", &mut style.text_color, false);
+}
+
+pub(super) fn layers(ui: &mut egui::Ui, index: usize, top: usize) -> Option<usize> {
+    ui.add_space(8.0);
+    ui_style::section(ui, "图层");
+    ui.horizontal(|ui| {
+        let size = egui::vec2(ui_style::column_width(ui, 4), ui_style::CONTROL_HEIGHT);
+        let mut target = None;
+        for (label, to, up, edge) in [
+            ("置于底层", 0, false, true),
+            ("下移一层", index.saturating_sub(1), false, false),
+            ("上移一层", (index + 1).min(top), true, false),
+            ("置于顶层", top, true, true),
+        ] {
+            let icon = crate::ui_icons::Icon::Layer { up, edge };
+            let clicked = ui
+                .add_enabled_ui(to != index, |ui| {
+                    ui_style::property_button(ui, label, false, size, Some(icon)).clicked()
+                })
+                .inner;
+            if clicked {
+                target = Some(to);
+            }
+        }
+        target
+    })
+    .inner
 }
 
 pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {

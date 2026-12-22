@@ -250,6 +250,16 @@ pub(crate) fn section(ui: &mut egui::Ui, label: &str) {
     );
 }
 pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2) -> egui::Response {
+    property_button(ui, label, selected, size, None)
+}
+
+pub(crate) fn property_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    size: Vec2,
+    icon: Option<crate::ui_icons::Icon>,
+) -> egui::Response {
     let t = Theme::light();
     let enabled = ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -275,14 +285,23 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, selected: bool, size: Vec2)
         color(t.palette.on_surface)
     };
     ui.painter().rect_filled(visual, 6.0, fill);
-    ui.painter().text(
-        visual.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        font(ui.ctx(), t.typography.ui_size),
-        ink,
-    );
+    if let Some(icon) = icon {
+        icon.paint(ui.painter(), visual.center(), ink);
+    } else {
+        ui.painter().text(
+            visual.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            font(ui.ctx(), t.typography.ui_size),
+            ink,
+        );
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let response = if icon.is_some() {
+        response.on_hover_text(label)
+    } else {
+        response
+    };
     let mut response = response;
     if pressed {
         response = response.on_hover_cursor(egui::CursorIcon::Grabbing);

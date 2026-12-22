@@ -1404,7 +1404,7 @@ impl LineToIoApp {
         self.style_editor.show(
             &ctx,
             panel_bounds,
-            &self.session,
+            &mut self.session,
             &self.font_choices,
             self.canvas.text_editor.properties_mut(),
             self.font_warning.as_deref().or(loading.as_deref()),

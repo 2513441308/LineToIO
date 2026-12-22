@@ -56,6 +56,14 @@ pub enum TextAlign {
     Right,
 }
 
+/// 文字块在对象内容区的垂直位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalAlign {
+    Top,
+    Center,
+    Bottom,
+}
+
 /// 一段文字相对于元素基础文字样式的局部覆盖。
 ///
 /// 区间按 Unicode 字符索引计数，不按 UTF-8 字节计数；这样中文、Emoji 和输入法
@@ -148,6 +156,7 @@ pub struct Style {
     pub font_family: FontFamily,
     pub font_weight: FontWeight,
     pub text_align: TextAlign,
+    pub vertical_align: VerticalAlign,
     pub stroke_style: StrokeStyle,
     pub arrow_head: ArrowHead,
 }
@@ -164,6 +173,7 @@ impl Default for Style {
             font_family: FontFamily::Sans,
             font_weight: FontWeight::Normal,
             text_align: TextAlign::Center,
+            vertical_align: VerticalAlign::Center,
             stroke_style: StrokeStyle::Solid,
             arrow_head: ArrowHead::End,
         }

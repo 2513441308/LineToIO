@@ -47,10 +47,11 @@ impl StyleEditor {
                 .clone();
             self.original = self.draft.clone();
         }
-        self.open = matches!(
-            context.kind(),
-            Some(PropertyKind::Shape | PropertyKind::Arrow)
-        );
+        self.open = self.target.is_some()
+            || matches!(
+                context.kind(),
+                Some(PropertyKind::Shape | PropertyKind::Arrow)
+            );
     }
     pub fn refresh_tool_preset(&mut self) {
         if self.open && self.target.is_none() {
@@ -91,7 +92,7 @@ impl StyleEditor {
         &mut self,
         ctx: &egui::Context,
         bounds: egui::Rect,
-        session: &Session,
+        session: &mut Session,
         fonts: &crate::fonts::FontChoices,
         mut editing: Option<(Option<ElementId>, &mut Style)>,
         font_warning: Option<&str>,
@@ -209,6 +210,18 @@ impl StyleEditor {
                                     &mut requested,
                                     selection_style,
                                 );
+                                if !is_editing
+                                    && let Some(id) = target
+                                    && let Some(index) = session.doc().elements().position(id)
+                                    && let Some(to) = controls::layers(
+                                        ui,
+                                        index,
+                                        session.doc().elements().len() - 1,
+                                    )
+                                {
+                                    session.execute(Command::MoveLayer { id, to });
+                                    ui.ctx().request_repaint();
+                                }
                             });
                         });
                     // egui 返回的是缩短前的视口；实际高度不会超过内容本身。

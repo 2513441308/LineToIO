@@ -103,9 +103,10 @@ impl CanvasText {
             lineto_doc::TextAlign::Center => rect.center().x - galley.rect.center().x,
             lineto_doc::TextAlign::Right => rect.max.x - galley.rect.max.x,
         };
-        // 文字高于形状时以形状中心上下对称溢出并完整显示，不再裁到内容矩形；
-        // 水平仍按 rect 宽度换行，视口裁剪交给画布自身裁剪。
-        let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+        let y = vertical_align(style)
+            .align_size_within_range(galley.size().y, rect.y_range())
+            .min;
+        let pos = egui::pos2(x, y);
         painter.galley(pos, galley.clone(), color);
         Self::paint_bold_runs(painter, pos, &galley, text, runs, style, zoom, rect.width());
     }
@@ -243,6 +244,14 @@ fn effective_spans(text: &str, runs: &[TextRun], style: &Style) -> Vec<StyledSpa
 
 /// `bold_mask` 为 `Some(key)` 时只把对应像素大小的粗体区间画成可见颜色，
 /// 其余区间保持透明；用于在不重复绘制正常文字的前提下补画粗体。
+pub(crate) fn vertical_align(style: &Style) -> egui::Align {
+    match style.vertical_align {
+        lineto_doc::VerticalAlign::Top => egui::Align::Min,
+        lineto_doc::VerticalAlign::Center => egui::Align::Center,
+        lineto_doc::VerticalAlign::Bottom => egui::Align::Max,
+    }
+}
+
 fn layout_canvas(
     painter: &egui::Painter,
     text: &str,

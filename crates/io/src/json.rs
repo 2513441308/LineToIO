@@ -19,7 +19,7 @@
 
 use lineto_doc::{
     ArrowEndpoint, ArrowHead, Document, Element, ElementId, ElementKind, FontFamily, FontWeight,
-    ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle,
+    ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle, VerticalAlign,
 };
 use lineto_geom::{Point, Rect};
 
@@ -176,6 +176,14 @@ fn write_style(out: &mut String, style: &Style) -> Result<(), Error> {
     out.push_str(weight_name(style.font_weight));
     out.push_str("\",\"text_align\":\"");
     out.push_str(align_name(style.text_align));
+    if style.vertical_align != VerticalAlign::Center {
+        out.push_str("\",\"vertical_align\":\"");
+        out.push_str(match style.vertical_align {
+            VerticalAlign::Top => "top",
+            VerticalAlign::Center => "center",
+            VerticalAlign::Bottom => "bottom",
+        });
+    }
     out.push_str("\",\"stroke_style\":\"");
     out.push_str(stroke_style_name(style.stroke_style));
     out.push_str("\",\"arrow_head\":\"");
@@ -585,6 +593,12 @@ fn read_style(version: u32, value: &Value) -> Result<Style, Error> {
             .map(read_align)
             .transpose()?
             .unwrap_or(default.text_align),
+        vertical_align: match obj.get("vertical_align").and_then(Value::as_str) {
+            Some("top") => VerticalAlign::Top,
+            Some("bottom") => VerticalAlign::Bottom,
+            Some("center") | None => VerticalAlign::Center,
+            Some(other) => return Err(invalid(&format!("未知垂直对齐 {other}"))),
+        },
         stroke_style: obj
             .get("stroke_style")
             .and_then(Value::as_str)
@@ -1090,7 +1104,15 @@ mod tests {
 
     #[test]
     fn round_trip_preserves_elements_and_style() {
-        let doc = sample();
+        let mut doc = sample();
+        let first = doc.elements().iter().next().expect("示例").id;
+        let last = doc.elements().len() - 1;
+        doc.elements_mut().move_to(first, last);
+        doc.elements_mut()
+            .get_mut(first)
+            .expect("示例")
+            .style
+            .vertical_align = VerticalAlign::Top;
         let text = to_string(&doc).expect("写出");
         let back = from_str(&text).expect("读回");
         let a: Vec<_> = doc.elements().iter().cloned().collect();
@@ -1210,6 +1232,7 @@ mod tests {
             },
             style: Style {
                 font_family: family,
+                vertical_align: VerticalAlign::Bottom,
                 ..Style::default()
             },
             z: 0,
@@ -1291,6 +1314,7 @@ mod tests {
             .iter()
             .find(|e| matches!(e.kind, ElementKind::Shape { .. }))
             .expect("椭圆");
+        assert_eq!(ellipse.style.vertical_align, VerticalAlign::Center);
         assert_eq!(ellipse.style.stroke_style, lineto_doc::StrokeStyle::Solid);
         assert_eq!(ellipse.style.arrow_head, lineto_doc::ArrowHead::End);
         assert!(ellipse.kind.text_runs().is_empty());

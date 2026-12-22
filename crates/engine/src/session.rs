@@ -282,6 +282,7 @@ impl Session {
                     *existing = bounds;
                 }
             }
+            Command::MoveLayer { id, to } => self.doc.elements_mut().move_to(id, to),
             Command::SetStyle { id, style } => {
                 if let Some(element) = self.doc.elements_mut().get_mut(id) {
                     element.style = style;
@@ -531,6 +532,12 @@ impl Session {
                     Some(_) => Err("wrong_kind"),
                 }
             }
+            Command::MoveLayer { id, to } => match self.doc.elements().position(*id) {
+                None => Err("missing_target"),
+                Some(from) if from == *to => Err("unchanged"),
+                Some(_) if *to >= self.doc.elements().len() => Err("invalid_layer"),
+                Some(_) => Ok(()),
+            },
             Command::SetStyle { id, style } => match self.doc.elements().get(*id) {
                 None => Err("missing_target"),
                 Some(e) if e.style == *style => Err("unchanged"),
@@ -1262,6 +1269,33 @@ mod tests {
         session.end_translation();
         assert!(session.history().can_redo());
     }
+    #[test]
+    fn layer_moves_preserve_lookup_and_history() {
+        let mut s = Session::new();
+        let a = add_shape(&mut s, 0.0);
+        let b = add_shape(&mut s, 0.0);
+        let c = add_shape(&mut s, 0.0);
+        let order = |s: &Session| s.doc().elements().iter().map(|e| e.id).collect::<Vec<_>>();
+        for (to, expected) in [
+            (0, [c, a, b]),
+            (1, [a, c, b]),
+            (2, [a, b, c]),
+            (1, [a, c, b]),
+        ] {
+            let before = order(&s);
+            s.execute(Command::MoveLayer { id: c, to });
+            assert_eq!(order(&s), expected);
+            for id in expected {
+                assert_eq!(s.doc().elements().get(id).map(|e| e.id), Some(id));
+            }
+            s.undo();
+            assert_eq!(order(&s), before);
+            s.execute(Command::MoveLayer { id: c, to: 3 });
+            s.redo();
+            assert_eq!(order(&s), expected);
+        }
+    }
+
     #[test]
     fn style_change_is_targeted_undoable_and_no_op_preserves_redo() {
         let mut s = Session::new();

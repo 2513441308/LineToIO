@@ -57,6 +57,25 @@ impl ElementStore {
         }
     }
 
+    pub fn position(&self, id: ElementId) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    /// 调整绘制位置，只更新移动区间内的索引。
+    pub fn move_to(&mut self, id: ElementId, to: usize) {
+        let Some(from) = self.position(id) else {
+            return;
+        };
+        if to >= self.len() || from == to {
+            return;
+        }
+        let item = self.items.remove(from);
+        self.items.insert(to, item);
+        for index in from.min(to)..=from.max(to) {
+            self.index.insert(self.items[index].id, index);
+        }
+    }
+
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let i = self.index.remove(&id)?;
         let removed = self.items.remove(i);

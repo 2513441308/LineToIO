@@ -2,6 +2,9 @@
 use egui::{Color32, Pos2, Stroke, Vec2};
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
+    AlignText(egui::Align),
+    AlignVertical(egui::Align),
+    Layer { up: bool, edge: bool },
     Search,
     Settings,
     View,
@@ -40,6 +43,47 @@ impl Icon {
             ));
         };
         match self {
+            Self::AlignText(align) => {
+                for (y, width) in [(-6., 14.), (-2., 9.), (2., 14.), (6., 9.)] {
+                    let range = align.align_size_within_range(width, egui::Rangef::new(-7., 7.));
+                    line((range.min, y), (range.max, y));
+                }
+            }
+            Self::AlignVertical(align) => {
+                let y = match align {
+                    egui::Align::Min => -6.,
+                    egui::Align::Center => 0.,
+                    egui::Align::Max => 6.,
+                };
+                line((-7., y), (7., y));
+                for (x, h) in [(-3., 8.), (3., 5.)] {
+                    let start = if y < 0. {
+                        y + 2.
+                    } else if y > 0. {
+                        y - h - 2.
+                    } else {
+                        -h / 2.
+                    };
+                    p.rect_filled(
+                        egui::Rect::from_min_size(c + Vec2::new(x - 1.5, start), Vec2::new(3., h)),
+                        1.,
+                        color,
+                    );
+                }
+            }
+            Self::Layer { up, edge } => {
+                let direction = if up { -1. } else { 1. };
+                let tip = if edge { 3. } else { 6. };
+                line((0., -6. * direction), (0., tip * direction));
+                path(&[
+                    (-4., (tip - 4.) * direction),
+                    (0., tip * direction),
+                    (4., (tip - 4.) * direction),
+                ]);
+                if edge {
+                    line((-6., 7. * direction), (6., 7. * direction));
+                }
+            }
             Self::Settings => {
                 for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -1.0)] {
                     line((-7.0, y), (x - 2.0, y));

@@ -21,6 +21,8 @@ pub enum Command {
     },
     /// 提交形状尺寸（拖动预览不写入文档）。
     Resize { id: ElementId, bounds: Rect },
+    /// 按从底到顶的绘制顺序移动对象。
+    MoveLayer { id: ElementId, to: usize },
     /// 修改指定元素的完整样式。
     SetStyle { id: ElementId, style: Style },
     /// 修改形状文字。
@@ -85,6 +87,7 @@ impl Command {
             Command::AddShape { .. } => "add_shape",
             Command::AddText { .. } => "add_text",
             Command::Resize { .. } => "resize",
+            Command::MoveLayer { .. } => "move_layer",
             Command::SetStyle { .. } => "set_style",
             Command::SetText { .. } => "set_text",
             Command::EditText { .. } => "edit_text",
