@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,9 +12,6 @@ import sys
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-
-TRAILER = 'Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>'
-
 
 def find_bash():
     """在 Windows/PowerShell 环境中也能找到 Git Bash。"""
@@ -46,6 +44,7 @@ class Automation:
         key = hashlib.sha256(self.branch.encode()).hexdigest()[:16]
         self.state = self.folder / (key + '.json')
         self.ready = self.folder / (key + '-ready.json')
+        self.receipt = self.folder / (key + '-sync.json')
 
     def git(self, *args):
         p = subprocess.run(['git', *args], cwd=self.root, capture_output=True, text=True, encoding='utf-8', errors='replace')
@@ -69,25 +68,46 @@ class Automation:
         self.git('merge-base', '--is-ancestor', state['base'], 'HEAD')
         return int(self.git('rev-list', '--count', state['base'] + '..HEAD').strip())
 
+    def sync_receipt(self, head):
+        if not self.receipt.exists():
+            return {}
+        receipt = json.loads(self.receipt.read_text(encoding='utf-8'))
+        if receipt.get('head') == head and receipt.get('branch') == self.branch:
+            return receipt
+        return {}
+
     def after_commit(self):
         if not self.state.exists():
             raise RuntimeError('先运行 auto-version.py init，不能推测历史计数起点')
+        head = self.git('rev-parse', 'HEAD').strip()
         count = self.pending()
+        state = json.loads(self.state.read_text(encoding='utf-8'))
+        report = {'branch': self.branch, 'head': head, 'pending': count, 'status': 'unverified'}
         if count < 2:
+            previous = self.sync_receipt(head)
+            if previous.get('status') == 'verified' and count == 0:
+                return
+            self.save(self.receipt, dict(report, status='deferred'))
             print(f'自动同步：当前累计 {count}/2 次提交，暂不推送')
             return
-        state = json.loads(self.state.read_text(encoding='utf-8'))
+        self.save(self.receipt, report)
         actual = self.git('remote', 'get-url', '--push', 'origin').strip()
         if actual != state['remote']:
             raise RuntimeError('origin 推送地址已变化，暂停自动推送；计数未清零')
-        head = self.git('rev-parse', 'HEAD').strip()
+        # 确认查询使用实际推送地址，避免拉取地址不同时读到另一个仓库。
+        if self.git('ls-remote', '--get-url', actual).strip() != actual:
+            raise RuntimeError('远端查询地址被重写，无法核对推送目标；计数未清零')
         ref = 'refs/heads/' + self.branch
-        self.git('push', '--set-upstream', 'origin', 'HEAD:' + ref)
-        remote = self.git('ls-remote', 'origin', ref).split()
-        if not remote or remote[0] != head:
+        if self.git('symbolic-ref', '--quiet', '--short', 'HEAD').strip() != self.branch \
+                or self.git('rev-parse', 'HEAD').strip() != head:
+            raise RuntimeError('分支或 HEAD 已变化，暂停自动推送；计数未清零')
+        self.git('push', '--set-upstream', 'origin', ref + ':' + ref)
+        remote = self.git('ls-remote', '--exit-code', '--', actual, ref).split()
+        if remote != [head, ref]:
             raise RuntimeError('推送后远端提交号不一致，计数未清零')
         state['base'] = head
         self.save(self.state, state)
+        self.save(self.receipt, dict(report, status='verified', pending=0, remote_head=head))
         print(f'自动同步：已核实 origin/{self.branch} = {head}，计数清零')
 
     def ensure_index_empty(self):
@@ -112,15 +132,17 @@ class Automation:
             return None
         return self.git('hash-object', '--path=' + name, '--', name).strip()
 
-    def prepare(self, message, files, full=False):
+    def prepare(self, message, files, full=False, co_author=None):
         self.ensure_index_empty()
         if not message.strip() or not files:
             raise RuntimeError('需要提交说明和明确文件清单')
+        if co_author is not None and not re.fullmatch(r'[^<>\r\n]+ <[^<>\s]+>', co_author):
+            raise RuntimeError('共同作者需使用“名字 <邮箱>”格式')
         self.initialize()
         names = [self.validate_path(name) for name in files]
         self.save(self.ready, {'head': self.git('rev-parse', 'HEAD').strip(), 'message': message,
                                'files': {name: self.fingerprint(name) for name in names},
-                               'full': bool(full)})
+                               'full': bool(full), 'co_author': co_author})
 
     def complete(self):
         if not self.ready.exists():
@@ -154,7 +176,9 @@ class Automation:
         for name in staged:
             if ready['files'][name] is not None and self.git('rev-parse', ':' + name).strip() != ready['files'][name]:
                 raise RuntimeError('暂存内容与已验收内容不同：' + name)
-        message = ready['message'].rstrip() + '\n\n' + TRAILER
+        message = ready['message'].rstrip()
+        if co_author := ready.get('co_author'):
+            message += '\n\nCo-Authored-By: ' + co_author
         print(self.git('commit', '-m', message))
         self.ready.unlink()
         # Git 不传播 post-commit 的失败状态，必须独立核对尚待推送的数量。
@@ -164,8 +188,11 @@ class Automation:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'hook'])
+    parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'sync-receipt', 'hook'])
     parser.add_argument('--message', default='')
+    parser.add_argument('--co-author', metavar='NAME <EMAIL>')
+    parser.add_argument('--head', help='查询同步回执时预期的提交号')
+    parser.add_argument('--status-only', action='store_true', help='只打印状态代码')
     parser.add_argument('--full', action='store_true', help='运行工作区全量测试；默认只跑受影响包')
     parser.add_argument('files', nargs='*')
     args = parser.parse_intermixed_args()
@@ -186,11 +213,14 @@ def main():
         if args.action == 'init':
             auto.initialize()
         elif args.action in ('prepare', 'finish'):
-            auto.prepare(args.message, args.files, full=args.full)
+            auto.prepare(args.message, args.files, full=args.full, co_author=args.co_author)
             if args.action == 'finish':
                 auto.complete()
         elif args.action == 'after-commit':
             auto.after_commit()
+        elif args.action == 'sync-receipt':
+            report = auto.sync_receipt(args.head or auto.git('rev-parse', 'HEAD').strip())
+            print(report.get('status', '') if args.status_only else json.dumps(report, ensure_ascii=False))
         else:
             # 没有明确完成清单时绝不自动打包工作区。
             auto.complete()

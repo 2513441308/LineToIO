@@ -674,14 +674,14 @@ push_with_retry() {
 }
 
 push_head() {
-  local expected_branch=$1 expected_url=$2 head=$3 hook_report=$4
+  local expected_branch=$1 expected_url=$2 head=$3 hook_status=$4
   local ref="refs/heads/$expected_branch" remote_tip output flag refs summary base
   local receipt_range='' hook_confirmed=0 push_recovered query_code query_output query_kind
   check_target "$expected_branch" "$expected_url" "$head" push || return 1
-  if [[ $hook_report == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* ]]; then
+  if [[ $hook_status == verified ]]; then
     hook_confirmed=1
   fi
-  if (( hook_confirmed )) || [[ $hook_report &&
+  if (( hook_confirmed )) || [[ $hook_status &&
       $(git rev-parse --verify -q "refs/remotes/origin/$expected_branch") == "$head" ]]; then
     # 钩子可能已经推送。查到相同的目标提交时省去重复推送。
     if read_remote_tip "$expected_url" "$ref" && [[ $remote_tip == "$head" ]]; then
@@ -799,7 +799,7 @@ manual_sync() {
 
 commit_menu() {
   local mode=$1 branch url='' expected_branch expected_url='' before snapshot file summary message head result first
-  local code error_kind effect entry hook_failure=''
+  local code error_kind effect entry
   local -a files messages
   current_feature || return 0
   expected_branch=$branch
@@ -859,24 +859,23 @@ commit_menu() {
     report_git_error '提交命令未正常完成' "$code" "$result" "$error_kind" "$effect"
     return 1
   fi
-  while IFS= read -r entry; do
-    case $entry in
-      '自动同步：当前累计 '*'/2 次提交，暂不推送') info "$entry" ;;
-      '自动归档失败：'*) hook_failure=${result#*自动归档失败：} ;;
-    esac
-  done <<< "$result"
+  local hook_status
+  hook_status=$(python -I scripts/auto-version.py sync-receipt --head "$head" --status-only 2>/dev/null) || hook_status=''
+  if [[ $hook_status == deferred ]]; then
+    info '自动同步等待下次提交。'
+  fi
   ok "已在 $expected_branch 创建本地提交。"
   show_commit_receipt "$head"
   if [[ $mode == push ]]; then
-    if push_head "$expected_branch" "$expected_url" "$head" "$result"; then return 0; fi
+    if push_head "$expected_branch" "$expected_url" "$head" "$hook_status"; then return 0; fi
     line "$yellow" '部分成功' "本地提交 ${head:0:8} 已保存，远端推送未确认。"
-  elif [[ $result == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* && $expected_url ]]; then
-    if push_head "$expected_branch" "$expected_url" "$head" "$result"; then return 0; fi
+  elif [[ $hook_status == verified && $expected_url ]]; then
+    if push_head "$expected_branch" "$expected_url" "$head" "$hook_status"; then return 0; fi
     info '提交钩子报告已同步，但当前目标已变化，请单独核对。'
-  elif [[ $hook_failure ]]; then
+  elif [[ $hook_status == unverified ]]; then
     line "$yellow" '部分成功' '本地提交已保存，项目自动同步未确认。'
-    classify_git_error "$hook_failure"
-    report_git_error '项目自动同步未确认' '未提供' "$hook_failure" "$error_kind" \
+    classify_git_error "$result"
+    report_git_error '项目自动同步未确认' '未提供' "$result" "$error_kind" \
       '可在「提交与同步 → 推送」中单独重试，无需重新提交。'
   fi
   result_menu "$head" '' "$expected_branch" "$expected_url"
