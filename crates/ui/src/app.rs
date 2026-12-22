@@ -445,11 +445,11 @@ impl LineToIoApp {
         if self.clipboard.is_empty() {
             return;
         }
-        const OFFSET: f64 = 16.0;
+        let offset = self.preferences.canvas.paste_offset;
         self.session.execute(lineto_engine::Command::Paste {
             elements: self.clipboard.clone(),
-            dx: OFFSET,
-            dy: OFFSET,
+            dx: offset,
+            dy: offset,
         });
     }
 
@@ -1069,7 +1069,7 @@ impl LineToIoApp {
             .restore_focus(&ctx, self.canvas.text_editor.is_open());
         if self.pending_document_change.is_none()
             && !self.dialogs.is_open()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
+            && ctx.input_mut(|i| Action::Commands.consume_shortcut(i))
         {
             self.execute_action(&ctx, Action::Commands);
         }
@@ -1079,30 +1079,28 @@ impl LineToIoApp {
             && !ctx.egui_wants_keyboard_input()
         {
             ctx.input(|i| {
-                let context_changes = i.key_pressed(egui::Key::T)
-                    || i.key_pressed(egui::Key::Delete)
-                    || i.key_pressed(egui::Key::Backspace)
-                    || (i.modifiers.command
-                        && (i.key_pressed(egui::Key::Z) || i.key_pressed(egui::Key::Y)));
+                let text = Action::Tool(Tool::Text).shortcut_pressed(i);
+                let delete =
+                    Action::Delete.shortcut_pressed(i) || i.key_pressed(egui::Key::Backspace);
+                let undo = Action::Undo.shortcut_pressed(i);
+                let redo = Action::Redo.shortcut_pressed(i)
+                    || (i.modifiers.command && i.key_pressed(egui::Key::Y));
+                let context_changes = text || delete || undo || redo;
                 if context_changes {
                     self.canvas.cancel_drag_drafts();
                 }
-                if i.key_pressed(egui::Key::T) {
+                if text {
                     self.toolbar.active = Tool::Text;
                 }
-                if i.key_pressed(egui::Key::V) {
+                if Action::Tool(Tool::Select).shortcut_pressed(i) {
                     self.toolbar.active = Tool::Select;
                 }
-                if i.modifiers.command && i.key_pressed(egui::Key::Z) {
-                    if i.modifiers.shift {
-                        self.session.redo();
-                    } else {
-                        self.session.undo();
-                    }
-                } else if i.modifiers.command && i.key_pressed(egui::Key::Y) {
+                if undo {
+                    self.session.undo();
+                } else if redo {
                     self.session.redo();
                 }
-                if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
+                if delete {
                     self.session.execute(lineto_engine::Command::Delete {
                         ids: self.session.selection().ids().to_vec(),
                     });
@@ -1226,10 +1224,10 @@ impl LineToIoApp {
                 // 兼容旧测试只注入 Key 事件、不带 Key.modifiers 的路径。
                 let legacy_paste = i.modifiers.command && i.key_pressed(egui::Key::V);
                 (
-                    i.modifiers.command && i.key_pressed(egui::Key::S) && !i.modifiers.shift,
-                    i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S),
-                    i.modifiers.command && i.key_pressed(egui::Key::O),
-                    i.modifiers.command && i.key_pressed(egui::Key::N),
+                    Action::Save.shortcut_pressed(i),
+                    Action::SaveAs.shortcut_pressed(i),
+                    Action::Open.shortcut_pressed(i),
+                    Action::New.shortcut_pressed(i),
                     copy_event || copy_key || (i.modifiers.command && i.key_pressed(egui::Key::C)),
                     paste_event,
                     paste_key || legacy_paste,

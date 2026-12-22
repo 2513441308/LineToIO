@@ -12,6 +12,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 
 pub const GRID_RANGE: std::ops::RangeInclusive<f64> = 8.0..=256.0;
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+pub const PASTE_OFFSET_RANGE: std::ops::RangeInclusive<f64> = 0.0..=256.0;
 pub const SNAP_RANGE: std::ops::RangeInclusive<f64> = 0.0..=40.0;
 pub const SHAPE_SIZE_RANGE: std::ops::RangeInclusive<f64> =
     ShapeKind::MIN_INTERACTIVE_SIZE..=4096.0;
@@ -54,6 +55,8 @@ pub struct CanvasPreferences {
     pub wheel_zoom_speed: f64,
     /// 逻辑点，0 表示关闭吸附。
     pub snap_radius: f64,
+    /// 文档单位，每次粘贴沿两个轴应用同一偏移。
+    pub paste_offset: f64,
 }
 
 impl Default for CanvasPreferences {
@@ -63,6 +66,7 @@ impl Default for CanvasPreferences {
             grid_spacing: 20.0,
             wheel_zoom_speed: 1.0,
             snap_radius: 14.0,
+            paste_offset: 16.0,
         }
     }
 }
@@ -331,6 +335,11 @@ impl Preferences {
             ZOOM_RANGE,
         )?;
         in_range("canvas.snap_radius", self.canvas.snap_radius, SNAP_RANGE)?;
+        in_range(
+            "canvas.paste_offset",
+            self.canvas.paste_offset,
+            PASTE_OFFSET_RANGE,
+        )?;
         in_range(
             "shapes.stroke_width",
             self.shapes.stroke_width,

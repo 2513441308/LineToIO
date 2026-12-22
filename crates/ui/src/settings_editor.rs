@@ -3,8 +3,8 @@ use crate::{toolbar::shape_label, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_io::settings::{
     CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign, LineType, MAX_SHORTCUTS,
-    Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE, SNAP_RANGE, STROKE_RANGE, SettingsFile,
-    ShortcutPresets, TEXT_SIZE_RANGE, VerticalTextAlign, ZOOM_RANGE,
+    PASTE_OFFSET_RANGE, Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE, SNAP_RANGE, STROKE_RANGE,
+    SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -217,6 +217,13 @@ impl SettingsEditor {
                             "吸附距离（0 为关闭）",
                             &mut canvas.snap_radius,
                             SNAP_RANGE,
+                            1.0,
+                        );
+                        number(
+                            ui,
+                            "粘贴偏移",
+                            &mut canvas.paste_offset,
+                            PASTE_OFFSET_RANGE,
                             1.0,
                         );
                     }

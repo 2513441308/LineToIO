@@ -20,11 +20,70 @@ pub(super) enum Action {
     Save,
     SaveAs,
 }
+struct Shortcut {
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    text: &'static str,
+}
+
+impl Action {
+    fn shortcut(self) -> Option<Shortcut> {
+        use egui::{Key, Modifiers};
+        let (key, modifiers, text) = match self {
+            Self::Tool(Tool::Select) => (Key::V, Modifiers::NONE, "V"),
+            Self::Tool(Tool::Text) => (Key::T, Modifiers::NONE, "T"),
+            Self::New => (Key::N, Modifiers::COMMAND, "Ctrl+N"),
+            Self::Open => (Key::O, Modifiers::COMMAND, "Ctrl+O"),
+            Self::Save => (Key::S, Modifiers::COMMAND, "Ctrl+S"),
+            Self::SaveAs => (
+                Key::S,
+                Modifiers::COMMAND.plus(Modifiers::SHIFT),
+                "Ctrl+Shift+S",
+            ),
+            Self::Undo => (Key::Z, Modifiers::COMMAND, "Ctrl+Z"),
+            Self::Redo => (
+                Key::Z,
+                Modifiers::COMMAND.plus(Modifiers::SHIFT),
+                "Ctrl+Shift+Z",
+            ),
+            Self::Delete => (Key::Delete, Modifiers::NONE, "Delete"),
+            Self::Commands => (Key::K, Modifiers::COMMAND, "Ctrl+K"),
+            _ => return None,
+        };
+        Some(Shortcut {
+            key,
+            modifiers,
+            text,
+        })
+    }
+
+    pub fn shortcut_text(self) -> Option<&'static str> {
+        self.shortcut().map(|shortcut| shortcut.text)
+    }
+
+    pub fn shortcut_pressed(self, input: &egui::InputState) -> bool {
+        self.shortcut().is_some_and(|shortcut| {
+            if shortcut.modifiers.command
+                && (!input.modifiers.command
+                    || (matches!(self, Self::Save | Self::SaveAs | Self::Undo | Self::Redo)
+                        && input.modifiers.shift != shortcut.modifiers.shift))
+            {
+                return false;
+            }
+            input.key_pressed(shortcut.key)
+        })
+    }
+
+    pub fn consume_shortcut(self, input: &mut egui::InputState) -> bool {
+        self.shortcut()
+            .is_some_and(|shortcut| input.consume_key(shortcut.modifiers, shortcut.key))
+    }
+}
+
 pub(super) struct Entry {
     pub action: Action,
     pub label: &'static str,
     pub icon: Icon,
-    pub shortcut: Option<&'static str>,
     group: &'static str,
     keywords: &'static str,
 }
@@ -33,7 +92,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Select),
         label: "选择工具",
         icon: Icon::Select,
-        shortcut: Some("V"),
         group: "绘图",
         keywords: "select move",
     },
@@ -41,7 +99,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::Rect)),
         label: "矩形工具",
         icon: Icon::Rect,
-        shortcut: None,
         group: "绘图",
         keywords: "rectangle",
     },
@@ -49,7 +106,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::RoundedRect)),
         label: "圆角矩形工具",
         icon: Icon::RoundedRect,
-        shortcut: None,
         group: "绘图",
         keywords: "rounded",
     },
@@ -57,7 +113,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::Terminator)),
         label: "起止框工具",
         icon: Icon::Terminator,
-        shortcut: None,
         group: "绘图",
         keywords: "terminator capsule",
     },
@@ -65,7 +120,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::Diamond)),
         label: "菱形工具",
         icon: Icon::Diamond,
-        shortcut: None,
         group: "绘图",
         keywords: "diamond",
     },
@@ -73,7 +127,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::Ellipse)),
         label: "椭圆工具",
         icon: Icon::Ellipse,
-        shortcut: None,
         group: "绘图",
         keywords: "ellipse",
     },
@@ -81,7 +134,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Place(ShapeKind::Circle)),
         label: "圆形工具",
         icon: Icon::Circle,
-        shortcut: None,
         group: "绘图",
         keywords: "circle round",
     },
@@ -89,7 +141,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Connect),
         label: "箭头工具",
         icon: Icon::Arrow,
-        shortcut: None,
         group: "绘图",
         keywords: "arrow connect 连线",
     },
@@ -97,7 +148,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Tool(Tool::Text),
         label: "文字工具",
         icon: Icon::Text,
-        shortcut: Some("T"),
         group: "绘图",
         keywords: "text",
     },
@@ -105,7 +155,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::New,
         label: "新建画布",
         icon: Icon::File,
-        shortcut: Some("Ctrl+N"),
         group: "文件",
         keywords: "new clear 新建 清空",
     },
@@ -113,7 +162,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Open,
         label: "打开文件",
         icon: Icon::Open,
-        shortcut: Some("Ctrl+O"),
         group: "文件",
         keywords: "open load 打开 读取",
     },
@@ -121,7 +169,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Save,
         label: "保存",
         icon: Icon::Save,
-        shortcut: Some("Ctrl+S"),
         group: "文件",
         keywords: "save 保存 写入",
     },
@@ -129,7 +176,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::SaveAs,
         label: "另存为",
         icon: Icon::Save,
-        shortcut: Some("Ctrl+Shift+S"),
         group: "文件",
         keywords: "save as 另存为 导出",
     },
@@ -137,7 +183,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Undo,
         label: "撤销",
         icon: Icon::Undo,
-        shortcut: Some("Ctrl+Z"),
         group: "编辑",
         keywords: "undo",
     },
@@ -145,7 +190,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Redo,
         label: "重做",
         icon: Icon::Redo,
-        shortcut: Some("Ctrl+Shift+Z"),
         group: "编辑",
         keywords: "redo",
     },
@@ -153,7 +197,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Delete,
         label: "删除所选对象",
         icon: Icon::Delete,
-        shortcut: Some("Delete"),
         group: "编辑",
         keywords: "delete",
     },
@@ -161,7 +204,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::ZoomIn,
         label: "放大画布",
         icon: Icon::ZoomIn,
-        shortcut: None,
         group: "视图",
         keywords: "zoom in 缩放",
     },
@@ -169,7 +211,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::ZoomOut,
         label: "缩小画布",
         icon: Icon::ZoomOut,
-        shortcut: None,
         group: "视图",
         keywords: "zoom out 缩放",
     },
@@ -177,7 +218,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::ResetView,
         label: "重置视图",
         icon: Icon::Reset,
-        shortcut: None,
         group: "视图",
         keywords: "reset fit 适应",
     },
@@ -185,7 +225,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Help,
         label: "操作说明",
         icon: Icon::Help,
-        shortcut: None,
         group: "帮助",
         keywords: "help shortcuts 快捷键",
     },
@@ -193,7 +232,6 @@ const ENTRIES: &[Entry] = &[
         action: Action::Settings,
         label: "设置",
         icon: Icon::Settings,
-        shortcut: None,
         group: "文件",
         keywords: "配置 偏好 预设 settings",
     },
@@ -344,15 +382,35 @@ impl WorkspaceDialogs {
                         .max_height((ui.available_height() - footer_height).max(0.0))
                         .show(ui, |ui| {
                             for (icon, label, key) in [
-                                (Icon::Select, "选择与移动", "V"),
-                                (Icon::Text, "原位文字", "T"),
+                                (
+                                    Icon::Select,
+                                    "选择与移动",
+                                    Action::Tool(Tool::Select).shortcut_text().unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Text,
+                                    "原位文字",
+                                    Action::Tool(Tool::Text).shortcut_text().unwrap_or(""),
+                                ),
                                 (Icon::Font, "完成文字", "Ctrl+Enter"),
                                 (Icon::Close, "取消草稿", "Escape"),
                                 (Icon::View, "平移画布", "中键 / 空格拖动"),
                                 (Icon::ZoomIn, "缩放画布", "滚轮"),
-                                (Icon::Undo, "撤销", "Ctrl+Z"),
-                                (Icon::Redo, "重做", "Ctrl+Shift+Z"),
-                                (Icon::Search, "命令查找", "Ctrl+K"),
+                                (
+                                    Icon::Undo,
+                                    "撤销",
+                                    Action::Undo.shortcut_text().unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Redo,
+                                    "重做",
+                                    Action::Redo.shortcut_text().unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Search,
+                                    "命令查找",
+                                    Action::Commands.shortcut_text().unwrap_or(""),
+                                ),
                             ] {
                                 ui_style::shortcut_row(ui, icon, label, key);
                             }
@@ -445,7 +503,7 @@ impl WorkspaceDialogs {
                                     ui,
                                     entry.icon,
                                     entry.label,
-                                    entry.shortcut,
+                                    entry.action.shortcut_text(),
                                     entry.action.enabled(session, editing),
                                     index == self.selected,
                                 );

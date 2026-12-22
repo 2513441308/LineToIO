@@ -191,6 +191,7 @@ fn settings_reject_invalid_types_ranges_and_shape_sizes() {
             "system_fonts",
         ),
         ("[canvas]\nwheel_zoom_speed = inf", "wheel_zoom_speed"),
+        ("[canvas]\npaste_offset = -1", "paste_offset"),
         ("[shapes.sizes]\ncircle = [100, 120]", "circle"),
         ("[shapes]\nfill = [256, 0, 0, 0]", "fill"),
         ("[arrows]\nline = \"unsupported\"", "line"),

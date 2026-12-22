@@ -3329,6 +3329,9 @@ fn real_copy_and_paste_events_use_internal_clipboard_once() {
 
     // 旧 Key 路径单独仍可用，并且后续释放不重复粘贴。
     let mut legacy_app = LineToIoApp::new();
+    let mut preferences = legacy_app.preferences.clone();
+    preferences.canvas.paste_offset = 32.0;
+    legacy_app.apply_preferences(preferences);
     let _ = app_shape_for_drag(&mut legacy_app);
     workspace_frame(&ctx, &mut legacy_app, vec![]).drop_without_applying_deltas();
     workspace_frame(&ctx, &mut legacy_app, app_key(cmd, egui::Key::C))
@@ -3337,6 +3340,14 @@ fn real_copy_and_paste_events_use_internal_clipboard_once() {
     workspace_frame(&ctx, &mut legacy_app, app_key(cmd, egui::Key::V))
         .drop_without_applying_deltas();
     assert_eq!(legacy_app.session.doc().elements().len(), 2);
+    assert!(
+        legacy_app
+            .session
+            .doc()
+            .elements()
+            .iter()
+            .any(|element| element.bounds() == lineto_geom::Rect::new(332.0, 182.0, 472.0, 246.0))
+    );
     workspace_frame(
         &ctx,
         &mut legacy_app,
