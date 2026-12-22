@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 用数字操作当前仓库。需要 Bash 4.4+（Windows 使用 Git Bash）。
+# 用方向键或数字操作当前仓库。需要 Bash 4.4+（Windows 使用 Git Bash）。
 set -uo pipefail
 export GIT_PAGER=cat
 
 cyan='' green='' yellow='' red='' reset=''
-if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
+if [[ -t 1 && ${TERM:-} != dumb && ! -v NO_COLOR ]]; then
   cyan=$'\e[36m' green=$'\e[32m' yellow=$'\e[33m' red=$'\e[31m' reset=$'\e[0m'
 fi
 
@@ -29,7 +29,7 @@ run_git() {
   (( code == 0 )) || fail "Git 退出码 $code，请查看上方原因。"
 }
 
-choose() {
+choose_number() {
   local -i max=$1
   local answer
   while true; do
@@ -44,9 +44,123 @@ choose() {
   done
 }
 
+read_menu_key() {
+  local char prefix tail
+  key=''
+  if ! IFS= read -rsn1 char; then printf '\n'; exit 0; fi
+  case $char in
+    ''|$'\r'|$'\n') key=enter ;;
+    ' ') key=space ;;
+    [0-9]) key=$char ;;
+    $'\177'|$'\b') key=erase ;;
+    $'\e')
+      if ! IFS= read -rsn1 -t 0.15 prefix; then
+        key=back
+      elif [[ $prefix == '[' || $prefix == O ]]; then
+        # 方向键可能使用 CSI 或 SS3。忽略其他完整转义序列。
+        while IFS= read -rsn1 -t 0.15 tail; do
+          case $tail in
+            A) key=up; break ;;
+            B) key=down; break ;;
+            [@-~]|'') break ;;
+          esac
+        done
+      fi ;;
+  esac
+}
+
+menu_row() {
+  local -i row=$1 active=$2 number=$((row+1))
+  local marker='  ' text=${items[row]} check=' '
+  if (( row == active )); then printf '%s' "$cyan"; marker='› '; fi
+  if (( row == last )); then number=0; fi
+  printf '%s%2d  ' "$marker" "$number"
+  if [[ $kind == files ]]; then
+    case $number in
+      1) text+="  ${#selected[@]} 项" ;;
+      0|2|3) ;;
+      *) [[ -v selected[number-4] ]] && check=x; printf '[%s] ' "$check" ;;
+    esac
+  fi
+  label "$text"
+  printf '%s\n' "$reset"
+}
+
+select_menu() {
+  local title=$1 back=$2 kind=$3
+  shift 3
+  local -a items=("$@" "$back")
+  local -i last=$# cursor=0 first=0 visible row height=0 number=-1
+  local size key digits='' hint interactive=0
+  if [[ -t 0 && -t 1 && ${TERM:-} != dumb ]]; then
+    size=$(stty size 2>/dev/null) || size=''
+    if [[ $size =~ ^([1-9][0-9]{0,4})[[:space:]] ]]; then height=${BASH_REMATCH[1]}; fi
+    if (( height == 0 || height >= 6 )); then interactive=1; fi
+  fi
+  printf '\n%s\n' "$title"
+  if (( ! interactive )); then
+    for ((row=0; row<=last; row++)); do menu_row "$row" -1; done
+    choose_number "$last"
+    return
+  fi
+
+  # 限制重绘的行数，长文件清单可随光标滚动。确认页默认停在取消。
+  visible=$((last+1))
+  if (( visible > 12 )); then visible=12; fi
+  if (( height > 0 && visible > height-3 )); then visible=$((height-3)); fi
+  if [[ $kind == confirm ]]; then cursor=$last; fi
+  hint='↑/↓ 移动 · Enter 选中 · Esc 返回'
+  if [[ $kind == files ]]; then hint+=' · 空格勾选'; fi
+
+  while true; do
+    if (( cursor < first )); then first=$cursor; fi
+    if (( cursor >= first + visible )); then first=$((cursor-visible+1)); fi
+    # 渲染时关闭自动折行，避免长文件名让下一次光标定位错行。
+    printf '\e[?7l'
+    for ((row=first; row<first+visible; row++)); do menu_row "$row" "$cursor"; done
+    printf '%s' "$hint"
+    if (( visible <= last )); then printf '  [%d/%d]' "$((cursor+1))" "$((last+1))"; fi
+    if [[ $digits ]]; then printf '  编号 %s' "$digits"; fi
+    printf '\e[?7h'
+
+    read_menu_key
+    number=-1
+    case $key in
+      up) cursor=$(((cursor+last)%(last+1))); digits='' ;;
+      down) cursor=$(((cursor+1)%(last+1))); digits='' ;;
+      back) number=0 ;;
+      erase) digits=${digits%?} ;;
+      [0-9])
+        if (( ${#digits} < 9 )); then digits+=$key; fi
+        ;;
+      enter)
+        if [[ $digits ]]; then
+          if [[ $digits =~ ^(0|[1-9][0-9]{0,8})$ ]] && (( digits <= last )); then number=$digits
+          else printf '\a'; fi
+          digits=''
+        elif (( cursor == last )); then number=0
+        else number=$((cursor+1)); fi ;;
+      space)
+        if [[ $kind == files ]] && (( cursor >= 3 && cursor < last )); then number=$((cursor+1)); fi ;;
+    esac
+
+    if [[ $kind == files ]] && (( number >= 4 )); then
+      cursor=$((number-1))
+      row=$((number-4))
+      if [[ -v selected[row] ]]; then unset 'selected[row]'; else selected[row]=1; fi
+      number=-1
+    fi
+    if (( number >= 0 )); then
+      choice=$number
+      printf '\r\e[2K\n'
+      return 0
+    fi
+    printf '\r\e[%dA\e[J' "$visible"
+  done
+}
+
 confirm() {
-  printf '\n%s\n  1  确认执行\n  0  取消\n' "$1"
-  choose 1
+  select_menu "$1" '取消' confirm '确认执行'
   (( choice == 1 )) && return 0
   cancel
   return 1
@@ -84,12 +198,9 @@ list_files() {
 }
 
 pick_item() {
-  local title=$1 i=0 item
+  local title=$1
   shift
-  printf '\n%s\n' "$title"
-  for item; do printf '  %2d  %s\n' "$((++i))" "$(label "$item")"; done
-  printf '   0  返回\n'
-  choose "$#"
+  select_menu "$title" '返回' pick "$@"
   (( choice > 0 ))
 }
 
@@ -118,7 +229,7 @@ diff_menu() {
 }
 
 index_menu() {
-  local mode=$1 operation file mark i n
+  local mode=$1 operation file i n
   local -a files=() selected=() chosen=() action=()
   if [[ $mode == stage ]]; then
     n=$2
@@ -141,15 +252,8 @@ index_menu() {
   if (( n == 0 )); then info "没有可$operation 的文件。"; return; fi
 
   while true; do
-    printf '\n%s文件（输入文件编号可勾选或取消勾选）\n' "$operation"
-    printf '   1  执行所选  %d 项\n   2  全选\n   3  清空选择\n' "${#selected[@]}"
-    for ((i=0; i<n; i++)); do
-      mark=' '
-      [[ -v selected[i] ]] && mark=x
-      printf '  %2d  [%s] %s\n' "$((i+4))" "$mark" "$(label "${files[i]}")"
-    done
-    printf '   0  返回\n'
-    choose "$((n+3))"
+    select_menu "$operation 文件（空格或文件编号勾选）" '返回' files \
+      '执行所选' '全选' '清空选择' "${files[@]}"
     case $choice in
       0)
         cancel
@@ -414,15 +518,8 @@ main() {
   cd -- "$root" || return 1
   printf '%sLineToIO Git 助手%s\n工作区  %s\n' "$cyan" "$reset" "$root"
   while true; do
-    printf '\n当前分支  %s\n' "$(git symbolic-ref --quiet --short HEAD || printf '未选择分支')"
-    cat <<'MENU'
-  1  查看
-  2  整理文件
-  3  提交与同步
-  4  分支
-  0  退出
-MENU
-    choose 4
+    select_menu "当前分支  $(git symbolic-ref --quiet --short HEAD || printf '未选择分支')" \
+      '退出' pick '查看' '整理文件' '提交与同步' '分支'
     case $choice in
       0) printf '已退出 Git 助手。\n'; return 0 ;;
       1) view_menu ;;
