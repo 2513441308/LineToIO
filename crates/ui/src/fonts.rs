@@ -629,21 +629,33 @@ impl FontLoader {
         ctx.data_mut(|d| d.insert_temp(aliases_id(), self.aliases.clone()));
     }
 
-    pub fn picker_choices(&self) -> FontChoices {
+    pub fn picker_choices(&self, preferred: Option<&[String]>) -> FontChoices {
+        let system_family = |name: &str| {
+            let &index = self.index.get(&catalog::normalized(name))?;
+            (index >= self.bundled_count).then(|| self.entries[index].family.clone())
+        };
+        let mut system = Vec::new();
+        let matches: Vec<_> = match preferred {
+            Some(names) => names
+                .iter()
+                .filter_map(|name| system_family(name))
+                .collect(),
+            None => COMMON_SYSTEM_FAMILIES
+                .iter()
+                .filter_map(|aliases| aliases.iter().find_map(|name| system_family(name)))
+                .collect(),
+        };
+        for family in matches {
+            if !system.contains(&family) {
+                system.push(family);
+            }
+        }
         FontChoices {
             bundled: self.entries[..self.bundled_count]
                 .iter()
                 .map(|entry| entry.family.clone())
                 .collect(),
-            system: COMMON_SYSTEM_FAMILIES
-                .iter()
-                .filter_map(|aliases| {
-                    aliases.iter().find_map(|name| {
-                        let &index = self.index.get(&catalog::normalized(name))?;
-                        (index >= self.bundled_count).then(|| self.entries[index].family.clone())
-                    })
-                })
-                .collect(),
+            system,
         }
     }
 
@@ -1038,10 +1050,17 @@ mod tests {
         let font = skrifa::FontRef::from_index(&data.font, data.index)?;
         use skrifa::MetadataProvider;
         assert!(font.charmap().map('A').is_some());
-        let grouped = loader.picker_choices();
+        let grouped = loader.picker_choices(None);
         assert_eq!(grouped.bundled.len(), 9);
         assert!(grouped.system.contains(&arial));
         assert!(grouped.system.len() <= 5);
+        let custom = loader.picker_choices(Some(&[
+            "arial".into(),
+            "Arial".into(),
+            "LineToIO Missing Font".into(),
+        ]));
+        assert_eq!(custom.bundled, grouped.bundled);
+        assert_eq!(custom.system, std::slice::from_ref(&arial));
         let mut symbols = Vec::new();
         for (name, file) in [
             ("Symbol", "symbol.ttf"),

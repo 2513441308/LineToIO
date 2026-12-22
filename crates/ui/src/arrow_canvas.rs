@@ -1,9 +1,6 @@
 //! 自由/绑定端点的命中与手柄，屏幕交互范围不随缩放变化。
 use super::*;
 
-/// 吸附阈值：屏幕距离，不随缩放变化；只对最近候选生效。
-const ARROW_SNAP_RADIUS: f64 = 14.0;
-
 impl CanvasView {
     /// 优先复用靠近指针的既有起点，而不建立箭头之间的依赖。
     pub(super) fn shared_arrow_start(
@@ -89,8 +86,13 @@ impl CanvasView {
             .then_some(ArrowEndpoint::Free(point))
     }
 
+    /// 吸附阈值使用屏幕距离，不随缩放变化。
     fn snap_shape_at(&self, session: &Session, point: Point) -> Option<ElementId> {
-        lineto_engine::snap_shape_at(session.doc(), point, ARROW_SNAP_RADIUS / self.zoom)
+        let radius = self.preferences.snap_radius;
+        if radius == 0.0 {
+            return None;
+        }
+        lineto_engine::snap_shape_at(session.doc(), point, radius / self.zoom)
     }
 
     pub(super) fn draw_snap_marker(

@@ -1,4 +1,5 @@
 //! 专用模态：命令搜索与帮助共享外壳，但不把帮助做成菜单的返回页。
+use super::settings_editor::SettingsEditor;
 use crate::{toolbar::Tool, ui_icons::Icon, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_engine::Session;
@@ -13,6 +14,7 @@ pub(super) enum Action {
     ResetView,
     Commands,
     Help,
+    Settings,
     New,
     Open,
     Save,
@@ -187,6 +189,14 @@ const ENTRIES: &[Entry] = &[
         group: "帮助",
         keywords: "help shortcuts 快捷键",
     },
+    Entry {
+        action: Action::Settings,
+        label: "设置",
+        icon: Icon::Settings,
+        shortcut: None,
+        group: "文件",
+        keywords: "配置 偏好 预设 settings",
+    },
 ];
 impl Action {
     pub fn enabled(self, session: &Session, editing: bool) -> bool {
@@ -204,6 +214,7 @@ impl Action {
 pub(super) enum Dialog {
     Commands,
     Help,
+    Settings,
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -255,6 +266,7 @@ impl WorkspaceDialogs {
         ctx: &egui::Context,
         session: &Session,
         editing: bool,
+        settings: &mut SettingsEditor,
     ) -> Option<Action> {
         let dialog = self.active?;
         let mut composing_this_frame = self.composing;
@@ -299,6 +311,9 @@ impl WorkspaceDialogs {
         let response = modal.show(ctx, |ui| {
             ui.set_width(width);
             match dialog {
+                Dialog::Settings => {
+                    close = settings.show(ui, screen.height() * 0.52);
+                }
                 Dialog::Help => {
                     ui.horizontal(|ui| {
                         ui.heading("操作说明");
@@ -432,9 +447,10 @@ impl WorkspaceDialogs {
                 }
             }
         });
+        let clicked_backdrop = response.backdrop_response.clicked();
         if close
-            || response.backdrop_response.clicked()
-            || (!composing_this_frame && response.should_close())
+            || (clicked_backdrop && !matches!(dialog, Dialog::Settings))
+            || (!clicked_backdrop && !composing_this_frame && response.should_close())
             || action.is_some()
         {
             self.close(ctx);

@@ -122,3 +122,73 @@ fn opening_a_missing_file_reports_an_error() {
     let result = lineto_io::open(&path);
     assert!(result.is_err(), "打开不存在的文件应返回错误而不是 panic");
 }
+
+#[test]
+fn settings_round_trip_protects_invalid_and_externally_changed_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_io::settings::{Preferences, SettingsFile};
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.tmp")
+        .join(format!("settings-io-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("settings.toml");
+    let backup = path.with_extension("toml.invalid.bak");
+    let lock = path.with_extension("lock");
+    let mut store = SettingsFile::open(path.clone());
+    assert_eq!(store.load()?, Preferences::default());
+    let partial = "[canvas]\ngrid_spacing = 24\nsnap_radius = 0\n[text]\nfont = \"Noto Sans SC\"";
+    let parsed = Preferences::parse(partial)?;
+    assert_eq!(parsed.canvas.grid_spacing, 24.0);
+    assert_eq!(parsed.canvas.snap_radius, 0.0);
+    assert_eq!(parsed.arrows, Preferences::default().arrows);
+    store.save(&parsed, false)?;
+    assert_eq!(SettingsFile::open(path.clone()).load()?, parsed);
+
+    let broken = "[canvas]\ngrid_spacing = nan";
+    std::fs::write(&path, broken)?;
+    assert!(store.save(&parsed, false).is_err());
+    assert!(store.load().is_err_and(|err| err.contains("grid_spacing")));
+    assert!(store.save(&parsed, false).is_err());
+    assert_eq!(std::fs::read_to_string(&path)?, broken);
+    store.save(&Preferences::default(), true)?;
+    assert_eq!(std::fs::read_to_string(backup.clone())?, broken);
+    assert_eq!(
+        SettingsFile::open(path.clone()).load()?,
+        Preferences::default()
+    );
+    let other_broken = "[canvas]\nsnap_radius = -1";
+    let second_backup = path.with_extension("toml.invalid.1.bak");
+    std::fs::write(&path, other_broken)?;
+    assert!(store.load().is_err());
+    store.save(&Preferences::default(), true)?;
+    assert_eq!(std::fs::read_to_string(&backup)?, broken);
+    assert_eq!(std::fs::read_to_string(&second_backup)?, other_broken);
+
+    std::fs::remove_file(path)?;
+    std::fs::remove_file(backup)?;
+    std::fs::remove_file(second_backup)?;
+    std::fs::remove_file(lock)?;
+    std::fs::remove_dir(folder)?;
+    Ok(())
+}
+
+#[test]
+fn settings_reject_invalid_types_ranges_and_shape_sizes() {
+    use lineto_io::settings::Preferences;
+    for (source, field) in [
+        ("version = 2", "版本"),
+        (
+            "system_fonts = [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\"]",
+            "system_fonts",
+        ),
+        ("[canvas]\nwheel_zoom_speed = inf", "wheel_zoom_speed"),
+        ("[shapes.sizes]\ncircle = [100, 120]", "circle"),
+        ("[shapes]\nfill = [256, 0, 0, 0]", "fill"),
+        ("[arrows]\nline = \"unsupported\"", "line"),
+    ] {
+        assert!(
+            Preferences::parse(source).is_err_and(|reason| reason.contains(field)),
+            "{source}"
+        );
+    }
+}

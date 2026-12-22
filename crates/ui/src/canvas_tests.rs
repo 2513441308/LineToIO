@@ -1723,6 +1723,16 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
             matches!(view.edited_arrow_endpoint_at(&source, near_edge, ElementId(999)),
             Some(ArrowEndpoint::Fixed { target, .. }) if target == id)
         );
+        view.preferences.snap_radius = 0.0;
+        let center = Point::new(100.0, 100.0);
+        assert_eq!(
+            view.arrow_endpoint_at(&source, center.x, center.y, None),
+            Some(ArrowEndpoint::Free(center))
+        );
+        assert_eq!(
+            view.edited_arrow_endpoint_at(&source, center, ElementId(999)),
+            Some(ArrowEndpoint::Free(center))
+        );
     }
 }
 
@@ -1833,7 +1843,7 @@ fn shape_drag_creates_draft_previews_and_keeps_document_and_redo_unchanged() {
     assert_eq!(draft.original_bounds, Rect::new(100.0, 100.0, 240.0, 164.0));
     assert_eq!(draft.press_doc, lineto_geom::Point::new(170.0, 132.0));
     assert_eq!(draft.current_doc, lineto_geom::Point::new(320.0, 132.0));
-    assert_eq!(draft.locked_zoom, 1.0);
+    assert_eq!(draft.snap_threshold(), 14.0);
     assert_eq!(
         draft.preview_bounds(),
         Rect::new(250.0, 100.0, 390.0, 164.0)
@@ -2218,7 +2228,7 @@ fn shape_drag_threshold_uses_locked_zoom_for_wide_and_tall_shapes() {
             vec![egui::Event::PointerMoved(end)],
         );
         let draft = shape_draft(&view);
-        assert_eq!(draft.locked_zoom, zoom);
+        assert_eq!(draft.snap_threshold(), 14.0 / zoom);
         assert_eq!(draft.snap_threshold(), 14.0 / zoom);
         frame(
             &ctx,
@@ -2269,7 +2279,7 @@ fn shape_drag_zoom_change_during_drag_does_not_change_locked_threshold() {
         vec![egui::Event::PointerMoved(end)],
     );
     let draft = shape_draft(&view);
-    assert_eq!(draft.locked_zoom, 1.0);
+    assert_eq!(draft.snap_threshold(), 14.0);
     assert_eq!(draft.snap_threshold(), 14.0);
     // 拖动期间缩放按钮/滚轮被忽略，外部强制改 zoom 也不改变锁定阈值。
     view.nudge_zoom(1.25);

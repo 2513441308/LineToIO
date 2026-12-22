@@ -3,6 +3,7 @@ use egui::{Color32, Pos2, Stroke, Vec2};
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
     Search,
+    Settings,
     View,
     Help,
     Undo,
@@ -39,6 +40,13 @@ impl Icon {
             ));
         };
         match self {
+            Self::Settings => {
+                for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -1.0)] {
+                    line((-7.0, y), (x - 2.0, y));
+                    line((x + 2.0, y), (7.0, y));
+                    p.circle_stroke(c + Vec2::new(x, y), 2.0, s);
+                }
+            }
             Self::Search => {
                 p.circle_stroke(c - Vec2::splat(1.5), 4.5, s);
                 line((2.0, 2.0), (6.0, 6.0));

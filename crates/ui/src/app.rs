@@ -21,6 +21,10 @@ mod main_menu;
 #[path = "workspace_dialogs.rs"]
 mod workspace_dialogs;
 use workspace_dialogs::{Action, Dialog, WorkspaceDialogs};
+#[path = "settings_editor.rs"]
+mod settings_editor;
+use lineto_io::settings::Preferences;
+use settings_editor::SettingsEditor;
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
@@ -70,6 +74,8 @@ pub struct LineToIoApp {
     /// 三类形状槽位各自记住的变体。
     shape_variants: ShapeVariants,
     tool_styles: ToolStyles,
+    preferences: Preferences,
+    settings: SettingsEditor,
     main_menu: main_menu::MainMenu,
     dialogs: WorkspaceDialogs,
     theme: Theme,
@@ -105,15 +111,38 @@ impl Default for LineToIoApp {
 
 impl LineToIoApp {
     pub fn new() -> Self {
+        Self::with_settings(SettingsEditor::default(), Preferences::default())
+    }
+
+    pub fn with_user_settings() -> Self {
+        let (settings, preferences) = SettingsEditor::load(lineto_io::settings::user_path());
+        Self::with_settings(settings, preferences)
+    }
+
+    fn with_settings(settings: SettingsEditor, preferences: Preferences) -> Self {
         let theme = Theme::light();
         let mut canvas = CanvasView::new();
         canvas.set_theme(theme);
+        canvas.preferences = preferences.canvas;
+        canvas.shape_sizes = preferences.shapes.sizes;
+        canvas.text_size = preferences.text.size;
+        let tool_styles = ToolStyles::from_preferences(&preferences);
+        let mut toolbar = Toolbar::new();
+        toolbar.arrow_head = tool_styles.get(Tool::Connect).arrow_head;
+        let file_notice = settings.load_error().map(|_| {
+            (
+                "设置加载失败，已使用默认值。详情见主菜单的设置。".to_owned(),
+                0.0,
+            )
+        });
         LineToIoApp {
             session: Session::new(),
             canvas,
-            toolbar: Toolbar::new(),
+            toolbar,
             shape_variants: ShapeVariants::default(),
-            tool_styles: ToolStyles::default(),
+            tool_styles,
+            preferences,
+            settings,
             main_menu: main_menu::MainMenu,
             dialogs: WorkspaceDialogs::default(),
             theme,
@@ -131,7 +160,7 @@ impl LineToIoApp {
             close_confirmed: false,
             clipboard: Vec::new(),
             paste_chord: PasteChord::default(),
-            file_notice: None,
+            file_notice,
             layout_warning_shown: None,
             #[cfg(test)]
             save_picker: None,
@@ -325,13 +354,30 @@ impl LineToIoApp {
         });
     }
 
+    fn apply_preferences(&mut self, preferences: Preferences) {
+        let previous_style = self.tool_styles.get(self.toolbar.active);
+        self.tool_styles
+            .apply_preferences(&self.preferences, &preferences);
+        if self.tool_styles.get(self.toolbar.active) != previous_style {
+            self.style_editor.refresh_tool_preset();
+        }
+        self.toolbar.arrow_head = self.tool_styles.get(Tool::Connect).arrow_head;
+        self.canvas.preferences = preferences.canvas;
+        self.canvas.shape_sizes = preferences.shapes.sizes;
+        self.canvas.text_size = preferences.text.size;
+        if let Some(loader) = &self.font_loader {
+            self.font_choices = loader.picker_choices(preferences.system_fonts.as_deref());
+        }
+        self.preferences = preferences;
+    }
+
     /// 先载入随包 CJK 基础字体，后台补充 Windows 字体候选。
     fn ensure_fonts(&mut self, ctx: &egui::Context) {
         if self.fonts_installed {
             return;
         }
         let loader = fonts::FontLoader::install(ctx);
-        self.font_choices = loader.picker_choices();
+        self.font_choices = loader.picker_choices(self.preferences.system_fonts.as_deref());
         self.font_warning = loader.warning.clone();
         self.font_loader = Some(loader);
         self.fonts_installed = true;
@@ -504,6 +550,10 @@ impl LineToIoApp {
             Action::ZoomOut => self.canvas.nudge_zoom(0.8),
             Action::ResetView => self.canvas.reset_view(),
             Action::Commands => self.dialogs.open(ctx, Dialog::Commands, return_focus),
+            Action::Settings => {
+                self.settings.begin(&self.preferences);
+                self.dialogs.open(ctx, Dialog::Settings, return_focus);
+            }
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
@@ -974,7 +1024,7 @@ impl LineToIoApp {
         crate::ui_diagnostics::begin_frame(&ctx);
         if let Some(loader) = &mut self.font_loader {
             if loader.poll(&ctx) {
-                self.font_choices = loader.picker_choices();
+                self.font_choices = loader.picker_choices(self.preferences.system_fonts.as_deref());
             }
             for e in self.session.doc().elements().iter() {
                 if matches!(&e.kind, lineto_doc::ElementKind::Shape{text,..}|lineto_doc::ElementKind::Text{text,..} if !text.is_empty())
@@ -1325,11 +1375,17 @@ impl LineToIoApp {
 
         self.empty_hint(ui.painter(), screen);
         self.file_notice_bar(&ctx, screen);
-        if let Some(action) =
-            self.dialogs
-                .show(&ctx, &self.session, self.canvas.text_editor.is_open())
-        {
+        if let Some(action) = self.dialogs.show(
+            &ctx,
+            &self.session,
+            self.canvas.text_editor.is_open(),
+            &mut self.settings,
+        ) {
             self.execute_action(&ctx, action);
+        }
+        if let Some(preferences) = self.settings.take_update() {
+            self.apply_preferences(preferences);
+            ctx.request_repaint();
         }
         self.show_unsaved_dialog(&ctx);
         if let Some(loader) = &mut self.font_loader {

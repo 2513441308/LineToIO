@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
                 }
             }
             let _ = cc;
-            Ok(Box::new(LineToIoApp::new()))
+            Ok(Box::new(LineToIoApp::with_user_settings()))
         }),
     )
 }

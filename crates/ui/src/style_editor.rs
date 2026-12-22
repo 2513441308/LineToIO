@@ -52,6 +52,12 @@ impl StyleEditor {
             Some(PropertyKind::Shape | PropertyKind::Arrow)
         );
     }
+    pub fn refresh_tool_preset(&mut self) {
+        if self.open && self.target.is_none() {
+            self.initialized = false;
+        }
+    }
+
     pub fn tool_draft(&self) -> Option<&Style> {
         (self.open && self.target.is_none() && self.draft != self.original).then_some(&self.draft)
     }

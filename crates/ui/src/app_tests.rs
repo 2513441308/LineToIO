@@ -1029,12 +1029,17 @@ pub(super) fn workspace_frame(
     app: &mut LineToIoApp,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
+    workspace_frame_at_size(ctx, app, egui::vec2(1100.0, 720.0), events)
+}
+fn workspace_frame_at_size(
+    ctx: &egui::Context,
+    app: &mut LineToIoApp,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1100.0, 720.0),
-            )),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         },
@@ -3958,4 +3963,134 @@ fn responsive_card_tracks_workspace_and_top_blank_accepts_press() {
             "顶部空白应可起笔 {scale} {pos:?}"
         );
     }
+}
+
+#[test]
+fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::ArrowHead;
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.tmp")
+        .join(format!("settings-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("settings.toml");
+    std::fs::write(&path, "version = 999")?;
+    let (editor, original) = SettingsEditor::load(Some(path.clone()));
+    let mut app = LineToIoApp::with_settings(editor, original);
+    let ctx = egui::Context::default();
+    app.ensure_fonts(&ctx);
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(410.0, 230.0, 480.0, 290.0),
+        style: lineto_doc::Style::default(),
+    });
+    let existing = app.session.selection().ids()[0];
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+    let menu_entry = workspace_label(&ctx, &mut app, "设置");
+    workspace_click(&ctx, &mut app, menu_entry);
+    assert!(app.dialogs.is_open());
+
+    let small_size = egui::vec2(640.0, 400.0);
+    let small_label = |app: &mut LineToIoApp, label: &str| {
+        let out = workspace_frame_at_size(&ctx, app, small_size, vec![]);
+        let pos = out.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let text = t.galley.rect.translate(t.pos.to_vec2());
+                (item.clip_rect.contains_rect(text)
+                    && Rect::from_min_size(egui::Pos2::ZERO, small_size).contains_rect(text))
+                .then_some(text.center())
+            }
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        pos.ok_or_else(|| format!("小窗口未完整显示 {label}"))
+    };
+    let small_click = |app: &mut LineToIoApp, pos| {
+        for pressed in [true, false] {
+            workspace_frame_at_size(
+                &ctx,
+                app,
+                small_size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    let shapes = small_label(&mut app, "图形")?;
+    small_click(&mut app, shapes);
+    small_label(&mut app, "配置版本 999 不受支持，当前支持版本 1。")?;
+    small_click(&mut app, egui::pos2(2.0, 2.0));
+    assert!(app.dialogs.is_open(), "点设置框外不能丢掉草稿");
+
+    std::fs::write(
+        &path,
+        r#"
+[canvas]
+grid_spacing = 32
+wheel_zoom_speed = 1.5
+snap_radius = 0
+[shapes]
+fill = [4, 5, 6, 255]
+stroke_width = 2.5
+[shapes.sizes]
+rect = [220, 110]
+[arrows]
+head = "both"
+line = "dotted"
+[text]
+font_size = 26
+size = [200, 100]
+"#,
+    )?;
+    let reload = small_label(&mut app, "从文件重新加载")?;
+    small_click(&mut app, reload);
+    assert_eq!(app.canvas.preferences.grid_spacing, 32.0);
+    assert_eq!(app.canvas.preferences.wheel_zoom_speed, 1.5);
+    assert_eq!(app.canvas.preferences.snap_radius, 0.0);
+    assert_eq!(app.toolbar.arrow_head, ArrowHead::Both);
+
+    let save = small_label(&mut app, "保存设置")?;
+    small_click(&mut app, save);
+    assert!(!app.dialogs.is_open());
+    let (_, restart) = SettingsEditor::load(Some(path.clone()));
+    assert_eq!(restart, app.preferences);
+
+    app.toolbar.active = Tool::Place(ShapeKind::Rect);
+    let pos = egui::pos2(700.0, 280.0);
+    for _ in 0..2 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    workspace_click(&ctx, &mut app, pos);
+    let elements = app.session.doc().elements();
+    let created = elements
+        .iter()
+        .find(|e| e.id != existing)
+        .ok_or("未创建图形")?;
+    assert_eq!(created.style.fill, [4, 5, 6, 255]);
+    assert_eq!(created.style.stroke_width, 2.5);
+    assert_eq!(created.style.font_size, 26.0);
+    assert_eq!(
+        (created.bounds().width(), created.bounds().height()),
+        (220.0, 110.0)
+    );
+    assert_eq!(
+        elements.get(existing).ok_or("旧图形丢失")?.style,
+        lineto_doc::Style::default()
+    );
+
+    std::fs::remove_file(path.with_extension("lock"))?;
+    std::fs::remove_file(path)?;
+    std::fs::remove_dir(folder)?;
+    Ok(())
 }

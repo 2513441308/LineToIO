@@ -2,7 +2,7 @@
 use super::workspace_dialogs::Action;
 use crate::{ui_icons::Icon, ui_style};
 
-const ROOT: [(Icon, &str, Option<&str>); 7] = [
+const ROOT: [(Icon, &str, Option<&str>); 8] = [
     (Icon::File, "新建画布", Some("Ctrl+N")),
     (Icon::Open, "打开…", Some("Ctrl+O")),
     (Icon::Save, "保存", Some("Ctrl+S")),
@@ -10,6 +10,7 @@ const ROOT: [(Icon, &str, Option<&str>); 7] = [
     (Icon::Search, "命令查找", Some("Ctrl+K")),
     (Icon::View, "视图", Some("›")),
     (Icon::Help, "操作说明", None),
+    (Icon::Settings, "设置", None),
 ];
 const VIEW: [(Icon, &str, Option<&str>); 3] = [
     (Icon::ZoomIn, "放大", None),
@@ -79,7 +80,7 @@ impl MainMenu {
                             action = Some(value);
                         }
                     }
-                    let [.., search, view, help] = ROOT;
+                    let [.., search, view, help, settings] = ROOT;
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -111,6 +112,11 @@ impl MainMenu {
                     });
                     if ui_style::main_menu_item(ui, help.0, help.1, help.2, true).clicked() {
                         action = Some(Action::Help);
+                    }
+                    if ui_style::main_menu_item(ui, settings.0, settings.1, settings.2, !editing)
+                        .clicked()
+                    {
+                        action = Some(Action::Settings);
                     }
                 });
                 if action.is_some() {

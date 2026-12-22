@@ -49,6 +49,9 @@ pub struct CanvasView {
     /// 当前主题，供网格与状态绘制取色。
     theme: Theme,
     pub(crate) new_style: Style,
+    pub(crate) preferences: lineto_io::settings::CanvasPreferences,
+    pub(crate) shape_sizes: lineto_io::settings::ShapeSizes,
+    pub(crate) text_size: [f64; 2],
     pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ArrowEndpoint>,
@@ -113,6 +116,9 @@ impl CanvasView {
             viewport_size: (0.0, 0.0),
             theme: Theme::light(),
             new_style: Style::default(),
+            preferences: Default::default(),
+            shape_sizes: Default::default(),
+            text_size: lineto_io::settings::TextPreset::default().size,
             style_preview: None,
             connecting_from: None,
             arrow_edit: None,
@@ -396,7 +402,9 @@ impl CanvasView {
         {
             let mut factor = 1.0_f64;
             if scroll_y.abs() > 0.01 {
-                factor *= (f64::from(scroll_y) * WHEEL_ZOOM_RATE).exp();
+                factor *=
+                    (f64::from(scroll_y) * WHEEL_ZOOM_RATE * self.preferences.wheel_zoom_speed)
+                        .exp();
             }
             if (pinch - 1.0).abs() > 0.001 {
                 factor *= f64::from(pinch);
@@ -547,7 +555,7 @@ impl CanvasView {
                                             id,
                                             element.bounds(),
                                             Point::new(start_x, start_y),
-                                            self.zoom,
+                                            self.preferences.snap_radius / self.zoom,
                                         ));
                                     } else if let Some(draft) = arrow_edit::BodyDraft::new(
                                         session.doc().elements(),
@@ -676,11 +684,20 @@ impl CanvasView {
                 if let Some(draft) = self.shape_drag.take() {
                     let (dx, dy) = draft.delta();
                     if dx != 0.0 || dy != 0.0 {
-                        session.execute(Command::TranslateShapeAndSnap {
-                            shape_id: draft.shape_id,
-                            dx,
-                            dy,
-                            snap_threshold: draft.snap_threshold(),
+                        let snap_threshold = draft.snap_threshold();
+                        session.execute(if snap_threshold > 0.0 {
+                            Command::TranslateShapeAndSnap {
+                                shape_id: draft.shape_id,
+                                dx,
+                                dy,
+                                snap_threshold,
+                            }
+                        } else {
+                            Command::Translate {
+                                ids: vec![draft.shape_id],
+                                dx,
+                                dy,
+                            }
                         });
                     }
                 }
@@ -737,7 +754,7 @@ impl CanvasView {
                     },
                     Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
                     Tool::Place(kind) => {
-                        let (w, h) = kind.default_size();
+                        let [w, h] = self.shape_sizes.size(kind);
                         let bounds = Rect::new(
                             doc_x - w / 2.0,
                             doc_y - h / 2.0,
@@ -876,7 +893,7 @@ impl CanvasView {
             session.selection_mut().clear();
             self.text_editor.begin(
                 None,
-                Rect::new(x, y, x + 160.0, y + 80.0),
+                Rect::new(x, y, x + self.text_size[0], y + self.text_size[1]),
                 String::new(),
                 self.new_style.clone(),
             );
@@ -1039,10 +1056,10 @@ impl CanvasView {
     /// - 位置按设备像素对齐，避免线落在像素边界被渲染成两行半透明像素
     /// - 缩放过小时跳过细线，避免糊成一片
     fn draw_grid(&self, painter: &egui::Painter, viewport: ERect, origin: Pos2) {
-        const GRID_SIZE: f64 = 20.0;
+        let spacing = self.preferences.grid_spacing;
         const GRID_STEP: i64 = 5;
 
-        let cell = GRID_SIZE * self.zoom;
+        let cell = spacing * self.zoom;
         let pixels_per_point = painter.ctx().pixels_per_point() as f64;
 
         let thin_color = color32(self.theme.palette.grid);
@@ -1054,14 +1071,14 @@ impl CanvasView {
         let gap = 4.0_f32;
 
         // 文档坐标下的第一条网格线，换算到视口内的像素位置。
-        let first_x = (self.offset_x / GRID_SIZE).floor() as i64;
-        let first_y = (self.offset_y / GRID_SIZE).floor() as i64;
+        let first_x = (self.offset_x / spacing).floor() as i64;
+        let first_y = (self.offset_y / spacing).floor() as i64;
         let cols = (viewport.width() as f64 / cell).ceil() as i64 + 2;
         let rows = (viewport.height() as f64 / cell).ceil() as i64 + 2;
 
         for i in 0..cols {
             let index = first_x + i;
-            let doc_x = index as f64 * GRID_SIZE;
+            let doc_x = index as f64 * spacing;
             let (screen_x, _) = self.to_screen(doc_x, 0.0);
             let x = align_to_pixel(origin.x + screen_x as f32, pixels_per_point);
             let is_bold = index.rem_euclid(GRID_STEP) == 0;
@@ -1078,7 +1095,7 @@ impl CanvasView {
 
         for i in 0..rows {
             let index = first_y + i;
-            let doc_y = index as f64 * GRID_SIZE;
+            let doc_y = index as f64 * spacing;
             let (_, screen_y) = self.to_screen(0.0, doc_y);
             let y = align_to_pixel(origin.y + screen_y as f32, pixels_per_point);
             let is_bold = index.rem_euclid(GRID_STEP) == 0;

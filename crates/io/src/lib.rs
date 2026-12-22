@@ -20,6 +20,7 @@ pub use lineto_doc::Document;
 pub const FORMAT_VERSION: u32 = 3;
 
 pub mod json;
+pub mod settings;
 
 #[cfg(windows)]
 pub mod dialog;
@@ -37,23 +38,20 @@ pub fn open(path: &Path) -> Result<Document, json::Error> {
 /// 写一个 `.lto` 文件。先写临时文件再改名，避免中途失败留下半个文件。
 pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
     let text = json::to_string(doc)?;
-    let (tmp, mut file) = create_save_file(path).map_err(|e| {
-        json::Error::Invalid(format!("无法在 {} 旁创建临时文件：{e}", path.display()))
-    })?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    write_atomic(path, text.as_bytes())
+        .map_err(|e| json::Error::Invalid(format!("无法保存到 {}：{e}", path.display())))
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (tmp, mut file) = create_save_file(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     // Windows 下先关闭临时文件的句柄，再替换目标。
     drop(file);
     let saved = written.and_then(|()| std::fs::rename(&tmp, path));
-    if let Err(e) = saved {
+    if saved.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(json::Error::Invalid(format!(
-            "无法保存到 {}：{e}",
-            path.display()
-        )));
     }
-    Ok(())
+    saved
 }
 
 fn create_save_file(path: &Path) -> io::Result<(PathBuf, File)> {

@@ -2,16 +2,13 @@
 use lineto_doc::ElementId;
 use lineto_geom::{Point, Rect};
 
-/// 拖动期间锁定在屏幕上的吸附阈值（逻辑点），与旧箭头吸附保持一致。
-pub(super) const SNAP_RADIUS_POINTS: f64 = 14.0;
-
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ShapeDragDraft {
     pub shape_id: ElementId,
     pub original_bounds: Rect,
     pub press_doc: Point,
     pub current_doc: Point,
-    pub locked_zoom: f64,
+    snap_threshold: f64,
 }
 
 impl ShapeDragDraft {
@@ -19,14 +16,14 @@ impl ShapeDragDraft {
         shape_id: ElementId,
         original_bounds: Rect,
         press_doc: Point,
-        locked_zoom: f64,
+        snap_threshold: f64,
     ) -> Self {
         Self {
             shape_id,
             original_bounds,
             press_doc,
             current_doc: press_doc,
-            locked_zoom,
+            snap_threshold,
         }
     }
 
@@ -52,6 +49,6 @@ impl ShapeDragDraft {
     }
 
     pub(super) fn snap_threshold(&self) -> f64 {
-        SNAP_RADIUS_POINTS / self.locked_zoom
+        self.snap_threshold
     }
 }

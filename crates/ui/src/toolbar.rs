@@ -116,6 +116,30 @@ pub(crate) struct ToolStyles {
     text: lineto_doc::Style,
 }
 impl ToolStyles {
+    pub fn from_preferences(prefs: &lineto_io::settings::Preferences) -> Self {
+        Self {
+            shapes: std::array::from_fn(|_| prefs.shape_style()),
+            arrow: prefs.arrow_style(),
+            text: prefs.text_style(),
+        }
+    }
+
+    pub fn apply_preferences(
+        &mut self,
+        previous: &lineto_io::settings::Preferences,
+        next: &lineto_io::settings::Preferences,
+    ) {
+        if previous.shape_style() != next.shape_style() {
+            self.shapes = std::array::from_fn(|_| next.shape_style());
+        }
+        if previous.arrow_style() != next.arrow_style() {
+            self.arrow = next.arrow_style();
+        }
+        if previous.text_style() != next.text_style() {
+            self.text = next.text_style();
+        }
+    }
+
     fn shape_index(kind: ShapeKind) -> usize {
         match kind {
             ShapeKind::Rect => 0,

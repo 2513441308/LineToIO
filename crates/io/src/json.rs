@@ -314,7 +314,7 @@ fn shape_name(kind: ShapeKind) -> &'static str {
     }
 }
 
-fn valid_font_name(name: &str) -> bool {
+pub(crate) fn valid_font_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 256
         && name.trim() == name
