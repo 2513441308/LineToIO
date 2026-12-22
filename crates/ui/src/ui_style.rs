@@ -109,7 +109,6 @@ pub(crate) struct CardGeometry {
 /// 可复用卡片基类：统一外观，并把外框和内容区交给调用方约束。
 pub(crate) struct Card {
     width: Option<f32>,
-    height: Option<f32>,
     max_height: Option<f32>,
     padding: i8,
     scrollable: bool,
@@ -119,7 +118,6 @@ impl Card {
     pub(crate) fn new() -> Self {
         Self {
             width: None,
-            height: None,
             max_height: None,
             padding: 16,
             scrollable: false,
@@ -127,10 +125,6 @@ impl Card {
     }
     pub(crate) fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
-        self
-    }
-    pub(crate) fn height(mut self, height: f32) -> Self {
-        self.height = Some(height);
         self
     }
     pub(crate) fn max_height(mut self, max_height: f32) -> Self {
@@ -150,10 +144,7 @@ impl Card {
         let margin = frame.total_margin();
         let available = ui.available_rect_before_wrap();
         let width = self.width.unwrap_or(available.width());
-        let height = self
-            .height
-            .or(self.max_height)
-            .unwrap_or(available.height());
+        let height = self.max_height.unwrap_or(available.height());
         let outer = Rect::from_min_size(
             available.min,
             Vec2::new(
@@ -179,9 +170,7 @@ impl Card {
         if let Some(width) = self.width {
             prepared.content_ui.set_width(width);
         }
-        if let Some(height) = self.height {
-            prepared.content_ui.set_height(height);
-        } else if let Some(max_height) = self.max_height {
+        if let Some(max_height) = self.max_height {
             prepared.content_ui.set_max_height(max_height);
         }
         let inner = if self.scrollable {
@@ -197,33 +186,6 @@ impl Card {
         };
         let response = prepared.end(ui);
         egui::InnerResponse::new(inner, response)
-    }
-    pub(crate) fn show_geometry<R>(
-        self,
-        ui: &mut egui::Ui,
-        add_contents: impl FnOnce(&mut egui::Ui, CardGeometry) -> R,
-    ) -> (egui::InnerResponse<R>, CardGeometry) {
-        let geometry = self.geometry(ui);
-        let frame = frame().inner_margin(egui::Margin::same(self.padding));
-        let mut prepared = frame.begin(ui);
-        prepared.content_ui.set_clip_rect(geometry.content);
-        prepared.content_ui.set_width(geometry.content.width());
-        prepared.content_ui.set_height(geometry.content.height());
-        let inner = prepared
-            .content_ui
-            .scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt("card_geometry_content")
-                    .max_rect(geometry.content)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(geometry.content);
-                    add_contents(ui, geometry)
-                },
-            )
-            .inner;
-        let response = prepared.end(ui);
-        (egui::InnerResponse::new(inner, response), geometry)
     }
 }
 

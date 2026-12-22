@@ -421,6 +421,16 @@ fn font_picker_is_only_in_text_editing_and_commits_once_on_blank_click() {
         app.session.doc().elements().get(id).map(|e| &e.style),
         Some(&Style::default())
     );
+    // 带着展开的候选列表结束编辑，再打开同一对象时应回到干净的卡片。
+    let picker = workspace_label(&ctx, &mut app, "Noto Serif SC");
+    workspace_click(&ctx, &mut app, picker);
+    let font_list_visible = || {
+        ctx.data(|d| {
+            d.get_temp::<crate::ui_diagnostics::LayoutAudit>(egui::Id::new("ui_layout_audit"))
+        })
+        .is_some_and(|a| a.nodes().iter().any(|n| n.id == "font_list"))
+    };
+    assert!(font_list_visible());
     workspace_click(&ctx, &mut app, egui::pos2(800.0, 500.0));
     assert!(!app.canvas.text_editor.is_open());
     assert_eq!(
@@ -436,28 +446,144 @@ fn font_picker_is_only_in_text_editing_and_commits_once_on_blank_click() {
         app.session.doc().elements().get(id).map(|e| &e.style),
         Some(&Style::default())
     );
+    for _ in 0..35 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    workspace_click(&ctx, &mut app, center);
+    workspace_click(&ctx, &mut app, center);
+    assert!(app.canvas.text_editor.is_open());
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    assert!(!font_list_visible(), "新一轮编辑不能恢复旧候选列表");
 }
 
 #[test]
-fn property_card_stays_clear_of_bottom_controls_at_minimum_window_size() {
+fn property_card_stays_clear_of_bottom_controls_at_minimum_window_size() -> Result<(), String> {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
-    app.toolbar.active = Tool::Place(ShapeKind::Rect);
-    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-    for _ in 0..3 {
+    app.ensure_fonts(&ctx);
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(436.0, 167.0, 704.0, 351.0),
+        style: lineto_doc::Style {
+            fill: [200, 40, 40, 255],
+            ..Default::default()
+        },
+    });
+    let id = app.session.selection().ids()[0];
+    app.session.selection_mut().clear();
+    let run = |app: &mut LineToIoApp, screen, events| {
         ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
+                events,
                 ..Default::default()
             },
             |ui| app.show_contents(ui),
         )
-        .drop_without_applying_deltas();
+    };
+    let click = |app: &mut LineToIoApp, screen, pos| {
+        for pressed in [true, false] {
+            run(
+                app,
+                screen,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    let node = |id| {
+        ctx.data(|d| {
+            d.get_temp::<crate::ui_diagnostics::LayoutAudit>(egui::Id::new("ui_layout_audit"))
+        })
+        .and_then(|a| a.nodes().iter().find(|n| n.id == id).cloned())
+        .ok_or_else(|| format!("缺少布局节点 {id}"))
+    };
+    let visible_button = |out: &egui::FullOutput, label| {
+        out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let center = t.pos + t.galley.rect.center().to_vec2();
+                let (top, bottom) = (center.y - 14.0, center.y + 14.0);
+                (top >= c.clip_rect.top() - 0.5 && bottom <= c.clip_rect.bottom() + 0.5)
+                    .then_some(center)
+            }
+            _ => None,
+        })
+    };
+    let normal = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1074.0, 686.0));
+    run(&mut app, normal, vec![]).drop_without_applying_deltas();
+    click(&mut app, normal, egui::pos2(570.0, 259.0));
+    assert_eq!(app.session.selection().ids(), &[id]);
+    run(&mut app, normal, vec![]).drop_without_applying_deltas();
+    let mut out = run(&mut app, normal, vec![]);
+    let full_normal = visible_button(&out, "无填充");
+    out.textures_delta.clear();
+    out.drop_without_applying_deltas();
+    let header = node("property_header")?;
+    assert!(
+        header.actual.bottom() <= header.allocated.bottom() + 0.5,
+        "选中矩形后标题应完整可见: {header:?}"
+    );
+    assert!(full_normal.is_some(), "正常窗口应完整显示无填充按钮");
+    assert!(app.layout_warning_shown.is_none());
+
+    let small = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+    for _ in 0..3 {
+        run(&mut app, small, vec![]).drop_without_applying_deltas();
     }
-    let panel = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")));
-    assert!(panel.is_some_and(
-        |r| r.bottom() <= screen.bottom() - crate::style_editor::BOTTOM_BAR_RESERVE + 0.5
-    ));
+    let panel = node("property_panel")?.actual;
+    assert!(panel.bottom() <= small.bottom() - crate::style_editor::BOTTOM_BAR_RESERVE + 0.5);
+    let wheel_at = node("property_scroll")?.actual.center();
+    let zoom = app.canvas.zoom;
+    run(
+        &mut app,
+        small,
+        vec![
+            egui::Event::PointerMoved(wheel_at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    )
+    .drop_without_applying_deltas();
+    for _ in 0..6 {
+        run(&mut app, small, vec![]).drop_without_applying_deltas();
+    }
+    let mut out = run(&mut app, small, vec![]);
+    let button = visible_button(&out, "无填充");
+    out.textures_delta.clear();
+    out.drop_without_applying_deltas();
+    click(
+        &mut app,
+        small,
+        button.ok_or("小窗口滚到底后应完整显示无填充按钮")?,
+    );
+    assert_eq!(app.canvas.zoom, zoom, "面板滚轮不能顺带缩放画布");
+    assert_eq!(app.session.selection().ids(), &[id]);
+    let opacity = |app: &LineToIoApp| {
+        app.session
+            .doc()
+            .elements()
+            .get(id)
+            .map(|e| e.style.fill[3])
+    };
+    assert_eq!(opacity(&app), Some(255));
+    click(&mut app, small, egui::pos2(360.0, 260.0));
+    assert_eq!(opacity(&app), Some(0));
+    assert!(app.layout_warning_shown.is_none());
+    app.session.undo();
+    assert_eq!(opacity(&app), Some(255));
+    Ok(())
 }
 
 #[test]

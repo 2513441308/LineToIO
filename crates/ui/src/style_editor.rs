@@ -13,8 +13,6 @@ const PANEL_TOP: f32 = 78.0;
 /// 底部悬浮条（缩放胶囊、撤销/重做）占用的高度：48 点按钮区、距窗口底 12 点，
 /// 再与面板之间留 12 点空隙。面板高度以此为界，避免盖住底部控件。
 pub(crate) const BOTTOM_BAR_RESERVE: f32 = 72.0;
-/// 滚动区的最小高度，窗口再小也保留这么多可滚动内容。
-const MIN_SCROLL_HEIGHT: f32 = 80.0;
 #[derive(Default)]
 pub(crate) struct StyleEditor {
     target: Option<ElementId>,
@@ -24,6 +22,8 @@ pub(crate) struct StyleEditor {
     initialized: bool,
     pub open: bool,
     requested_font: Option<FontFamily>,
+    panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>)>,
+    panel_revision: u64,
 }
 
 impl StyleEditor {
@@ -106,6 +106,7 @@ impl StyleEditor {
         let is_editing = editing.is_some();
         let rect_id = egui::Id::new("object_properties_rect");
         if !self.open && !is_editing {
+            self.panel_context = None;
             ctx.data_mut(|d| d.remove::<egui::Rect>(rect_id));
             return;
         }
@@ -115,211 +116,173 @@ impl StyleEditor {
         } else {
             self.context.kind().unwrap_or(PropertyKind::Shape)
         };
+        let panel_context = (kind, self.context, target);
+        if self.panel_context != Some(panel_context) {
+            self.panel_context = Some(panel_context);
+            self.panel_revision = self.panel_revision.wrapping_add(1);
+        }
+        // 切换对象或重新进入编辑时，上一张卡片的滚动位置和展开状态不再复用。
+        let controls_id = (session.document_generation(), self.panel_revision);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
+        let title = match kind {
+            PropertyKind::Shape => "图形",
+            PropertyKind::Arrow => "箭头",
+            PropertyKind::Text => "文字设置",
+        };
+        let subtitle = target
+            .and_then(|id| session.doc().elements().get(id))
+            .map(|element| {
+                if is_editing {
+                    format!("编辑 {}", element.display_name())
+                } else {
+                    element.display_name().to_owned()
+                }
+            })
+            .unwrap_or_else(|| {
+                if is_editing {
+                    target.map_or_else(|| "新建文字".into(), |id| format!("编辑对象 #{}", id.0))
+                } else {
+                    self.context.title()
+                }
+            });
+        let message = is_editing.then(|| font_warning.unwrap_or("点空白处完成"));
+        let screen = ctx.content_rect();
+        let position = screen.min + egui::vec2(12.0, PANEL_TOP);
         let frame_margin = crate::ui_style::frame().total_margin();
         let content_width = crate::ui_style::PANEL_WIDTH;
-        let header_height = if is_editing { 84.0 } else { 46.0 };
-        let content_height = (ctx.content_rect().bottom()
+        let max_content_height = (screen.bottom()
             - BOTTOM_BAR_RESERVE
-            - PANEL_TOP
+            - position.y
             - frame_margin.top
             - frame_margin.bottom)
-            .max(MIN_SCROLL_HEIGHT + header_height)
-            .min(match kind {
-                PropertyKind::Shape => 270.0,
-                PropertyKind::Arrow => 330.0,
-                PropertyKind::Text => f32::INFINITY,
-            });
+            .max(0.0);
         let scrollbar_width = crate::ui_style::scroll_bar_width(ctx);
         let viewport_width = (content_width - scrollbar_width).max(1.0);
 
         // 面板低于菜单浮层（菜单用 Foreground），否则展开主菜单时会被面板盖住半截。
-        egui::Area::new(egui::Id::new(if is_editing {
-            ("text_properties", target)
-        } else {
-            ("object_properties", None)
-        }))
-        .order(egui::Order::Middle)
-        .fixed_pos(egui::pos2(12.0, PANEL_TOP))
-        .movable(false)
-        .show(ctx, |ui| {
-            let (card, geometry) = crate::ui_style::Card::new()
-                .width(content_width)
-                .height(content_height)
-                .show_geometry(ui, |ui, geometry| {
-                    let content_rect = geometry.content;
-                    let header_rect = egui::Rect::from_min_size(
-                        content_rect.min,
-                        egui::vec2(content_rect.width(), header_height),
+        egui::Area::new(egui::Id::new("object_properties"))
+            .order(egui::Order::Middle)
+            .fixed_pos(position)
+            .movable(false)
+            .show(ctx, |ui| {
+                let card = crate::ui_style::Card::new()
+                    .width(content_width)
+                    .max_height(max_content_height);
+                let geometry = card.geometry(ui);
+                let card = card.show(ui, |ui| {
+                    // 先由真实字形测出标题的高度，再把剩余空间留给属性。
+                    // 长名称只占一行，悬停可查看全名。
+                    let header =
+                        ui.scope_builder(egui::UiBuilder::new().id_salt("property_header"), |ui| {
+                            ui.strong(title);
+                            ui.add(egui::Label::new(&subtitle).truncate());
+                            if let Some(message) = message {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(message).small())
+                                        .truncate(),
+                                );
+                            }
+                            ui.min_rect()
+                        });
+                    let header_actual = header.inner;
+                    let header_rect = egui::Rect::from_min_max(
+                        geometry.content.min,
+                        egui::pos2(geometry.content.right(), ui.next_widget_position().y),
                     );
-                    let scroll_rect = egui::Rect::from_min_max(
-                        egui::pos2(content_rect.min.x, header_rect.max.y + 4.0),
-                        content_rect.max,
+                    let scroll_rect = ui.available_rect_before_wrap();
+                    let scroll = egui::ScrollArea::vertical()
+                        .id_salt(("object_properties_scroll", controls_id))
+                        .max_width(scroll_rect.width())
+                        .max_height(scroll_rect.height().max(0.0))
+                        .min_scrolled_width(0.0)
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([true, true])
+                        .animated(false)
+                        .show(ui, |ui| {
+                            // 预留滚动条宽度，滚动条出现或隐藏时控件无需换行或跳动。
+                            ui.set_width(viewport_width);
+                            ui.push_id(controls_id, |ui| {
+                                controls::show(
+                                    ui,
+                                    style,
+                                    kind,
+                                    fonts,
+                                    &mut requested,
+                                    selection_style,
+                                );
+                            });
+                        });
+                    // egui 返回的是缩短前的视口；实际高度不会超过内容本身。
+                    let viewport_actual = scroll.inner_rect.with_max_y(
+                        scroll.inner_rect.top()
+                            + scroll.inner_rect.height().min(scroll.content_size.y),
                     );
-                    let header_actual = ui
-                        .scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(header_rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                            |ui| {
-                                ui.set_clip_rect(header_rect);
-                                ui.strong(if is_editing {
-                                    "文字设置"
-                                } else {
-                                    match self.context.kind() {
-                                        Some(PropertyKind::Arrow) => "箭头",
-                                        Some(PropertyKind::Text) => "文字",
-                                        _ => "图形",
-                                    }
-                                });
-                                ui.label(if is_editing {
-                                    target.map_or_else(
-                                        || "新建文字".into(),
-                                        |id| {
-                                            session
-                                                .doc()
-                                                .elements()
-                                                .get(id)
-                                                .map(|e| format!("编辑 {}", e.display_name()))
-                                                .unwrap_or_else(|| format!("编辑对象 #{}", id.0))
-                                        },
-                                    )
-                                } else {
-                                    target
-                                        .and_then(|id| session.doc().elements().get(id))
-                                        .map(|e| e.display_name().to_owned())
-                                        .unwrap_or_else(|| self.context.title())
-                                });
-                                if is_editing {
-                                    let message = font_warning.unwrap_or("点空白处完成");
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(message).small())
-                                            .truncate(),
-                                    );
-                                }
-                                ui.min_rect()
-                            },
-                        )
-                        .inner;
-
-                    let scroll_output = ui
-                        .scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(scroll_rect)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                            |ui| {
-                                ui.set_clip_rect(scroll_rect);
-                                // 纵向滚动区不能沿横向随内容扩张：横向只收缩到约束宽度，
-                                // 滚动条占用独立宽度，内容宽度已按视口扣除；避免撑大面板。
-                                egui::ScrollArea::vertical()
-                                    .id_salt("object_properties_scroll")
-                                    .max_width(scroll_rect.width())
-                                    .max_height(scroll_rect.height())
-                                    .min_scrolled_width(0.0)
-                                    .min_scrolled_height(0.0)
-                                    .auto_shrink([true, false])
-                                    .animated(false)
-                                    .show(ui, |ui| {
-                                        ui.set_width(viewport_width);
-                                        controls::show(
-                                            ui,
-                                            style,
-                                            kind,
-                                            fonts,
-                                            &mut requested,
-                                            selection_style,
-                                        );
-                                    })
-                            },
-                        )
-                        .inner;
-                    let viewport_actual = scroll_output.inner_rect;
-                    let bar_visible = scroll_output.content_size.y > viewport_actual.height() + 0.5;
-                    let scrollbar_allocated = egui::Rect::from_min_max(
-                        egui::pos2(viewport_actual.max.x, scroll_rect.min.y),
-                        scroll_rect.max,
+                    let scrollbar_rect = egui::Rect::from_min_max(
+                        viewport_actual.right_top(),
+                        egui::pos2(
+                            (viewport_actual.right() + scrollbar_width).min(scroll_rect.right()),
+                            viewport_actual.bottom(),
+                        ),
                     );
-                    let scrollbar_actual = if bar_visible {
-                        scrollbar_allocated
+                    let scrollbar_actual = if scroll.content_size.y > viewport_actual.height() + 0.5
+                    {
+                        scrollbar_rect
                     } else {
-                        egui::Rect::from_min_max(
-                            egui::pos2(scroll_rect.max.x, scroll_rect.min.y),
-                            scroll_rect.max,
-                        )
+                        scrollbar_rect.with_max_x(scrollbar_rect.left())
                     };
-
                     (
                         header_rect,
                         header_actual,
                         scroll_rect,
                         viewport_actual,
-                        scrollbar_allocated,
+                        scrollbar_rect,
                         scrollbar_actual,
                     )
                 });
-            let panel_rect = card.response.rect;
-            let (
-                header_allocated,
-                header_actual,
-                scroll_rect,
-                viewport_actual,
-                scrollbar_allocated,
-                scrollbar_actual,
-            ) = card.inner;
-            let ctx = ui.ctx();
-            crate::ui_diagnostics::record(
-                ctx,
-                crate::ui_diagnostics::LayoutNode::new(
-                    "property_panel",
-                    crate::ui_diagnostics::NodeKind::LayoutControl,
-                    panel_rect,
-                )
-                .allocated(geometry.outer)
-                .content(geometry.content)
-                .actual(panel_rect)
-                .clip(geometry.outer),
-            );
-            crate::ui_diagnostics::record(
-                ctx,
-                crate::ui_diagnostics::LayoutNode::new(
-                    "property_header",
-                    crate::ui_diagnostics::NodeKind::LayoutControl,
+                let panel_rect = card.response.rect;
+                let (
+                    header_rect,
                     header_actual,
-                )
-                .parent("property_panel")
-                .allocated(header_allocated)
-                .content(header_allocated)
-                .actual(header_actual)
-                .clip(header_allocated),
-            );
-            crate::ui_diagnostics::record(
-                ctx,
-                crate::ui_diagnostics::LayoutNode::new(
-                    "property_scroll",
-                    crate::ui_diagnostics::NodeKind::ScrollViewport,
                     scroll_rect,
-                )
-                .parent("property_panel")
-                .allocated(scroll_rect)
-                .content(scroll_rect)
-                .actual(viewport_actual)
-                .clip(viewport_actual),
-            );
-            crate::ui_diagnostics::record(
-                ctx,
-                crate::ui_diagnostics::LayoutNode::new(
-                    "property_scrollbar",
-                    crate::ui_diagnostics::NodeKind::Scrollbar,
+                    viewport_actual,
+                    scrollbar_rect,
                     scrollbar_actual,
-                )
-                .parent("property_panel")
-                .allocated(scrollbar_allocated)
-                .content(scrollbar_allocated)
-                .actual(scrollbar_actual)
-                .clip(scrollbar_allocated),
-            );
-            ctx.data_mut(|d| d.insert_temp(rect_id, panel_rect));
-        });
+                ) = card.inner;
+                let ctx = ui.ctx();
+                use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
+                record(
+                    ctx,
+                    LayoutNode::new("property_panel", NodeKind::LayoutControl, panel_rect)
+                        .allocated(geometry.outer)
+                        .content(panel_rect.intersect(geometry.content))
+                        .clip(panel_rect),
+                );
+                record(
+                    ctx,
+                    LayoutNode::new("property_header", NodeKind::LayoutControl, header_actual)
+                        .parent("property_panel")
+                        .allocated(header_rect)
+                        .content(header_rect)
+                        .clip(header_rect.intersect(geometry.content)),
+                );
+                record(
+                    ctx,
+                    LayoutNode::new("property_scroll", NodeKind::ScrollViewport, viewport_actual)
+                        .parent("property_panel")
+                        .allocated(scroll_rect)
+                        .content(viewport_actual)
+                        .clip(viewport_actual),
+                );
+                record(
+                    ctx,
+                    LayoutNode::new("property_scrollbar", NodeKind::Scrollbar, scrollbar_actual)
+                        .parent("property_panel")
+                        .allocated(scrollbar_rect)
+                        .content(scrollbar_rect)
+                        .clip(scrollbar_rect),
+                );
+                ctx.data_mut(|d| d.insert_temp(rect_id, panel_rect));
+            });
         self.requested_font = requested;
     }
 }

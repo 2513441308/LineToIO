@@ -173,14 +173,6 @@ fn has_positive_overlap(a: Rect, b: Rect) -> bool {
     intersection.width() > EPSILON && intersection.height() > EPSILON
 }
 
-fn should_compare_siblings(a: &LayoutNode, b: &LayoutNode) -> bool {
-    if a.parent.is_none() || a.parent != b.parent {
-        return false;
-    }
-    matches!(a.kind, NodeKind::LayoutControl | NodeKind::Scrollbar)
-        && matches!(b.kind, NodeKind::LayoutControl | NodeKind::Scrollbar)
-}
-
 fn should_check_parent_bounds(node: &LayoutNode) -> bool {
     !matches!(
         node.kind,
@@ -202,7 +194,7 @@ pub(crate) fn audit_layout(
         messages.push(message);
     };
 
-    for (index, node) in audit.nodes().iter().enumerate() {
+    for node in audit.nodes() {
         if should_check_parent_bounds(node) && !is_tightly_inside(node.allocated, node.actual) {
             report(format!(
                 "{}超出分配区域：{} actual {:?} / allocated {:?}",
@@ -242,35 +234,6 @@ pub(crate) fn audit_layout(
                 node.content
             ));
         }
-        if node.kind == NodeKind::ScrollViewport {
-            for sibling in audit.nodes().iter().skip(index + 1) {
-                if sibling.parent == node.parent
-                    && sibling.kind == NodeKind::LayoutControl
-                    && has_positive_overlap(node.actual, sibling.actual)
-                {
-                    report(format!(
-                        "滚动视口与固定区域重叠：{} / {} ({:?} / {:?})",
-                        node.id, sibling.id, node.actual, sibling.actual
-                    ));
-                }
-            }
-        }
-        if node.kind == NodeKind::Scrollbar {
-            for sibling in audit.nodes().iter().skip(index + 1) {
-                if sibling.parent == node.parent
-                    && matches!(
-                        sibling.kind,
-                        NodeKind::LayoutControl | NodeKind::TextContent
-                    )
-                    && has_positive_overlap(node.actual, sibling.actual)
-                {
-                    report(format!(
-                        "滚动条覆盖内容：{} / {} ({:?} / {:?})",
-                        node.id, sibling.id, node.actual, sibling.actual
-                    ));
-                }
-            }
-        }
         if node.id == "property_panel" && node.actual.width() > expected_panel_width + 4.0 {
             report(format!(
                 "属性面板宽度异常：{:.1} > {:.1}（{:?}）",
@@ -283,19 +246,27 @@ pub(crate) fn audit_layout(
 
     for (index, left) in audit.nodes().iter().enumerate() {
         for right in audit.nodes().iter().skip(index + 1) {
-            if should_compare_siblings(left, right)
-                && has_positive_overlap(left.actual, right.actual)
+            if left.parent.is_none()
+                || left.parent != right.parent
+                || !has_positive_overlap(left.actual, right.actual)
             {
-                report(format!(
-                    "同级{}与{}重叠：{} / {} ({:?} / {:?})",
-                    left.kind.label(),
-                    right.kind.label(),
-                    left.id,
-                    right.id,
-                    left.actual,
-                    right.actual
-                ));
+                continue;
             }
+            use NodeKind::{LayoutControl, ScrollViewport, Scrollbar, TextContent};
+            let (first, second, message) = match (left.kind, right.kind) {
+                (ScrollViewport, LayoutControl) => (left, right, "滚动视口与固定区域重叠"),
+                (LayoutControl, ScrollViewport) => (right, left, "滚动视口与固定区域重叠"),
+                (Scrollbar, LayoutControl | TextContent) => (left, right, "滚动条覆盖内容"),
+                (LayoutControl | TextContent, Scrollbar) => (right, left, "滚动条覆盖内容"),
+                (LayoutControl, LayoutControl) | (Scrollbar, Scrollbar) => {
+                    (left, right, "同级控件重叠")
+                }
+                _ => continue,
+            };
+            report(format!(
+                "{message}：{} / {} ({:?} / {:?})",
+                first.id, second.id, first.actual, second.actual
+            ));
         }
     }
 
@@ -491,8 +462,13 @@ mod tests {
             rect(10.0, 180.0, 200.0, 60.0),
         )
         .parent("panel");
-        let warning = audit_layout(&ctx, &audit(vec![viewport, footer]), 216.0).unwrap_or_default();
-        assert!(warning.contains("滚动视口与固定区域重叠"), "{warning}");
+        for nodes in [
+            vec![viewport.clone(), footer.clone()],
+            vec![footer, viewport],
+        ] {
+            let warning = audit_layout(&ctx, &audit(nodes), 216.0).unwrap_or_default();
+            assert!(warning.contains("滚动视口与固定区域重叠"), "{warning}");
+        }
     }
 
     #[test]
@@ -506,9 +482,13 @@ mod tests {
             rect(10.0, 80.0, 200.0, 32.0),
         )
         .parent("panel");
-        let warning =
-            audit_layout(&ctx, &audit(vec![scrollbar, content]), 216.0).unwrap_or_default();
-        assert!(warning.contains("滚动条覆盖内容"), "{warning}");
+        for nodes in [
+            vec![scrollbar.clone(), content.clone()],
+            vec![content, scrollbar],
+        ] {
+            let warning = audit_layout(&ctx, &audit(nodes), 216.0).unwrap_or_default();
+            assert!(warning.contains("滚动条覆盖内容"), "{warning}");
+        }
     }
 
     #[test]
