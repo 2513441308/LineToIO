@@ -121,8 +121,7 @@ index_menu() {
   local mode=$1 operation file mark i n
   local -a files=() selected=() chosen=() action=()
   if [[ $mode == stage ]]; then
-    pick_item '选择要暂存的文件范围' '全部可暂存文件' '已跟踪的改动' '未跟踪的新文件' || return 0
-    n=$choice
+    n=$2
     if (( n != 3 )); then list_files modified || return; files=("${paths[@]}"); fi
     if (( n != 2 )); then list_files new || return; files+=("${paths[@]}"); fi
     paths=()
@@ -152,7 +151,11 @@ index_menu() {
     printf '   0  返回\n'
     choose "$((n+3))"
     case $choice in
-      0) cancel; return ;;
+      0)
+        cancel
+        # 暂存的上一级是文件范围。取消暂存没有范围菜单。
+        if [[ $mode == stage ]]; then return 2; fi
+        return 0 ;;
       1)
         if (( ${#selected[@]} == 0 )); then info '请先勾选文件。'; continue; fi
         chosen=()
@@ -170,6 +173,14 @@ index_menu() {
         i=$((choice-4))
         if [[ -v selected[i] ]]; then unset 'selected[i]'; else selected[i]=1; fi ;;
     esac
+  done
+}
+
+stage_menu() {
+  while pick_item '选择要暂存的文件范围' '全部可暂存文件' '已跟踪的改动' '未跟踪的新文件'; do
+    index_menu stage "$choice"
+    # 从文件勾选页返回时重新选择范围。执行后回到整理文件。
+    if (( $? != 2 )); then return 0; fi
   done
 }
 
@@ -250,7 +261,7 @@ commit_menu() {
   snapshot=$(git ls-files --stage | git hash-object --stdin) || { fail '无法读取暂存区。'; return; }
   list_files staged || return
   files=("${paths[@]}")
-  if (( ${#files[@]} == 0 )); then info '没有已暂存的改动，请先用 4 选择文件。'; return; fi
+  if (( ${#files[@]} == 0 )); then info '没有已暂存的改动，请到「整理文件」选择「暂存文件」。'; return; fi
   printf '\n将提交 %d 个暂存文件\n' "${#files[@]}"
   for file in "${files[@]}"; do
     if ! shareable "$file"; then fail "请先取消暂存私有或临时文件 $(label "$file")"; return; fi
@@ -329,26 +340,10 @@ branch_menu() {
   fi
 }
 
-main() {
-  local script_dir root choice=0
-  local -a paths=()
-  script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || return 1
-  root=$(git -C "$script_dir" rev-parse --show-toplevel) || { fail '找不到脚本所在的 Git 仓库。'; return 1; }
-  cd -- "$root" || return 1
-  printf '%sLineToIO Git 助手%s\n工作区  %s\n' "$cyan" "$reset" "$root"
-  while true; do
-    printf '\n当前分支  %s\n' "$(git symbolic-ref --quiet --short HEAD || printf '未选择分支')"
-    cat <<'MENU'
- 查看                   整理文件             提交与同步          分支
-  1  工作区状态          4  暂存文件          6  提交              10  查看分支
-  2  查看改动            5  取消暂存          7  推送              11  新建并切换分支
-  3  查看历史                                 8  提交并推送        12  切换分支
-                                              9  拉取
-  0  退出
-MENU
-    choose 12
+view_menu() {
+  local choice
+  while pick_item '查看' '工作区状态' '查看改动' '查看历史'; do
     case $choice in
-      0) printf '已退出 Git 助手。\n'; return 0 ;;
       1)
         if pick_item '查看工作区状态' '简明状态' '详细状态' '忽略文件也列出'; then
           case $choice in
@@ -367,13 +362,37 @@ MENU
             3) run_git log -30 --oneline --decorate --graph --all ;;
           esac
         fi ;;
-      4) index_menu stage ;;
-      5) index_menu unstage ;;
-      6) commit_menu local ;;
-      7) manual_sync push ;;
-      8) commit_menu push ;;
-      9) manual_sync pull ;;
-      10)
+    esac
+  done
+}
+
+files_menu() {
+  local choice
+  while pick_item '整理文件' '暂存文件' '取消暂存'; do
+    case $choice in
+      1) stage_menu ;;
+      2) index_menu unstage ;;
+    esac
+  done
+}
+
+sync_menu() {
+  local choice
+  while pick_item '提交与同步' '提交' '推送' '提交并推送' '拉取'; do
+    case $choice in
+      1) commit_menu local ;;
+      2) manual_sync push ;;
+      3) commit_menu push ;;
+      4) manual_sync pull ;;
+    esac
+  done
+}
+
+branches_menu() {
+  local choice
+  while pick_item '分支' '查看分支' '新建并切换分支' '切换分支'; do
+    case $choice in
+      1)
         if pick_item '查看分支' '本地分支' '远端分支' '全部分支和跟踪关系'; then
           case $choice in
             1) run_git branch --list --verbose ;;
@@ -381,8 +400,35 @@ MENU
             3) run_git branch --all -vv ;;
           esac
         fi ;;
-      11) branch_menu new ;;
-      12) branch_menu switch ;;
+      2) branch_menu new ;;
+      3) branch_menu switch ;;
+    esac
+  done
+}
+
+main() {
+  local script_dir root choice=0
+  local -a paths=()
+  script_dir=$(cd -- "$(dirname -- "$0")" && pwd) || return 1
+  root=$(git -C "$script_dir" rev-parse --show-toplevel) || { fail '找不到脚本所在的 Git 仓库。'; return 1; }
+  cd -- "$root" || return 1
+  printf '%sLineToIO Git 助手%s\n工作区  %s\n' "$cyan" "$reset" "$root"
+  while true; do
+    printf '\n当前分支  %s\n' "$(git symbolic-ref --quiet --short HEAD || printf '未选择分支')"
+    cat <<'MENU'
+  1  查看
+  2  整理文件
+  3  提交与同步
+  4  分支
+  0  退出
+MENU
+    choose 4
+    case $choice in
+      0) printf '已退出 Git 助手。\n'; return 0 ;;
+      1) view_menu ;;
+      2) files_menu ;;
+      3) sync_menu ;;
+      4) branches_menu ;;
     esac
   done
 }
