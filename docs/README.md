@@ -40,6 +40,8 @@
 | `proposals/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈根因修复 | 已确认并已执行 |
 | `proposals/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠根因修复与像素级回归 | 已确认并已执行 |
 | `proposals/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版） | 已实施，自动化与真实 GUI 验收完成 |
+| `proposals/` | [`2026-12-22-hardcoded-values-audit.md`](proposals/2026-12-22-hardcoded-values-audit.md) 全项目硬编码盘点 | 盘点已完成，按阶段推进改造 |
+| `proposals/` | [`2026-12-22-full-chain-logging.md`](proposals/2026-12-22-full-chain-logging.md) 全链路日志方案 | 已确认并实施第一批，真实桌面复验待补 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
@@ -68,6 +70,7 @@
 | `changes/` | `2026-12-21-pre-merge-verification.md` 合入前验收与 PR 草稿 | P14/K1–K5 仍开放 |
 | `changes/` | `2026-12-21-taskbar-arrow-drag.md` Windows 任务栏图标与箭头线身拖动 | Release 已构建，底栏实机可见性待验 |
 | `changes/` | `2026-12-21-bundled-fonts.md` 系统字体与随包保底、旧图映射、候选滚轮 | 全量门禁通过，Debug/Release 已验证启动 |
+| `changes/` | [`2026-12-22-full-chain-logging.md`](changes/2026-12-22-full-chain-logging.md) 全链路日志实施 | 自动化与进程验证通过，真实桌面复验待补 |
 | `issues/` | `2026-12-17-env-incidents.md` 环境与工具链的三个问题 | 全部已解决或已绕过 |
 | `issues/` | `2026-12-20-font-list-width-feedback.md` 字体候选展开时的面板宽度反馈（含文件写入错误独立调查） | 字体宽度已解决；写文件错误已定位为外部输入法 |
 | `issues/` | `2026-12-20-inline-bold-overlap-edit-origin.md` 内联编辑降级粗体错位重叠 | 已解决 |
