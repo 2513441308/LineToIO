@@ -255,7 +255,7 @@ impl SettingsEditor {
                         ui_style::section(ui, "新建文字");
                         let text = &mut self.draft.text;
                         color(ui, "文字颜色", &mut text.color);
-                        number(ui, "字号", &mut text.font_size, FONT_RANGE, 1.0);
+                        number(ui, "参考字号", &mut text.font_size, FONT_RANGE, 1.0);
                         dimensions(ui, "文字框", &mut text.size, false);
                         row(ui, "默认字体家族", |ui| {
                             ui.add_sized(

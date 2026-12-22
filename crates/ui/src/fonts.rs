@@ -59,6 +59,8 @@ impl UiText {
 /// 没有粗体字库时才降级为受控同色偏移叠画。
 pub(crate) struct CanvasText;
 
+pub(crate) const TEXT_PADDING: f32 = 8.0;
+
 impl CanvasText {
     pub(crate) fn layout(
         painter: &egui::Painter,
@@ -92,7 +94,7 @@ impl CanvasText {
         if text.is_empty() {
             return;
         }
-        let rect = rect.shrink(8.0 * zoom);
+        let rect = rect.shrink(TEXT_PADDING * zoom);
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }

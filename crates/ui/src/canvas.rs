@@ -987,8 +987,11 @@ impl CanvasView {
     }
 
     fn begin_text(&mut self, session: &mut Session, x: f64, y: f64) {
-        let existing = self
-            .hit_test(session, x, y)
+        if self.text_editor.is_open() {
+            return;
+        }
+        let hit = self.hit_test(session, x, y);
+        let existing = hit
             .and_then(|id| session.doc().elements().get(id))
             .and_then(|e| match &e.kind {
                 ElementKind::Shape {
@@ -1007,14 +1010,18 @@ impl CanvasView {
                     text.clone(),
                     text_runs.clone(),
                     e.style.clone(),
+                    e.is_shape() && text.is_empty() && text_runs.is_empty(),
                 )),
                 _ => None,
             });
-        if let Some((id, bounds, text, text_runs, style)) = existing {
+        if let Some((id, bounds, text, text_runs, style, first_label)) = existing {
             session.selection_mut().set(vec![id]);
             self.text_editor
                 .begin_with_runs(Some(id), bounds, text, text_runs, style);
-        } else if self.hit_test(session, x, y).is_none() {
+            if first_label {
+                self.text_editor.fit_initial_font_size();
+            }
+        } else if hit.is_none() {
             session.selection_mut().clear();
             self.text_editor.begin(
                 None,
@@ -1022,6 +1029,7 @@ impl CanvasView {
                 String::new(),
                 self.new_style.clone(),
             );
+            self.text_editor.fit_initial_font_size();
         }
     }
 

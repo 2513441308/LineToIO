@@ -108,7 +108,11 @@ impl StyleEditor {
             && *target == self.target
             && self.draft != self.original
         {
-            **style = self.draft.clone();
+            let mut pending = self.draft.clone();
+            if pending.font_size == self.original.font_size {
+                pending.font_size = style.font_size;
+            }
+            **style = pending;
             self.draft = self.original.clone();
         }
         let is_editing = editing.is_some();

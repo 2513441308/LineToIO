@@ -14,6 +14,7 @@ struct Draft {
     focus: bool,
     composing: bool,
     selection: Option<std::ops::Range<usize>>,
+    initial_font_size: Option<(f32, f32)>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct TextEditor {
@@ -65,8 +66,23 @@ impl TextEditor {
                 focus: true,
                 composing: false,
                 selection: None,
+                initial_font_size: None,
             });
         }
+    }
+    pub fn fit_initial_font_size(&mut self) {
+        let Some(draft) = &mut self.draft else { return };
+        let padding = f64::from(crate::fonts::TEXT_PADDING) * 2.0;
+        let [width, height] = lineto_io::settings::TextPreset::default().size;
+        // 按默认文字框的可用宽高折算，较紧的方向决定能留出多少排字空间。
+        let width_scale = (draft.bounds.width() - padding) / (width - padding);
+        let height_scale = (draft.bounds.height() - padding) / (height - padding);
+        let reference = draft.style.font_size;
+        let range = lineto_io::settings::FONT_RANGE;
+        let fit = (f64::from(reference) * width_scale.min(height_scale)).round() as f32;
+        let fit = fit.clamp(*range.start(), *range.end());
+        draft.initial_font_size = Some((reference, fit));
+        draft.style.font_size = fit;
     }
     pub fn apply_style_to_selection(&mut self, style: TextStyle) -> bool {
         let Some(draft) = &mut self.draft else {
@@ -183,7 +199,14 @@ impl TextEditor {
         }
     }
     fn confirm(&mut self, session: &mut Session) {
-        if let Some(d) = self.draft.take() {
+        if let Some(mut d) = self.draft.take() {
+            // 打开空形状直接完成时，临时计算的字号不能单独写入历史。
+            if d.text.is_empty()
+                && let Some((reference, fit)) = d.initial_font_size
+                && d.style.font_size == fit
+            {
+                d.style.font_size = reference;
+            }
             let op = self.op.take().unwrap_or_else(next_op);
             let before = session.doc_version();
             let kind = if d.target.is_some() {
@@ -328,7 +351,7 @@ impl TextEditor {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
             });
         }
-        let content = outer.shrink(8.0 * zoom);
+        let content = outer.shrink(crate::fonts::TEXT_PADDING * zoom);
         let style = &d.style;
         let vertical = crate::fonts::vertical_align(style);
         let anchor = egui::Align2([egui::Align::Min, vertical]);

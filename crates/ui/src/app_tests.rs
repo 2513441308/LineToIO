@@ -4244,6 +4244,85 @@ size = [200, 100]
     Ok(())
 }
 
+#[test]
+fn initial_font_size_follows_text_box_and_first_shape_label() {
+    use lineto_engine::Command;
+
+    for (width, height, expected) in [
+        (160.0, 80.0, 14.0),
+        (304.0, 144.0, 28.0),
+        (400.0, 64.0, 11.0),
+        (124.0, 240.0, 11.0),
+        (40.0, 40.0, 8.0),
+    ] {
+        for shape in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = LineToIoApp::new();
+            let target = if shape {
+                app.session.execute(Command::AddShape {
+                    kind: ShapeKind::Rect,
+                    bounds: lineto_geom::Rect::new(450.0, 210.0, 450.0 + width, 210.0 + height),
+                    style: lineto_doc::Style::default(),
+                });
+                Some(app.session.selection().ids()[0])
+            } else {
+                app.canvas.text_size = [width, height];
+                None
+            };
+            app.toolbar.active = Tool::Text;
+            for _ in 0..3 {
+                workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+            }
+            let start = egui::pos2(470.0, 230.0);
+            workspace_click(&ctx, &mut app, start);
+            assert_eq!(
+                app.canvas
+                    .text_editor
+                    .properties_mut()
+                    .map(|(id, style)| (id, style.font_size)),
+                Some((target, expected)),
+                "尺寸 {width}×{height}，形状 {shape}",
+            );
+
+            if width == 304.0 {
+                for _ in 0..2 {
+                    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+                }
+                workspace_frame(&ctx, &mut app, vec![egui::Event::Text("完成".into())])
+                    .drop_without_applying_deltas();
+                let manual = workspace_label(&ctx, &mut app, "36");
+                workspace_click(&ctx, &mut app, manual);
+                workspace_click(&ctx, &mut app, egui::pos2(920.0, 520.0));
+                assert!(!app.canvas.text_editor.is_open());
+                let element = app.session.doc().elements().iter().next();
+                assert_eq!(element.map(|e| e.style.font_size), Some(36.0));
+                app.toolbar.active = Tool::Text;
+                workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+                workspace_click(&ctx, &mut app, start + egui::vec2(10.0, 10.0));
+                assert_eq!(
+                    app.canvas
+                        .text_editor
+                        .properties_mut()
+                        .map(|(_, style)| style.font_size),
+                    Some(36.0),
+                    "重新编辑时保留手动选择的字号",
+                );
+            } else if shape {
+                workspace_click(&ctx, &mut app, egui::pos2(920.0, 520.0));
+                assert_eq!(
+                    app.session
+                        .doc()
+                        .elements()
+                        .iter()
+                        .next()
+                        .map(|e| e.style.font_size),
+                    Some(14.0)
+                );
+            }
+        }
+    }
+}
+
 /// 全链路日志：拖动箭头线身 → 释放 → 文档变更 → 画布绘制 → 保存，用同一操作号串起来；
 /// 并用实际修订号、撤销栈与保存点对账。
 #[test]
