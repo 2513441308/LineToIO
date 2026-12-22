@@ -1,13 +1,15 @@
 //! 自由/绑定端点的命中与手柄，屏幕交互范围不随缩放变化。
 use super::*;
 
+type SharedStartResolution = (ArrowEndpoint, Point, Option<(ElementId, ArrowEndpoint)>);
+
 impl CanvasView {
     /// 优先复用靠近指针的既有起点，并让复用起点的两根箭头保持同一固定锚点。
     pub(super) fn shared_arrow_start(
         &self,
         session: &Session,
         point: Point,
-    ) -> Option<(ArrowEndpoint, Point, Option<(ElementId, ArrowEndpoint)>)> {
+    ) -> Option<SharedStartResolution> {
         let elements = session.doc().elements();
         let radius = 8.0 / self.zoom;
         let mut best = None::<(
@@ -45,11 +47,64 @@ impl CanvasView {
                 other => Some(other),
             };
             if let Some(shared) = shared {
-                let update = (shared != start).then_some((element.id, shared));
+                // 只有已登记的共享成员或自动绑定箭头转为固定锚点时，才把复用结果登记为共享；
+                // 普通 Fixed 箭头仍按原样复用，不能被自动并入共享组。
+                let update = match (start, shared) {
+                    (ArrowEndpoint::Fixed { .. }, _)
+                        if elements.arrow_start_is_shared(element.id) =>
+                    {
+                        Some((element.id, shared))
+                    }
+                    (ArrowEndpoint::Bound(_), ArrowEndpoint::Fixed { .. }) => {
+                        Some((element.id, shared))
+                    }
+                    _ => None,
+                };
                 best = Some((distance, shared, visible, update));
             }
         }
-        best.map(|(_, endpoint, visible, update)| (endpoint, visible, update))
+        if let Some((_, endpoint, visible, update)) = best {
+            return Some((endpoint, visible, update));
+        }
+        // 从同一源形状内继续拖出箭头时，只复用已共享的固定锚点或自动绑定箭头；
+        // 普通未共享 Fixed 箭头不能作为共享依据，也不能被顺带并入共享组。
+        let source_id = self.snap_shape_at(session, point)?;
+        let mut nearest_shared = None::<(f64, ElementId, ArrowEndpoint, Point)>;
+        let mut nearest_bound = None::<(f64, ElementId, ArrowEndpoint, Point)>;
+        for element in elements.iter_rev() {
+            let ElementKind::Arrow { start, end, .. } = element.kind else {
+                continue;
+            };
+            if start.binding() != Some(source_id) {
+                continue;
+            }
+            let is_shared = elements.arrow_start_is_shared(element.id);
+            if !is_shared && !matches!(start, ArrowEndpoint::Bound(_)) {
+                continue;
+            }
+            let Some(visible) = elements
+                .arrow_route_for(element.id, start, end)
+                .and_then(|route| route.first().copied())
+            else {
+                continue;
+            };
+            let distance = visible.distance(point);
+            if is_shared {
+                let ArrowEndpoint::Fixed { .. } = start else {
+                    continue;
+                };
+                if nearest_shared.as_ref().is_none_or(|(d, ..)| distance < *d) {
+                    nearest_shared = Some((distance, element.id, start, visible));
+                }
+            } else if let ArrowEndpoint::Bound(id) = start
+                && let Some(shared) = elements.fixed_endpoint_at(id, visible)
+                && nearest_bound.as_ref().is_none_or(|(d, ..)| distance < *d)
+            {
+                nearest_bound = Some((distance, element.id, shared, visible));
+            }
+        }
+        let (_, existing_id, shared, visible) = nearest_shared.or(nearest_bound)?;
+        Some((shared, visible, Some((existing_id, shared))))
     }
 
     pub(super) fn arrow_endpoint_at(
