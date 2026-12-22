@@ -1,5 +1,5 @@
 //! 用户偏好读写与校验。文档解码始终使用文件格式自己的默认值。
-use lineto_doc::{ArrowHead, FontFamily, ShapeKind, StrokeStyle, Style};
+use lineto_doc::{ArrowHead, FontFamily, ShapeKind, StrokeStyle, Style, TextAlign, VerticalAlign};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -26,6 +26,7 @@ pub struct Preferences {
     pub shapes: ShapePreset,
     pub arrows: ArrowPreset,
     pub text: TextPreset,
+    pub shortcuts: ShortcutPresets,
     pub system_fonts: Option<Vec<String>>,
 }
 
@@ -37,6 +38,7 @@ impl Default for Preferences {
             shapes: ShapePreset::default(),
             arrows: ArrowPreset::default(),
             text: TextPreset::default(),
+            shortcuts: ShortcutPresets::default(),
             system_fonts: None,
         }
     }
@@ -189,6 +191,8 @@ pub struct TextPreset {
     pub font_size: f32,
     pub font: Option<String>,
     pub size: [f64; 2],
+    pub horizontal: HorizontalTextAlign,
+    pub vertical: VerticalTextAlign,
 }
 
 impl Default for TextPreset {
@@ -199,6 +203,53 @@ impl Default for TextPreset {
             font_size: style.font_size,
             font: None,
             size: [160.0, 80.0],
+            horizontal: HorizontalTextAlign::default(),
+            vertical: VerticalTextAlign::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HorizontalTextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalTextAlign {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+}
+
+pub const MAX_SHORTCUTS: usize = 12;
+pub const DEFAULT_STROKE_SHORTCUTS: [f32; 3] = [1.0, 1.5, 3.0];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShortcutPresets {
+    pub font_sizes: Vec<f32>,
+    pub stroke_widths: Vec<f32>,
+    pub colors: Vec<[u8; 4]>,
+}
+
+impl Default for ShortcutPresets {
+    fn default() -> Self {
+        Self {
+            font_sizes: vec![14.0, 24.0, 36.0],
+            stroke_widths: DEFAULT_STROKE_SHORTCUTS.to_vec(),
+            colors: vec![
+                [40, 40, 40, 255],
+                [210, 55, 55, 255],
+                [40, 100, 210, 255],
+                [30, 135, 80, 255],
+                [255, 255, 255, 255],
+            ],
         }
     }
 }
@@ -208,6 +259,16 @@ impl Preferences {
         Style {
             text_color: self.text.color,
             font_size: self.text.font_size,
+            text_align: match self.text.horizontal {
+                HorizontalTextAlign::Left => TextAlign::Left,
+                HorizontalTextAlign::Center => TextAlign::Center,
+                HorizontalTextAlign::Right => TextAlign::Right,
+            },
+            vertical_align: match self.text.vertical {
+                VerticalTextAlign::Top => VerticalAlign::Top,
+                VerticalTextAlign::Center => VerticalAlign::Center,
+                VerticalTextAlign::Bottom => VerticalAlign::Bottom,
+            },
             font_family: self
                 .text
                 .font
@@ -282,6 +343,24 @@ impl Preferences {
             STROKE_RANGE,
         )?;
         in_range("text.font_size", self.text.font_size, FONT_RANGE)?;
+        for (field, len) in [
+            ("shortcuts.font_sizes", self.shortcuts.font_sizes.len()),
+            (
+                "shortcuts.stroke_widths",
+                self.shortcuts.stroke_widths.len(),
+            ),
+            ("shortcuts.colors", self.shortcuts.colors.len()),
+        ] {
+            if len > MAX_SHORTCUTS {
+                return Err(format!("{field} 最多可填写 {MAX_SHORTCUTS} 个预设。"));
+            }
+        }
+        for &size in &self.shortcuts.font_sizes {
+            in_range("shortcuts.font_sizes", size, FONT_RANGE)?;
+        }
+        for &width in &self.shortcuts.stroke_widths {
+            in_range("shortcuts.stroke_widths", width, STROKE_RANGE)?;
+        }
         for (kind, name) in SHAPE_KINDS.into_iter().zip([
             "rect",
             "rounded_rect",

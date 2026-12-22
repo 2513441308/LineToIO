@@ -4167,6 +4167,7 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
         ("画布", "网格间距"),
         ("箭头", "箭头头型"),
         ("文字与字体", "文字颜色"),
+        ("快捷预设", "快捷字号"),
         ("图形", "描边颜色"),
     ] {
         let tab = small_label(&mut app, page)?;
@@ -4200,6 +4201,12 @@ line = "dotted"
 [text]
 font_size = 26
 size = [200, 100]
+horizontal = "right"
+vertical = "top"
+[shortcuts]
+font_sizes = [18, 37]
+stroke_widths = [2, 4]
+colors = [[22, 34, 56, 255]]
 "#,
     )?;
     let reload = small_label(&mut app, "从文件重新加载")?;
@@ -4208,6 +4215,7 @@ size = [200, 100]
     assert_eq!(app.canvas.preferences.wheel_zoom_speed, 1.5);
     assert_eq!(app.canvas.preferences.snap_radius, 0.0);
     assert_eq!(app.toolbar.arrow_head, ArrowHead::Both);
+    assert_eq!(app.preferences.shortcuts.font_sizes, [18.0, 37.0]);
 
     let save = small_label(&mut app, "保存设置")?;
     small_click(&mut app, save);
@@ -4229,6 +4237,8 @@ size = [200, 100]
     assert_eq!(created.style.fill, [4, 5, 6, 255]);
     assert_eq!(created.style.stroke_width, 2.5);
     assert_eq!(created.style.font_size, 26.0);
+    assert_eq!(created.style.text_align, lineto_doc::TextAlign::Right);
+    assert_eq!(created.style.vertical_align, lineto_doc::VerticalAlign::Top);
     assert_eq!(
         (created.bounds().width(), created.bounds().height()),
         (220.0, 110.0)

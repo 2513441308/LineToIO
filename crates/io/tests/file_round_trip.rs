@@ -138,9 +138,14 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     assert_eq!(store.load()?, Preferences::default());
     let partial = "[canvas]\ngrid_spacing = 24\nsnap_radius = 0\n[text]\nfont = \"Noto Sans SC\"";
     let parsed = Preferences::parse(partial)?;
+    assert_eq!(parsed.shortcuts, Preferences::default().shortcuts);
     assert_eq!(parsed.canvas.grid_spacing, 24.0);
     assert_eq!(parsed.canvas.snap_radius, 0.0);
     assert_eq!(parsed.arrows, Preferences::default().arrows);
+    let mut parsed = parsed;
+    parsed.shortcuts.colors.clear();
+    parsed.shortcuts.stroke_widths.clear();
+    parsed.shortcuts.font_sizes.clear();
     store.save(&parsed, false)?;
     assert_eq!(SettingsFile::open(path.clone()).load()?, parsed);
 
@@ -174,7 +179,11 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
 
 #[test]
 fn settings_reject_invalid_types_ranges_and_shape_sizes() {
-    use lineto_io::settings::Preferences;
+    use lineto_io::settings::{MAX_SHORTCUTS, Preferences};
+    let too_many = vec!["14"; MAX_SHORTCUTS + 1].join(", ");
+    let error = Preferences::parse(&format!("[shortcuts]\nfont_sizes = [{too_many}]"))
+        .expect_err("超过数量上限的快捷预设");
+    assert!(error.contains("shortcuts.font_sizes"));
     for (source, field) in [
         ("version = 2", "版本"),
         (
@@ -185,6 +194,11 @@ fn settings_reject_invalid_types_ranges_and_shape_sizes() {
         ("[shapes.sizes]\ncircle = [100, 120]", "circle"),
         ("[shapes]\nfill = [256, 0, 0, 0]", "fill"),
         ("[arrows]\nline = \"unsupported\"", "line"),
+        ("[shortcuts]\nfont_sizes = [100]", "shortcuts.font_sizes"),
+        (
+            "[shortcuts]\nstroke_widths = [0]",
+            "shortcuts.stroke_widths",
+        ),
     ] {
         assert!(
             Preferences::parse(source).is_err_and(|reason| reason.contains(field)),

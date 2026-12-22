@@ -1306,6 +1306,7 @@ impl LineToIoApp {
             panel_bounds,
             &mut self.session,
             &self.font_choices,
+            &self.preferences.shortcuts,
             self.canvas.text_editor.properties_mut(),
             self.font_loader.as_ref(),
             selection_style.as_mut(),

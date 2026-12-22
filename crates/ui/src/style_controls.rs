@@ -2,27 +2,30 @@
 use super::property_context::PropertyKind;
 use crate::ui_style;
 use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlign, TextStyle};
+use lineto_io::settings::{DEFAULT_STROKE_SHORTCUTS, FONT_RANGE, ShortcutPresets};
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
     style: &mut Style,
     kind: PropertyKind,
     fonts: &crate::fonts::FontChoices,
+    shortcuts: &ShortcutPresets,
     loader: Option<&crate::fonts::FontLoader>,
     requested: &mut Option<FontFamily>,
     mut selection_style: Option<&mut TextStyle>,
 ) {
     ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
     if kind != PropertyKind::Text {
-        color_row(ui, "描边", &mut style.stroke, false);
+        color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
         ui.add_space(8.0);
-        stroke_width(ui, style);
+        stroke_width(ui, style, &shortcuts.stroke_widths);
     }
     if kind == PropertyKind::Shape {
         ui.add_space(8.0);
-        color_row(ui, "填充", &mut style.fill, true);
+        color_row(ui, "填充", &mut style.fill, true, &shortcuts.colors);
     }
     if kind == PropertyKind::Arrow {
         ui.add_space(8.0);
@@ -49,49 +52,34 @@ pub(super) fn show(
     });
     ui.add_space(8.0);
     ui_style::section(ui, "文字大小");
+    let mut size = selection_style
+        .as_deref()
+        .and_then(|s| s.font_size)
+        .unwrap_or(style.font_size);
+    let original_size = size;
+    let mut options = shortcuts.font_sizes.chunks(3);
     ui.horizontal(|ui| {
-        let mut size = selection_style
-            .as_deref()
-            .and_then(|s| s.font_size)
-            .unwrap_or(style.font_size);
-        let response = ui.add_sized(
+        ui.add_sized(
             [ui.spacing().interact_size.x * 2.0, ui_style::CONTROL_HEIGHT],
             egui::DragValue::new(&mut size)
-                .range(8.0..=96.0)
+                .range(FONT_RANGE)
                 .speed(1.0)
                 .suffix(" px"),
         );
-        if response.changed() {
-            if let Some(selection) = selection_style.as_deref_mut() {
-                selection.font_size = Some(size);
-            } else {
-                style.font_size = size;
-            }
-        }
-        // 三个快捷字号按钮平分剩余宽度，避免固定 40 宽把面板横向撑出滚动视口。
-        let options = [14.0, 24.0, 36.0];
-        let width = ui_style::column_width(ui, options.len());
-        for size in options {
-            if ui_style::button(
-                ui,
-                &format!("{size:.0}"),
-                selection_style
-                    .as_deref()
-                    .and_then(|s| s.font_size)
-                    .unwrap_or(style.font_size)
-                    == size,
-                egui::vec2(width, ui_style::CONTROL_HEIGHT),
-            )
-            .clicked()
-            {
-                if let Some(selection) = selection_style.as_deref_mut() {
-                    selection.font_size = Some(size);
-                } else {
-                    style.font_size = size;
-                }
-            }
+        if let Some(first) = options.next() {
+            font_size_options(ui, &mut size, first);
         }
     });
+    for row in options {
+        ui.horizontal(|ui| font_size_options(ui, &mut size, row));
+    }
+    if size != original_size {
+        if let Some(selection) = selection_style {
+            selection.font_size = Some(size);
+        } else {
+            style.font_size = size;
+        }
+    }
     ui.add_space(8.0);
     use crate::ui_icons::Icon;
     use lineto_doc::VerticalAlign;
@@ -137,7 +125,13 @@ pub(super) fn show(
         }
     });
     ui.add_space(8.0);
-    color_row(ui, "文字色", &mut style.text_color, false);
+    color_row(
+        ui,
+        "文字色",
+        &mut style.text_color,
+        false,
+        &shortcuts.colors,
+    );
 }
 
 pub(super) fn corner_radius(ui: &mut egui::Ui, style: &mut Style) {
@@ -187,25 +181,57 @@ pub(super) fn layers(ui: &mut egui::Ui, index: usize, top: usize) -> Option<usiz
     .inner
 }
 
-pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
-    ui_style::section(ui, "描边粗细");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let options = [(1.0, "细"), (1.5, "标准"), (3.0, "粗")];
-        let width = ui_style::column_width(ui, options.len());
-        for (value, label) in options {
-            if ui_style::button(
-                ui,
-                label,
-                style.stroke_width == value,
-                egui::vec2(width, ui_style::CONTROL_HEIGHT),
-            )
-            .clicked()
-            {
-                style.stroke_width = value;
-            }
+fn font_size_options(ui: &mut egui::Ui, current: &mut f32, options: &[f32]) {
+    let width = ui_style::column_width(ui, options.len());
+    for &size in options {
+        if ui_style::button(
+            ui,
+            &size.to_string(),
+            *current == size,
+            egui::vec2(width, ui_style::CONTROL_HEIGHT),
+        )
+        .clicked()
+        {
+            *current = size;
         }
-    });
+    }
+}
+
+fn stroke_width(ui: &mut egui::Ui, style: &mut Style, options: &[f32]) {
+    ui_style::section(ui, "描边粗细");
+    if options.is_empty() {
+        ui.add(
+            egui::DragValue::new(&mut style.stroke_width)
+                .range(lineto_io::settings::STROKE_RANGE)
+                .speed(0.1),
+        );
+    }
+    for row in options.chunks(3) {
+        ui.horizontal(|ui| {
+            let width = ui_style::column_width(ui, row.len());
+            for &value in row {
+                let label = match DEFAULT_STROKE_SHORTCUTS
+                    .iter()
+                    .position(|&default| default == value)
+                {
+                    Some(0) => "细".to_owned(),
+                    Some(1) => "标准".to_owned(),
+                    Some(2) => "粗".to_owned(),
+                    _ => value.to_string(),
+                };
+                if ui_style::button(
+                    ui,
+                    &label,
+                    style.stroke_width == value,
+                    egui::vec2(width, ui_style::CONTROL_HEIGHT),
+                )
+                .clicked()
+                {
+                    style.stroke_width = value;
+                }
+            }
+        });
+    }
 }
 
 fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
@@ -676,7 +702,13 @@ fn font_weight_buttons(
     }
 }
 
-fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool) {
+fn color_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    rgba: &mut [u8; 4],
+    allow_none: bool,
+    colors: &[[u8; 4]],
+) {
     ui.push_id(name, |ui| {
         let (header, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(1.0), 18.0),
@@ -702,43 +734,51 @@ fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool
             ui_style::font(ui.ctx(), lineto_theme::Theme::light().typography.ui_small),
             muted,
         );
-        ui.horizontal(|ui| {
-            let colors = [
-                ("黑", [40, 40, 40, 255]),
-                ("红", [210, 55, 55, 255]),
-                ("蓝", [40, 100, 210, 255]),
-                ("绿", [30, 135, 80, 255]),
-                ("白", [255, 255, 255, 255]),
-            ];
-            let swatch = ui_style::column_width(ui, colors.len() + 1).min(ui_style::CONTROL_HEIGHT);
-            for (label, value) in colors {
-                let (r, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(swatch), egui::Sense::hover());
-                let response = ui
-                    .interact(r, ui.make_persistent_id(label), egui::Sense::click())
-                    .on_hover_text(format!("{name} · {label}"));
-                ui.painter()
-                    .rect_filled(r.shrink(3.0), 5.0, ui_style::color(value));
-                let selected = *rgba == value;
-                ui.painter().rect_stroke(
-                    r,
-                    7.0,
-                    egui::Stroke::new(
-                        if selected { 2.0 } else { 1.0 },
-                        ui_style::color(if selected {
-                            lineto_theme::Theme::light().palette.brand
-                        } else {
-                            lineto_theme::Theme::light().palette.border
-                        }),
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-                if response.clicked() {
-                    *rgba = value;
+        for (row, colors) in colors.chunks(5).enumerate() {
+            ui.horizontal(|ui| {
+                let swatch = ui_style::column_width(ui, colors.len() + usize::from(row == 0))
+                    .min(ui_style::CONTROL_HEIGHT);
+                for (column, &value) in colors.iter().enumerate() {
+                    let [red, green, blue, alpha] = value;
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(swatch), egui::Sense::hover());
+                    let response = ui
+                        .interact(
+                            r,
+                            ui.make_persistent_id((row, column)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text(format!(
+                            "{name} · #{red:02X}{green:02X}{blue:02X}{alpha:02X}"
+                        ));
+                    ui.painter()
+                        .rect_filled(r.shrink(3.0), 5.0, ui_style::color(value));
+                    let selected = *rgba == value;
+                    ui.painter().rect_stroke(
+                        r,
+                        7.0,
+                        egui::Stroke::new(
+                            if selected { 2.0 } else { 1.0 },
+                            ui_style::color(if selected {
+                                lineto_theme::Theme::light().palette.brand
+                            } else {
+                                lineto_theme::Theme::light().palette.border
+                            }),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    if response.clicked() {
+                        *rgba = value;
+                    }
                 }
-            }
-            crate::color_picker::swatch(ui, name, rgba, swatch);
-        });
+                if row == 0 {
+                    crate::color_picker::swatch(ui, name, rgba, swatch);
+                }
+            });
+        }
+        if colors.is_empty() {
+            crate::color_picker::swatch(ui, name, rgba, ui_style::CONTROL_HEIGHT);
+        }
         if allow_none
             && ui_style::button(
                 ui,
@@ -764,6 +804,11 @@ mod tests {
         assert!(fonts.contains(&FontFamily::Installed("Noto Serif SC".into())));
         let mut style = Style::default();
         let mut requested = None;
+        let shortcuts = ShortcutPresets {
+            font_sizes: vec![18.0, 24.0, 36.0, 37.0],
+            colors: vec![[22, 34, 56, 255]],
+            ..ShortcutPresets::default()
+        };
         let run = |style: &mut Style, requested: &mut Option<FontFamily>, events| {
             ctx.run_ui(
                 egui::RawInput {
@@ -784,6 +829,7 @@ mod tests {
                             bundled: vec![FontFamily::Sans, FontFamily::Song],
                             system: Vec::new(),
                         },
+                        &shortcuts,
                         None,
                         requested,
                         None,
@@ -826,17 +872,17 @@ mod tests {
         }
         let mut out = run(&mut style, &mut requested, vec![]);
         out.textures_delta.clear();
-        let p = find(&out, "24");
+        let p = find(&out, "37");
         out.drop_without_applying_deltas();
         click(&mut style, &mut requested, p);
-        assert_eq!(style.font_size, 24.0);
+        assert_eq!(style.font_size, 37.0);
         let mut out = run(&mut style, &mut requested, vec![]);
         out.textures_delta.clear();
-        let red = out
+        let swatch = out
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(210, 55, 55) => {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(22, 34, 56) => {
                     Some(r.rect.center())
                 }
                 _ => None,
@@ -849,8 +895,8 @@ mod tests {
             "字体必须在常驻属性面板里直接可选"
         );
         out.drop_without_applying_deltas();
-        click(&mut style, &mut requested, red);
-        assert_eq!(style.text_color, [210, 55, 55, 255]);
+        click(&mut style, &mut requested, swatch);
+        assert_eq!(style.text_color, [22, 34, 56, 255]);
         assert_eq!(style.stroke, Style::default().stroke);
         assert_eq!(style.fill[3], 0);
 

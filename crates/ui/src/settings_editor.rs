@@ -2,8 +2,9 @@
 use crate::{toolbar::shape_label, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_io::settings::{
-    CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, LineType, Preferences, SHAPE_KINDS, SIZE_RANGE,
-    SNAP_RANGE, STROKE_RANGE, SettingsFile, ZOOM_RANGE,
+    CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign, LineType, MAX_SHORTCUTS,
+    Preferences, SHAPE_KINDS, SIZE_RANGE, SNAP_RANGE, STROKE_RANGE, SettingsFile, ShortcutPresets,
+    VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ enum Page {
     Shapes,
     Arrows,
     Text,
+    Shortcuts,
 }
 
 #[derive(Default)]
@@ -153,6 +155,7 @@ impl SettingsEditor {
                 (Page::Shapes, "图形"),
                 (Page::Arrows, "箭头"),
                 (Page::Text, "文字与字体"),
+                (Page::Shortcuts, "快捷预设"),
             ];
             let width = ui_style::column_width(ui, pages.len());
             for (page, name) in pages {
@@ -257,6 +260,26 @@ impl SettingsEditor {
                         color(ui, "文字颜色", &mut text.color);
                         number(ui, "参考字号", &mut text.font_size, FONT_RANGE, 1.0);
                         dimensions(ui, "文字框", &mut text.size, false);
+                        choices(
+                            ui,
+                            "水平对齐",
+                            &mut text.horizontal,
+                            [
+                                (HorizontalTextAlign::Left, "左"),
+                                (HorizontalTextAlign::Center, "居中"),
+                                (HorizontalTextAlign::Right, "右"),
+                            ],
+                        );
+                        choices(
+                            ui,
+                            "垂直对齐",
+                            &mut text.vertical,
+                            [
+                                (VerticalTextAlign::Top, "上"),
+                                (VerticalTextAlign::Center, "居中"),
+                                (VerticalTextAlign::Bottom, "下"),
+                            ],
+                        );
                         row(ui, "默认字体家族", |ui| {
                             ui.add_sized(
                                 [ui.available_width(), ui_style::CONTROL_HEIGHT],
@@ -274,6 +297,50 @@ impl SettingsEditor {
                                     .desired_width(ui.available_width())
                                     .hint_text("每行一个已安装的字体家族，最多五个"),
                             );
+                        }
+                    }
+                    Page::Shortcuts => {
+                        let presets = &mut self.draft.shortcuts;
+                        preset_list(
+                            ui,
+                            "快捷字号",
+                            &mut presets.font_sizes,
+                            24.0,
+                            |ui, value| {
+                                ui.add_sized(
+                                    [96.0, ui_style::CONTROL_HEIGHT],
+                                    egui::DragValue::new(value).range(FONT_RANGE),
+                                );
+                            },
+                        );
+                        preset_list(
+                            ui,
+                            "快捷线宽",
+                            &mut presets.stroke_widths,
+                            1.5,
+                            |ui, value| {
+                                ui.add_sized(
+                                    [96.0, ui_style::CONTROL_HEIGHT],
+                                    egui::DragValue::new(value).range(STROKE_RANGE).speed(0.1),
+                                );
+                            },
+                        );
+                        preset_list(
+                            ui,
+                            "快捷色板",
+                            &mut presets.colors,
+                            [40, 40, 40, 255],
+                            |ui, value| {
+                                crate::color_picker::swatch(
+                                    ui,
+                                    "快捷色板",
+                                    value,
+                                    ui_style::CONTROL_HEIGHT,
+                                );
+                            },
+                        );
+                        if form_button(ui, "重置快捷预设", false) {
+                            *presets = ShortcutPresets::default();
                         }
                     }
                 }
@@ -415,6 +482,54 @@ fn choices<T: Copy + PartialEq, const N: usize>(
             }
         }
     });
+}
+
+fn preset_list<T>(
+    ui: &mut egui::Ui,
+    title: &str,
+    values: &mut Vec<T>,
+    initial: T,
+    mut field: impl FnMut(&mut egui::Ui, &mut T),
+) {
+    let count = values.len();
+    let mut remove = None;
+    let mut move_to = None;
+    ui.push_id(title, |ui| {
+        ui.horizontal(|ui| {
+            ui_style::section(ui, title);
+            ui.add_enabled_ui(count < MAX_SHORTCUTS, |ui| {
+                if form_button(ui, "添加", false) {
+                    values.push(initial);
+                }
+            });
+        });
+        for (index, value) in values.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    field(ui, value);
+                    ui.add_enabled_ui(index > 0, |ui| {
+                        if form_button(ui, "上移", false) {
+                            move_to = Some((index, index - 1));
+                        }
+                    });
+                    ui.add_enabled_ui(index + 1 < count, |ui| {
+                        if form_button(ui, "下移", false) {
+                            move_to = Some((index, index + 1));
+                        }
+                    });
+                    if form_button(ui, "移除", false) {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+    });
+    if let Some(index) = remove {
+        values.remove(index);
+    } else if let Some((from, to)) = move_to {
+        values.swap(from, to);
+    }
+    ui.add_space(Theme::light().spacing.sm);
 }
 
 fn form_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
