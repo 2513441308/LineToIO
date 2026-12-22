@@ -1,5 +1,62 @@
 //! 小尺寸操作图标统一为 16 点视域、1.5 点描边，不依赖系统字符字形。
-use egui::{Color32, Pos2, Stroke, Vec2};
+use egui::{Color32, Painter, Pos2, Stroke, Vec2};
+
+/// 顶栏使用固定线宽，按轮廓校正每个图标的尺寸。
+#[derive(Clone, Copy)]
+pub(crate) enum ToolbarIcon {
+    Menu,
+    Select,
+    Shape(lineto_doc::ShapeKind),
+    Arrow(lineto_doc::ArrowHead),
+    Text,
+}
+
+impl ToolbarIcon {
+    pub(crate) fn paint(self, painter: &Painter, center: Pos2, color: Color32) {
+        let stroke = Stroke::new(1.5, color);
+        match self {
+            Self::Menu => {
+                for y in [-5.5, 0.0, 5.5] {
+                    painter.line_segment(
+                        [center + Vec2::new(-8.0, y), center + Vec2::new(8.0, y)],
+                        stroke,
+                    );
+                }
+            }
+            Self::Select => paint_cursor(painter, center, stroke, 1.0),
+            Self::Shape(kind) => crate::shape_paint::paint_icon(painter, kind, center, color),
+            Self::Arrow(head) => crate::shape_paint::paint_arrow_icon(painter, head, center, color),
+            Self::Text => paint_text(painter, center, stroke, 1.0),
+        }
+    }
+}
+
+fn paint_cursor(painter: &Painter, center: Pos2, stroke: Stroke, scale: f32) {
+    let points = [
+        (-6.5, -9.0),
+        (-6.5, 7.0),
+        (-2.0, 3.5),
+        (2.0, 9.0),
+        (5.5, 6.5),
+        (1.5, 1.0),
+        (7.5, 0.5),
+    ]
+    .into_iter()
+    .map(|(x, y)| center + Vec2::new(x, y) * scale)
+    .collect();
+    painter.add(egui::Shape::closed_line(points, stroke));
+}
+
+fn paint_text(painter: &Painter, center: Pos2, stroke: Stroke, scale: f32) {
+    for (a, b) in [
+        (Vec2::new(-8.0, -7.5), Vec2::new(8.0, -7.5)),
+        (Vec2::new(0.0, -7.5), Vec2::new(0.0, 7.5)),
+        (Vec2::new(-3.5, 7.5), Vec2::new(3.5, 7.5)),
+    ] {
+        painter.line_segment([center + a * scale, center + b * scale], stroke);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
     AlignText(egui::Align),
@@ -123,19 +180,20 @@ impl Icon {
                 } else {
                     -1.0
                 };
-                let mut pts = vec![
-                    (-6.0, -1.0),
-                    (1.0, -1.0),
-                    (4.0, 0.0),
-                    (5.0, 2.0),
-                    (4.0, 5.0),
-                    (1.0, 6.0),
-                ];
-                for point in &mut pts {
-                    point.0 *= dir;
-                }
-                path(&pts);
-                path(&[(-2.0 * dir, -5.0), (-6.0 * dir, -1.0), (-2.0 * dir, 3.0)]);
+                let point = |x, y| c + Vec2::new(x * dir, y);
+                line((-6.5 * dir, -1.5), (1.5 * dir, -1.5));
+                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [
+                        point(1.5, -1.5),
+                        point(8.0, -1.5),
+                        point(8.0, 6.0),
+                        point(1.5, 6.0),
+                    ],
+                    false,
+                    Color32::TRANSPARENT,
+                    s,
+                ));
+                path(&[(-2.5 * dir, -5.5), (-6.5 * dir, -1.5), (-2.5 * dir, 2.5)]);
             }
             Self::ZoomIn | Self::ZoomOut => {
                 p.circle_stroke(c - Vec2::splat(1.0), 5.0, s);
@@ -150,25 +208,12 @@ impl Icon {
                     path(&[(x * 2.0, y * 6.0), (x * 6.0, y * 6.0), (x * 6.0, y * 2.0)]);
                 }
             }
-            Self::Font | Self::Text => {
-                line((-6.0, -6.0), (6.0, -6.0));
-                line((0.0, -6.0), (0.0, 6.0));
-                line((-3.0, 6.0), (3.0, 6.0));
-            }
+            Self::Font | Self::Text => paint_text(p, c, s, 0.75),
             Self::Close => {
                 line((-4.0, -4.0), (4.0, 4.0));
                 line((-4.0, 4.0), (4.0, -4.0));
             }
-            Self::Select => path(&[
-                (-4.0, -6.0),
-                (-3.0, 6.0),
-                (0.0, 2.0),
-                (4.0, 6.0),
-                (6.0, 4.0),
-                (2.0, 0.0),
-                (6.0, -2.0),
-                (-4.0, -6.0),
-            ]),
+            Self::Select => paint_cursor(p, c, s, 0.75),
             Self::Rect
             | Self::RoundedRect
             | Self::Terminator

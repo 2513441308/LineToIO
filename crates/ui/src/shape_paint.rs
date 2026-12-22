@@ -81,15 +81,15 @@ pub(crate) fn paint_icon(painter: &Painter, kind: ShapeKind, center: Pos2, color
 /// 箭头组图标与右键菜单共用；三态头型在同一 24 点视域内保持可辨识。
 pub(crate) fn paint_arrow_icon(painter: &Painter, head: ArrowHead, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.5, color);
-    let left = center - Vec2::new(9.0, 0.0);
-    let right = center + Vec2::new(9.0, 0.0);
+    let left = center - Vec2::new(10.5, 0.0);
+    let right = center + Vec2::new(10.5, 0.0);
     painter.line_segment([left, right], stroke);
     if matches!(head, ArrowHead::End | ArrowHead::Both) {
         painter.add(Shape::line(
             vec![
-                center + Vec2::new(3.5, -5.0),
+                center + Vec2::new(4.0, -6.5),
                 right,
-                center + Vec2::new(3.5, 5.0),
+                center + Vec2::new(4.0, 6.5),
             ],
             stroke,
         ));
@@ -97,9 +97,9 @@ pub(crate) fn paint_arrow_icon(painter: &Painter, head: ArrowHead, center: Pos2,
     if head == ArrowHead::Both {
         painter.add(Shape::line(
             vec![
-                center + Vec2::new(-3.5, -5.0),
+                center + Vec2::new(-4.0, -6.5),
                 left,
-                center + Vec2::new(-3.5, 5.0),
+                center + Vec2::new(-4.0, 6.5),
             ],
             stroke,
         ));

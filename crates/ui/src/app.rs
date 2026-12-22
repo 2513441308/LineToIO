@@ -8,14 +8,17 @@
 
 use crate::fonts;
 
-use egui::{Color32, CornerRadius, Rect, Response, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Rect, Response, Sense, Vec2};
 
-use lineto_doc::{ArrowHead, ShapeKind};
+use lineto_doc::ArrowHead;
+#[cfg(test)]
+use lineto_doc::ShapeKind;
 use lineto_engine::Session;
 use lineto_theme::Theme;
 
 use crate::canvas::CanvasView;
 use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar, shape_label};
+use crate::ui_icons::ToolbarIcon;
 #[path = "main_menu.rs"]
 mod main_menu;
 #[path = "workspace_dialogs.rs"]
@@ -28,8 +31,6 @@ use settings_editor::SettingsEditor;
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
-/// 按钮符号字号相对边长比例。
-const TOOL_GLYPH_RATIO: f32 = 0.45;
 
 #[cfg(test)]
 type TestSavePicker =
@@ -534,7 +535,7 @@ impl LineToIoApp {
                                 if tool_button(
                                     ui,
                                     &theme,
-                                    "V",
+                                    ToolbarIcon::Select,
                                     "选择 (V)",
                                     matches!(self.toolbar.active, Tool::Select),
                                 )
@@ -551,13 +552,12 @@ impl LineToIoApp {
                                     let label = shape_label(kind);
                                     let active =
                                         matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-                                    let response = tool_button_content(
+                                    let response = tool_button(
                                         ui,
                                         &theme,
-                                        "",
+                                        ToolbarIcon::Shape(kind),
                                         label,
                                         active,
-                                        Some(kind),
                                     );
                                     shape_variant_menu(
                                         &response,
@@ -567,12 +567,12 @@ impl LineToIoApp {
                                     );
                                 }
                                 let connect_active = matches!(self.toolbar.active, Tool::Connect);
-                                let connect = tool_button_content_with_arrow(
+                                let connect = tool_button(
                                     ui,
                                     &theme,
+                                    ToolbarIcon::Arrow(self.toolbar.arrow_head),
                                     "箭头",
                                     connect_active,
-                                    self.toolbar.arrow_head,
                                 );
                                 if connect.clicked() {
                                     self.toolbar.active = Tool::Connect;
@@ -589,7 +589,7 @@ impl LineToIoApp {
                                 if tool_button(
                                     ui,
                                     &theme,
-                                    "T",
+                                    ToolbarIcon::Text,
                                     "文字 (T)",
                                     matches!(self.toolbar.active, Tool::Text),
                                 )
@@ -615,7 +615,7 @@ impl LineToIoApp {
             .fixed_pos(screen.left_top() + Vec2::splat(theme.spacing.md))
             .show(ctx, |ui| {
                 self.island_frame_with(2).show(ui, |ui| {
-                    response = Some(tool_button(ui, &theme, "☰", "主菜单", false));
+                    response = Some(tool_button(ui, &theme, ToolbarIcon::Menu, "主菜单", false));
                 });
             });
         if let Some(response) = response
@@ -684,7 +684,7 @@ impl LineToIoApp {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if flat_button(ui, &theme, "−", "缩小").clicked() {
+                        if zoom_button(ui, &theme, false, "缩小").clicked() {
                             self.canvas.nudge_zoom(0.8);
                         }
                         if ui
@@ -702,7 +702,7 @@ impl LineToIoApp {
                         {
                             self.canvas.reset_zoom();
                         }
-                        if flat_button(ui, &theme, "+", "放大").clicked() {
+                        if zoom_button(ui, &theme, true, "放大").clicked() {
                             self.canvas.nudge_zoom(1.25);
                         }
                         ui.separator();
@@ -883,17 +883,12 @@ fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<Arro
 /// 选中态和悬停态都没法表现。这里直接画圆角背景再画符号。
 /// 尺寸以逻辑像素给出，系统缩放（125%、150%）由 egui 自动折算，
 /// 因此高 DPI 屏上按钮会同步变大。
-fn tool_button(ui: &mut egui::Ui, theme: &Theme, glyph: &str, tip: &str, active: bool) -> Response {
-    tool_button_content(ui, theme, glyph, tip, active, None)
-}
-
-fn tool_button_content(
+fn tool_button(
     ui: &mut egui::Ui,
     theme: &Theme,
-    glyph: &str,
+    icon: ToolbarIcon,
     tip: &str,
     active: bool,
-    kind: Option<ShapeKind>,
 ) -> Response {
     let size = TOOL_BUTTON_SIZE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -919,63 +914,7 @@ fn tool_button_content(
     if fill != Color32::TRANSPARENT {
         painter.rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
     }
-    if let Some(kind) = kind {
-        crate::shape_paint::paint_icon(painter, kind, rect.center(), color);
-    } else {
-        let c = rect.center();
-        let stroke = Stroke::new(1.5, color);
-        match glyph {
-            "…" => {
-                for dx in [-6.0, 0.0, 6.0] {
-                    painter.circle_filled(c + Vec2::new(dx, 0.0), 1.75, color);
-                }
-            }
-            "V" => {
-                let points = vec![
-                    c + Vec2::new(-8.0, -10.0),
-                    c + Vec2::new(-6.0, 8.0),
-                    c + Vec2::new(-1.0, 3.0),
-                    c + Vec2::new(4.0, 10.0),
-                    c + Vec2::new(7.0, 8.0),
-                    c + Vec2::new(2.0, 1.0),
-                    c + Vec2::new(8.0, -1.0),
-                ];
-                painter.add(egui::Shape::closed_line(points, stroke));
-            }
-            "→" => {
-                let tip = c + Vec2::new(10.5, 0.0);
-                painter.line_segment([c - Vec2::new(10.5, 0.0), tip], stroke);
-                painter.add(egui::Shape::line(
-                    vec![c + Vec2::new(3.5, -6.0), tip, c + Vec2::new(3.5, 6.0)],
-                    stroke,
-                ));
-            }
-            // 字形笔画密，视觉体量比细轮廓大；用 16 点视域而不是撑满按钮的 20 点。
-            "T" => {
-                painter.line_segment(
-                    [c + Vec2::new(-8.0, -8.0), c + Vec2::new(8.0, -8.0)],
-                    stroke,
-                );
-                painter.line_segment([c + Vec2::new(0.0, -8.0), c + Vec2::new(0.0, 8.0)], stroke);
-                painter.line_segment([c + Vec2::new(-4.0, 8.0), c + Vec2::new(4.0, 8.0)], stroke);
-            }
-            "☰" => {
-                for dy in [-5.0, 0.0, 5.0] {
-                    painter.line_segment([c + Vec2::new(-7.0, dy), c + Vec2::new(7.0, dy)], stroke);
-                }
-            }
-            _ => {
-                painter.text(
-                    c,
-                    egui::Align2::CENTER_CENTER,
-                    glyph,
-                    egui::FontId::proportional(size * TOOL_GLYPH_RATIO),
-                    color,
-                );
-            }
-        }
-    }
-
+    icon.paint(painter, rect.center(), color);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
     response
@@ -983,59 +922,25 @@ fn tool_button_content(
         .on_hover_text(tip)
 }
 
-fn tool_button_content_with_arrow(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    tip: &str,
-    active: bool,
-    head: ArrowHead,
-) -> Response {
-    let size = TOOL_BUTTON_SIZE;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let scale = crate::ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
-    let rect = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
-    let fill = if active {
-        color32(theme.palette.brand_light)
-    } else if response.is_pointer_button_down_on() {
-        color32(theme.palette.surface_low)
-    } else if response.hovered() {
-        color32(theme.palette.surface_mid)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let color = if active {
-        color32(theme.palette.brand)
-    } else {
-        color32(theme.palette.on_surface)
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
-    }
-    crate::shape_paint::paint_arrow_icon(ui.painter(), head, rect.center(), color);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
-}
-
-/// 缩放胶囊里的文字按钮。
-fn flat_button(ui: &mut egui::Ui, theme: &Theme, label: &str, tip: &str) -> Response {
+/// 缩放组中的加减图标与相邻工具使用一致的线宽。
+fn zoom_button(ui: &mut egui::Ui, theme: &Theme, zoom_in: bool, tip: &str) -> Response {
     let h = TOOL_BUTTON_SIZE - 8.0;
-    let mut resp = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .size(theme.typography.ui_large)
-                .color(color32(theme.palette.on_surface)),
-        )
-        .frame(false)
-        .min_size(Vec2::new(h, h)),
-    );
-    if resp.hovered() {
-        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = ui.add(egui::Button::new("").frame(false).min_size(Vec2::splat(h)));
+    let center = response.rect.center();
+    let stroke = egui::Stroke::new(1.5, color32(theme.palette.on_surface));
+    let horizontal = Vec2::new(5.0, 0.0);
+    ui.painter()
+        .line_segment([center - horizontal, center + horizontal], stroke);
+    if zoom_in {
+        let vertical = Vec2::new(0.0, 5.0);
+        ui.painter()
+            .line_segment([center - vertical, center + vertical], stroke);
     }
-    resp.on_hover_text(tip)
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
 }
 
 /// 形状组槽位：左键只选中当前变体，右键才展开变体菜单。
