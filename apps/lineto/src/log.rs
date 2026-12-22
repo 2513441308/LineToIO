@@ -238,10 +238,33 @@ impl Sink {
     }
 }
 
+/// 等待后台写入线程结束，最多等到 `deadline`；返回是否已结束。
+fn wait_finished(done: &(Mutex<bool>, Condvar), deadline: Instant) -> bool {
+    let Ok(mut guard) = done.0.lock() else {
+        return false;
+    };
+    loop {
+        if *guard {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if remaining.is_zero() {
+            return false;
+        }
+        guard = match done.1.wait_timeout(guard, remaining) {
+            Ok((next, _)) => next,
+            Err(_) => return false,
+        };
+    }
+}
+
 /// 当前持有的日志槽位；释放时排空并停止后台线程。
 pub struct LogGuard {
     sink: Option<Arc<Sink>>,
     worker: Option<JoinHandle<()>>,
+    done: Option<Arc<(Mutex<bool>, Condvar)>>,
 }
 
 impl LogGuard {
@@ -250,6 +273,7 @@ impl LogGuard {
         Self {
             sink: None,
             worker: None,
+            done: None,
         }
     }
 }
@@ -262,7 +286,15 @@ impl Drop for LogGuard {
             queue.shutdown = true;
             sink.ready.notify_all();
         }
-        if let Some(worker) = self.worker.take() {
+        // 退出排空有硬上限：只等待到 DRAIN_LIMIT，慢磁盘或阻塞写入不能拖住进程退出。
+        let finished = self
+            .done
+            .as_ref()
+            .is_some_and(|done| wait_finished(done, Instant::now() + DRAIN_LIMIT));
+        if let Some(worker) = self.worker.take()
+            && finished
+        {
+            // 已确认退出，回收线程句柄；未在时限内退出则分离线程，不阻塞退出。
             let _ = worker.join();
         }
     }
@@ -337,7 +369,7 @@ pub fn init() -> LogGuard {
     let filter = config.filter.clone();
     let format = config.format;
     match start_writer(&config) {
-        Some((sink, worker)) => {
+        Some((sink, worker, done)) => {
             let layer = LogLayer {
                 sink: Some(Arc::clone(&sink)),
                 format,
@@ -350,6 +382,7 @@ pub fn init() -> LogGuard {
             LogGuard {
                 sink: Some(sink),
                 worker: Some(worker),
+                done: Some(done),
             }
         }
         None => {
@@ -369,7 +402,9 @@ pub fn init() -> LogGuard {
 use tracing_subscriber::layer::SubscriberExt;
 
 /// 取得一个空闲槽位并启动后台写入线程；目录或槽位不可用时返回 None。
-fn start_writer(config: &Config) -> Option<(Arc<Sink>, JoinHandle<()>)> {
+fn start_writer(
+    config: &Config,
+) -> Option<(Arc<Sink>, JoinHandle<()>, Arc<(Mutex<bool>, Condvar)>)> {
     let (slot, lock) = acquire_slot(&config.dir, config.slots)?;
     cleanup_unlocked_slots(&config.dir, config.slots, slot, config.retention);
     let sink = Arc::new(Sink::new(config.capacity, config.reserve));
@@ -382,24 +417,35 @@ fn start_writer(config: &Config) -> Option<(Arc<Sink>, JoinHandle<()>)> {
         retention: config.retention,
     };
     let worker_sink = Arc::clone(&sink);
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_done = Arc::clone(&done);
     let worker = std::thread::Builder::new()
         .name("lineto-log".into())
         .spawn(move || {
             run_writer(writer_config, lock, worker_sink);
+            if let Ok(mut flag) = worker_done.0.lock() {
+                *flag = true;
+                worker_done.1.notify_all();
+            }
         })
         .ok()?;
-    Some((sink, worker))
+    Some((sink, worker, done))
 }
 
 fn slot_lock_path(dir: &Path, slot: u32) -> PathBuf {
     dir.join(format!("lineto-{slot}.lock"))
 }
 
-fn slot_log_path(dir: &Path, slot: u32, index: usize) -> PathBuf {
+/// 槽位日志路径。文本与 JSON 使用不同扩展名，切换格式时不会把两种行混写进同一文件。
+fn slot_log_path(dir: &Path, slot: u32, format: Format, index: usize) -> PathBuf {
+    let extension = match format {
+        Format::Text => "log",
+        Format::Json => "jsonl",
+    };
     if index == 0 {
-        dir.join(format!("lineto-{slot}.log"))
+        dir.join(format!("lineto-{slot}.{extension}"))
     } else {
-        dir.join(format!("lineto-{slot}.{index}.log"))
+        dir.join(format!("lineto-{slot}.{index}.{extension}"))
     }
 }
 
@@ -442,21 +488,23 @@ fn cleanup_unlocked_slots(dir: &Path, slots: u32, own: u32, retention: Duration)
     }
 }
 
-/// 删除某个槽位超过保留期的旧档（当前文件与 `.1.log`、`.2.log`）。
+/// 删除某个槽位超过保留期的旧档（文本 `.log` 与 JSON `.jsonl` 两族都清理）。
 fn cleanup_expired(dir: &Path, slot: u32, retention: Duration, now: SystemTime) {
-    for index in 0..MAX_FILES {
-        let path = slot_log_path(dir, slot, index);
-        let Ok(metadata) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        let Ok(age) = now.duration_since(modified) else {
-            continue;
-        };
-        if age > retention {
-            let _ = std::fs::remove_file(&path);
+    for format in [Format::Text, Format::Json] {
+        for index in 0..MAX_FILES {
+            let path = slot_log_path(dir, slot, format, index);
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            let Ok(age) = now.duration_since(modified) else {
+                continue;
+            };
+            if age > retention {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
@@ -471,6 +519,9 @@ struct WriterConfig {
 }
 
 /// 后台线程：取队列、写文件、按大小轮转、清理自己的过期旧档，写入失败时限速重试。
+///
+/// 等待队列时最多等到下一个重试时刻或排空截止时刻，因此没有新事件入队也会按时重试，
+/// 退出时也不会无限等待。
 fn run_writer(config: WriterConfig, _lock: File, sink: Arc<Sink>) {
     let mut state = WriterState::new(config);
     let mut pending: VecDeque<String> = VecDeque::new();
@@ -480,13 +531,26 @@ fn run_writer(config: WriterConfig, _lock: File, sink: Arc<Sink>) {
     let mut hint_shown = false;
 
     loop {
+        let now = Instant::now();
+        // 下一次必须醒来的时刻：重试时刻、排空截止时刻或轮询兜底。
+        let mut wake = now + Duration::from_millis(100);
+        if let Some(at) = retry_at
+            && at < wake
+        {
+            wake = at;
+        }
+        if let Some(deadline) = drain_deadline
+            && deadline < wake
+        {
+            wake = deadline;
+        }
+        let timeout = wake.saturating_duration_since(now);
         let (shutdown, incoming) = {
             let Ok(mut queue) = sink.queue.lock() else {
                 return;
             };
-            while queue.lines.is_empty() && !queue.shutdown {
-                let Ok((guard, _)) = sink.ready.wait_timeout(queue, Duration::from_millis(100))
-                else {
+            if queue.lines.is_empty() && !queue.shutdown && !timeout.is_zero() {
+                let Ok((guard, _)) = sink.ready.wait_timeout(queue, timeout) else {
                     return;
                 };
                 queue = guard;
@@ -530,16 +594,6 @@ fn run_writer(config: WriterConfig, _lock: File, sink: Arc<Sink>) {
             if pending.is_empty() || Instant::now() >= deadline {
                 return;
             }
-            if retry_at.is_some_and(|at| at > Instant::now()) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            continue;
-        }
-        if let Some(at) = retry_at {
-            let now = Instant::now();
-            if at > now {
-                std::thread::sleep((at - now).min(Duration::from_millis(50)));
-            }
         }
     }
 }
@@ -564,7 +618,7 @@ impl WriterState {
         if self.file.is_some() {
             return Ok(());
         }
-        let path = slot_log_path(&self.config.dir, self.config.slot, 0);
+        let path = slot_log_path(&self.config.dir, self.config.slot, self.config.format, 0);
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -579,6 +633,7 @@ impl WriterState {
         self.open()?;
         let bytes = line.len() as u64 + 1;
         if self.size > 0 && self.size + bytes > self.config.max_bytes {
+            // 轮转失败时返回错误交给上层限速重试，不继续往已满的当前文件追加。
             self.rotate()?;
         }
         let Some(file) = self.file.as_mut() else {
@@ -608,27 +663,43 @@ impl WriterState {
         self.file = None;
         let dir = self.config.dir.clone();
         let slot = self.config.slot;
+        let format = self.config.format;
         let keep = self.config.max_files.max(1);
         // 最旧的档位在改名时被覆盖，只保留当前文件和 `keep - 1` 份旧档。
         for index in (1..keep.saturating_sub(1)).rev() {
-            let from = slot_log_path(&dir, slot, index);
-            let to = slot_log_path(&dir, slot, index + 1);
+            let from = slot_log_path(&dir, slot, format, index);
+            let to = slot_log_path(&dir, slot, format, index + 1);
             if from.exists() {
-                let _ = std::fs::rename(&from, &to);
+                replace_file(&from, &to)?;
             }
         }
         if keep > 1 {
-            let current = slot_log_path(&dir, slot, 0);
-            let first = slot_log_path(&dir, slot, 1);
-            let _ = std::fs::rename(&current, &first);
+            let current = slot_log_path(&dir, slot, format, 0);
+            let first = slot_log_path(&dir, slot, format, 1);
+            replace_file(&current, &first)?;
         } else {
-            let _ = std::fs::remove_file(slot_log_path(&dir, slot, 0));
+            let current = slot_log_path(&dir, slot, format, 0);
+            match std::fs::remove_file(&current) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(()),
+            }
         }
         self.size = 0;
         self.open()?;
         cleanup_expired(&dir, slot, self.config.retention, SystemTime::now());
         Ok(())
     }
+}
+
+/// 把 `from` 改名为 `to`，已存在的目标先移除（Windows 的 rename 不覆盖已有文件）。
+fn replace_file(from: &Path, to: &Path) -> Result<(), ()> {
+    match std::fs::remove_file(to) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
+    }
+    std::fs::rename(from, to).map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -698,7 +769,7 @@ mod tests {
         }
         drop(state);
         let files: Vec<_> = (0..4)
-            .map(|index| slot_log_path(&dir, 0, index))
+            .map(|index| slot_log_path(&dir, 0, Format::Text, index))
             .filter(|path| path.exists())
             .collect();
         assert_eq!(files.len(), 3, "只保留当前文件和两份旧档：{files:?}");
@@ -706,9 +777,11 @@ mod tests {
             let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             assert!(len <= 300, "{} 超过上限：{len}", path.display());
         }
-        let current = std::fs::read_to_string(slot_log_path(&dir, 0, 0)).expect("当前文件");
+        let current =
+            std::fs::read_to_string(slot_log_path(&dir, 0, Format::Text, 0)).expect("当前文件");
         assert!(current.contains("0039"), "当前文件应保留最新记录");
-        let oldest = std::fs::read_to_string(slot_log_path(&dir, 0, 2)).expect("最旧旧档");
+        let oldest =
+            std::fs::read_to_string(slot_log_path(&dir, 0, Format::Text, 2)).expect("最旧旧档");
         assert!(!oldest.contains("0039"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -716,20 +789,20 @@ mod tests {
     #[test]
     fn expired_old_files_are_removed_and_fresh_ones_kept() {
         let dir = temp_dir("expire");
-        std::fs::write(slot_log_path(&dir, 1, 0), "old").expect("写入");
-        std::fs::write(slot_log_path(&dir, 1, 1), "old").expect("写入");
+        std::fs::write(slot_log_path(&dir, 1, Format::Text, 0), "old").expect("写入");
+        std::fs::write(slot_log_path(&dir, 1, Format::Text, 1), "old").expect("写入");
         cleanup_expired(
             &dir,
             1,
             Duration::ZERO,
             SystemTime::now() + Duration::from_secs(1),
         );
-        assert!(!slot_log_path(&dir, 1, 0).exists());
-        assert!(!slot_log_path(&dir, 1, 1).exists());
+        assert!(!slot_log_path(&dir, 1, Format::Text, 0).exists());
+        assert!(!slot_log_path(&dir, 1, Format::Text, 1).exists());
 
-        std::fs::write(slot_log_path(&dir, 2, 0), "fresh").expect("写入");
+        std::fs::write(slot_log_path(&dir, 2, Format::Text, 0), "fresh").expect("写入");
         cleanup_expired(&dir, 2, Duration::from_secs(3600), SystemTime::now());
-        assert!(slot_log_path(&dir, 2, 0).exists());
+        assert!(slot_log_path(&dir, 2, Format::Text, 0).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -738,7 +811,7 @@ mod tests {
         let dir = temp_dir("retry");
         let blocked = dir.join("blocked");
         // 用目录占住日志文件路径，首次打开必然失败。
-        let occupied = slot_log_path(&blocked, 0, 0);
+        let occupied = slot_log_path(&blocked, 0, Format::Text, 0);
         std::fs::create_dir_all(&occupied).expect("占位目录");
         let mut state = WriterState::new(WriterConfig {
             dir: blocked.clone(),
@@ -755,7 +828,8 @@ mod tests {
         std::fs::remove_dir(&occupied).expect("移除占位");
         state.write(&line("second")).expect("恢复后写入成功");
         drop(state);
-        let text = std::fs::read_to_string(slot_log_path(&blocked, 0, 0)).expect("读取日志");
+        let text =
+            std::fs::read_to_string(slot_log_path(&blocked, 0, Format::Text, 0)).expect("读取日志");
         assert!(text.contains("second"));
         assert!(!text.contains("first"), "失败的首条记录不应留下半行");
         let _ = std::fs::remove_dir_all(&dir);
@@ -796,7 +870,7 @@ mod tests {
     fn writer_flushes_and_drains_on_shutdown() {
         let dir = temp_dir("drain");
         let cfg = config(dir.clone(), 4096);
-        let (sink, worker) = start_writer(&cfg).expect("启动写入线程");
+        let (sink, worker, done) = start_writer(&cfg).expect("启动写入线程");
         let layer = LogLayer {
             sink: Some(Arc::clone(&sink)),
             format: Format::Json,
@@ -819,8 +893,13 @@ mod tests {
             queue.shutdown = true;
             sink.ready.notify_all();
         }
+        assert!(
+            wait_finished(&done, Instant::now() + Duration::from_secs(2)),
+            "线程应在排空后退出"
+        );
         worker.join().expect("线程退出");
-        let text = std::fs::read_to_string(slot_log_path(&dir, 0, 0)).expect("日志文件");
+        let text =
+            std::fs::read_to_string(slot_log_path(&dir, 0, Format::Text, 0)).expect("日志文件");
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 5, "退出前应排空全部记录: {text}");
         assert!(
@@ -862,5 +941,195 @@ mod tests {
         assert!(lines[0].contains("WARN app log.dropped"), "{lines:?}");
         assert!(lines[0].contains("count=1"), "{lines:?}");
         assert!(lines[1].contains("DEBUG ui drop.test"), "{lines:?}");
+    }
+
+    #[test]
+    fn failed_write_retries_without_new_events_until_deadline() {
+        let dir = temp_dir("retry-no-event");
+        let blocked = dir.join("blocked");
+        let occupied = slot_log_path(&blocked, 0, Format::Text, 0);
+        std::fs::create_dir_all(&occupied).expect("占位目录");
+        let cfg = Config {
+            dir: blocked.clone(),
+            format: Format::Text,
+            filter: Filter::parse("info"),
+            max_bytes: 1024,
+            max_files: 3,
+            retention: Duration::from_secs(3600),
+            slots: 4,
+            capacity: 16,
+            reserve: 4,
+        };
+        let (sink, worker, done) = start_writer(&cfg).expect("启动写入线程");
+        let layer = LogLayer {
+            sink: Some(Arc::clone(&sink)),
+            format: Format::Text,
+            filter: Filter::parse("info"),
+        };
+        layer.push(
+            &sink,
+            &CapturedEvent {
+                seq: 1,
+                level: Level::INFO,
+                target: "ui".into(),
+                fields: vec![("event".into(), FieldValue::Str("retry.test".into()))],
+            },
+        );
+        // 等第一次写入失败发生，再移走占位目录；之后不再有任何新事件入队。
+        let end = Instant::now() + Duration::from_secs(2);
+        while occupied.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(occupied.is_dir(), "占位目录应仍在，首次写入已失败");
+        std::fs::remove_dir(&occupied).expect("移除占位");
+        // 没有新事件，写入线程也应在重试间隔后自己重试并落盘。
+        let end = Instant::now() + Duration::from_secs(3);
+        let path = slot_log_path(&blocked, 0, Format::Text, 0);
+        while Instant::now() < end {
+            if std::fs::read_to_string(&path).is_ok_and(|text| text.contains("retry.test")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            text.contains("retry.test"),
+            "无新事件时也应按时重试：{text:?}"
+        );
+        {
+            let mut queue = sink.queue.lock().expect("队列");
+            queue.shutdown = true;
+            sink.ready.notify_all();
+        }
+        assert!(wait_finished(
+            &done,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        worker.join().expect("线程退出");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_format_uses_separate_file_and_does_not_mix_with_text() {
+        let dir = temp_dir("formats");
+        let text_cfg = config(dir.clone(), 4096);
+        let (text_sink, text_worker, text_done) = start_writer(&text_cfg).expect("文本写入");
+        let text_layer = LogLayer {
+            sink: Some(Arc::clone(&text_sink)),
+            format: Format::Text,
+            filter: Filter::parse("info"),
+        };
+        text_layer.push(
+            &text_sink,
+            &CapturedEvent {
+                seq: 1,
+                level: Level::INFO,
+                target: "ui".into(),
+                fields: vec![("event".into(), FieldValue::Str("text.event".into()))],
+            },
+        );
+        {
+            let mut queue = text_sink.queue.lock().expect("队列");
+            queue.shutdown = true;
+            text_sink.ready.notify_all();
+        }
+        assert!(wait_finished(
+            &text_done,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        text_worker.join().expect("文本线程退出");
+
+        let mut json_cfg = config(dir.clone(), 4096);
+        json_cfg.format = Format::Json;
+        let (json_sink, json_worker, json_done) = start_writer(&json_cfg).expect("JSON 写入");
+        let json_layer = LogLayer {
+            sink: Some(Arc::clone(&json_sink)),
+            format: Format::Json,
+            filter: Filter::parse("info"),
+        };
+        json_layer.push(
+            &json_sink,
+            &CapturedEvent {
+                seq: 2,
+                level: Level::INFO,
+                target: "ui".into(),
+                fields: vec![("event".into(), FieldValue::Str("json.event".into()))],
+            },
+        );
+        {
+            let mut queue = json_sink.queue.lock().expect("队列");
+            queue.shutdown = true;
+            json_sink.ready.notify_all();
+        }
+        assert!(wait_finished(
+            &json_done,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        json_worker.join().expect("JSON 线程退出");
+
+        let text = std::fs::read_to_string(slot_log_path(&dir, 0, Format::Text, 0)).expect("文本");
+        let json = std::fs::read_to_string(slot_log_path(&dir, 0, Format::Json, 0)).expect("JSON");
+        assert!(
+            text.contains("text.event") && !text.contains("json.event"),
+            "{text}"
+        );
+        assert!(
+            json.starts_with('{') && json.contains("json.event") && !json.contains("text.event"),
+            "{json}"
+        );
+        assert_eq!(text.lines().count(), 1, "文本文件只含文本行");
+        assert_eq!(json.lines().count(), 1, "JSON 文件只含 JSON 行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_failure_returns_error_and_does_not_grow_current_file() {
+        let dir = temp_dir("rotate-fail");
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(&blocked).expect("目录");
+        let current = slot_log_path(&blocked, 0, Format::Text, 0);
+        // 先写满当前文件；第一份旧档存在，而第二份旧档位置被非空目录占住，轮转改名必然失败。
+        std::fs::write(&current, line("seed padding-padding-padding")).expect("写入");
+        std::fs::write(slot_log_path(&blocked, 0, Format::Text, 1), "old").expect("写入");
+        let occupied = slot_log_path(&blocked, 0, Format::Text, 2);
+        std::fs::create_dir_all(&occupied).expect("占位");
+        std::fs::write(occupied.join("keep.txt"), "keep").expect("占位内容");
+        let before = std::fs::metadata(&current).map(|m| m.len()).unwrap_or(0);
+        let mut state = WriterState::new(WriterConfig {
+            dir: blocked.clone(),
+            slot: 0,
+            format: Format::Text,
+            max_bytes: before,
+            max_files: 3,
+            retention: Duration::from_secs(3600),
+        });
+        assert!(
+            state.write(&line("overflow")).is_err(),
+            "轮转失败应返回错误"
+        );
+        let after = std::fs::metadata(&current).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(before, after, "轮转失败不得继续增长当前文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_drain_has_bounded_wait_when_writer_is_stuck() {
+        let done = (Mutex::new(false), Condvar::new());
+        let start = Instant::now();
+        assert!(!wait_finished(&done, start + Duration::from_millis(50)));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(40),
+            "应等待到截止：{elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "等待必须有界：{elapsed:?}"
+        );
+        *done.0.lock().expect("锁") = true;
+        assert!(wait_finished(
+            &done,
+            Instant::now() + Duration::from_millis(50)
+        ));
     }
 }

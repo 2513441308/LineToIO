@@ -5,7 +5,7 @@ use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 use lineto_doc::{ArrowEndpoint, ArrowHead, ElementId, ElementKind, ShapeKind, StrokeStyle, Style};
 use lineto_engine::{Command, Session};
 use lineto_geom::{Point, Rect};
-use lineto_log::{DocVersion, current_op, last_op, next_op};
+use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
 
@@ -1293,9 +1293,18 @@ impl CanvasView {
     }
 
     /// 记录实际提交绘制的文档版本。同一版本、同一预览状态和同一触发操作的重绘不重复记录。
+    ///
+    /// 正式文档的绘制归属到最近一次真正改变文档的命令或历史操作；
+    /// 预览绘制归属到当前预览草稿的操作号，不借用其他操作的编号。
     fn log_render(&mut self, frame: u64, session: &Session, preview: bool) {
         let version = session.doc_version();
-        let op = current_op().or_else(last_op);
+        let op = if preview {
+            current_op()
+                .or_else(|| self.arrow_edit.as_ref().map(|draft| draft.op))
+                .or_else(|| self.arrow_body.as_ref().map(|draft| draft.op))
+        } else {
+            session.last_command_op()
+        };
         let state = LoggedRender {
             doc: version,
             preview,

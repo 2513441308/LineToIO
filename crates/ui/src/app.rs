@@ -98,6 +98,8 @@ pub struct LineToIoApp {
     file_notice: Option<(String, f64)>,
     /// 上一次已展示的布局告警；只在告警内容变化时写入提示条，避免每帧续期重绘。
     layout_warning_shown: Option<String>,
+    /// 最近一次成功保存的操作编号，供「保存后继续打开/新建」作为上游操作。
+    last_save_op: Option<u64>,
     /// 测试用保存对话框注入点；生产路径始终使用系统原生对话框。
     #[cfg(test)]
     save_picker: Option<TestSavePicker>,
@@ -162,6 +164,7 @@ impl LineToIoApp {
             paste_chord: PasteChord::default(),
             file_notice,
             layout_warning_shown: None,
+            last_save_op: None,
             #[cfg(test)]
             save_picker: None,
         }
@@ -223,7 +226,9 @@ impl LineToIoApp {
                     .unwrap_or("文件")
                     .to_owned();
                 self.file_path = Some(path);
-                self.session.mark_saved();
+                // 保存点更新属于本次保存操作，不能脱离操作上下文。
+                lineto_log::with_op(op, || self.session.mark_saved());
+                self.last_save_op = Some(op);
                 tracing::event!(
                     target: "ui",
                     tracing::Level::INFO,
@@ -353,8 +358,7 @@ impl LineToIoApp {
         match choice {
             UnsavedChoice::Save if self.save(ctx, false) => {
                 // 保存后继续打开/新建：打开操作带上前一次保存为上游操作。
-                let parent = lineto_log::last_op();
-                match parent {
+                match self.last_save_op {
                     Some(parent) => {
                         lineto_log::with_parent(parent, || self.apply_document_change(ctx, change))
                     }

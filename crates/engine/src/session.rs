@@ -38,6 +38,8 @@ pub struct Session {
     translation: Option<Translation>,
     saved_revision: u64,
     document_generation: u64,
+    /// 最近一次真正改变文档的命令或历史操作编号，供绘制入队等阶段引用。
+    last_command_op: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -61,6 +63,7 @@ impl Session {
             translation: None,
             saved_revision: 0,
             document_generation: 0,
+            last_command_op: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl Session {
         self.saved_revision = self.history.revision();
         self.document_generation += 1;
         self.selection.clear();
+        self.last_command_op = None;
         let version = self.doc_version();
         tracing::event!(
             target: "engine",
@@ -89,6 +93,11 @@ impl Session {
     /// 当前文档版本：代数与修订号必须一起看。
     pub fn doc_version(&self) -> DocVersion {
         DocVersion::new(self.document_generation, self.history.revision())
+    }
+
+    /// 最近一次真正改变文档的命令、粘贴或历史操作编号。
+    pub fn last_command_op(&self) -> Option<u64> {
+        self.last_command_op
     }
 
     /// 会话替换文档后，旧画布手势不能再提交给同编号的对象。
@@ -348,6 +357,7 @@ impl Session {
             Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => {}
         }
         // 命令实际应用后再记录，保证事件时间顺序与文档变更一致。
+        self.last_command_op = current_op();
         let after = self.doc_version();
         if merged {
             tracing::event!(
@@ -426,22 +436,25 @@ impl Session {
     }
 
     fn log_command(
-        &self,
+        &mut self,
         name: &'static str,
         before: DocVersion,
         outcome: Result<(), &'static str>,
     ) {
         let after = self.doc_version();
         match outcome {
-            Ok(()) => tracing::event!(
-                target: "engine",
-                tracing::Level::INFO,
-                event = "command.finished",
-                command = name,
-                result = "applied",
-                doc_before = before.packed(),
-                doc = after.packed()
-            ),
+            Ok(()) => {
+                self.last_command_op = current_op();
+                tracing::event!(
+                    target: "engine",
+                    tracing::Level::INFO,
+                    event = "command.finished",
+                    command = name,
+                    result = "applied",
+                    doc_before = before.packed(),
+                    doc = after.packed()
+                )
+            }
             Err(reason) => tracing::event!(
                 target: "engine",
                 tracing::Level::DEBUG,
@@ -761,9 +774,10 @@ impl Session {
         self.log_history("history.redo.finished", before, applied);
     }
 
-    fn log_history(&self, event: &'static str, before: DocVersion, applied: bool) {
+    fn log_history(&mut self, event: &'static str, before: DocVersion, applied: bool) {
         let after = self.doc_version();
         if applied {
+            self.last_command_op = current_op();
             tracing::event!(
                 target: "engine",
                 tracing::Level::INFO,

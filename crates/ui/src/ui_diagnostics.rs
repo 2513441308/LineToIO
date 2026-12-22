@@ -180,6 +180,85 @@ fn should_check_parent_bounds(node: &LayoutNode) -> bool {
     )
 }
 
+/// 一条结构化布局问题：只含固定问题码和控件标识，不含自由文本或几何数值。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LayoutIssue {
+    problem: &'static str,
+    subject: String,
+    other: Option<String>,
+}
+
+impl LayoutIssue {
+    fn new(problem: &'static str, subject: &str) -> Self {
+        Self {
+            problem,
+            subject: subject.to_owned(),
+            other: None,
+        }
+    }
+
+    fn pair(problem: &'static str, subject: &str, other: &str) -> Self {
+        Self {
+            problem,
+            subject: subject.to_owned(),
+            other: Some(other.to_owned()),
+        }
+    }
+
+    /// 去重键：问题码与控件标识。
+    fn key(&self) -> String {
+        match &self.other {
+            Some(other) => format!("{}:{}:{}", self.problem, self.subject, other),
+            None => format!("{}:{}", self.problem, self.subject),
+        }
+    }
+}
+
+/// 把结构化问题记录到日志：首次出现 WARN，恢复 INFO；两条检查路径共用同一去重键。
+fn record_issues(ctx: &egui::Context, issues: &[LayoutIssue]) {
+    let signature = issues
+        .iter()
+        .map(LayoutIssue::key)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let log_id = egui::Id::new("ui_layout_last_log");
+    let previous = ctx.data(|d| d.get_temp::<String>(log_id));
+    if previous.as_deref() == Some(signature.as_str()) {
+        return;
+    }
+    if issues.is_empty() {
+        if previous.is_some_and(|text| !text.is_empty()) {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "layout.recovered",
+                tag = "ui-layout"
+            );
+        }
+    } else {
+        for (index, issue) in issues.iter().enumerate() {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "layout.issue",
+                tag = "ui-layout",
+                count = index as u64 + 1,
+                problem = issue.problem,
+                subject = issue.subject.as_str(),
+                other = issue.other.as_deref()
+            );
+        }
+        tracing::event!(
+            target: "ui",
+            tracing::Level::WARN,
+            event = "layout.issue_summary",
+            tag = "ui-layout",
+            count = issues.len() as u64
+        );
+    }
+    ctx.data_mut(|d| d.insert_temp(log_id, signature));
+}
+
 pub(crate) fn audit_layout(
     ctx: &egui::Context,
     audit: &LayoutAudit,
@@ -187,60 +266,77 @@ pub(crate) fn audit_layout(
 ) -> Option<String> {
     let mut warning = None;
     let mut messages: Vec<String> = Vec::new();
-    let mut report = |message: String| {
+    let mut issues: Vec<LayoutIssue> = Vec::new();
+    let mut report = |issue: LayoutIssue, message: String| {
         if warning.is_none() {
             warning = Some(message.clone());
         }
         messages.push(message);
+        issues.push(issue);
     };
 
     for node in audit.nodes() {
         if should_check_parent_bounds(node) && !is_tightly_inside(node.allocated, node.actual) {
-            report(format!(
-                "{}超出分配区域：{} actual {:?} / allocated {:?}",
-                node.kind.label(),
-                node.id,
-                node.actual,
-                node.allocated
-            ));
+            report(
+                LayoutIssue::new("node_actual_exceeds_allocated", &node.id),
+                format!(
+                    "{}超出分配区域：{} actual {:?} / allocated {:?}",
+                    node.kind.label(),
+                    node.id,
+                    node.actual,
+                    node.allocated
+                ),
+            );
         }
         if should_check_parent_bounds(node) && !is_tightly_inside(node.allocated, node.content) {
-            report(format!(
-                "{}内容区超出分配区域：{} content {:?} / allocated {:?}",
-                node.kind.label(),
-                node.id,
-                node.content,
-                node.allocated
-            ));
+            report(
+                LayoutIssue::new("node_content_exceeds_allocated", &node.id),
+                format!(
+                    "{}内容区超出分配区域：{} content {:?} / allocated {:?}",
+                    node.kind.label(),
+                    node.id,
+                    node.content,
+                    node.allocated
+                ),
+            );
         }
         if should_check_parent_bounds(node) && !is_tightly_inside(node.allocated, node.clip) {
-            report(format!(
-                "{}裁剪区超出分配区域：{} clip {:?} / allocated {:?}",
-                node.kind.label(),
-                node.id,
-                node.clip,
-                node.allocated
-            ));
+            report(
+                LayoutIssue::new("node_clip_exceeds_allocated", &node.id),
+                format!(
+                    "{}裁剪区超出分配区域：{} clip {:?} / allocated {:?}",
+                    node.kind.label(),
+                    node.id,
+                    node.clip,
+                    node.allocated
+                ),
+            );
         }
         if node.kind == NodeKind::TextContent
             && node.text_id.is_some()
             && !is_tightly_inside(node.content, node.actual)
         {
-            report(format!(
-                "{}超出内容区：{} actual {:?} / content {:?}",
-                node.kind.label(),
-                node.id,
-                node.actual,
-                node.content
-            ));
+            report(
+                LayoutIssue::new("text_exceeds_content", &node.id),
+                format!(
+                    "{}超出内容区：{} actual {:?} / content {:?}",
+                    node.kind.label(),
+                    node.id,
+                    node.actual,
+                    node.content
+                ),
+            );
         }
         if node.id == "property_panel" && node.actual.width() > expected_panel_width + 4.0 {
-            report(format!(
-                "属性面板宽度异常：{:.1} > {:.1}（{:?}）",
-                node.actual.width(),
-                expected_panel_width,
-                node.actual
-            ));
+            report(
+                LayoutIssue::new("panel_width_exceeded", "property_panel"),
+                format!(
+                    "属性面板宽度异常：{:.1} > {:.1}（{:?}）",
+                    node.actual.width(),
+                    expected_panel_width,
+                    node.actual
+                ),
+            );
         }
     }
 
@@ -253,20 +349,37 @@ pub(crate) fn audit_layout(
                 continue;
             }
             use NodeKind::{LayoutControl, ScrollViewport, Scrollbar, TextContent};
-            let (first, second, message) = match (left.kind, right.kind) {
-                (ScrollViewport, LayoutControl) => (left, right, "滚动视口与固定区域重叠"),
-                (LayoutControl, ScrollViewport) => (right, left, "滚动视口与固定区域重叠"),
-                (Scrollbar, LayoutControl | TextContent) => (left, right, "滚动条覆盖内容"),
-                (LayoutControl | TextContent, Scrollbar) => (right, left, "滚动条覆盖内容"),
+            let (first, second, problem, message) = match (left.kind, right.kind) {
+                (ScrollViewport, LayoutControl) => (
+                    left,
+                    right,
+                    "scroll_viewport_overlaps_fixed",
+                    "滚动视口与固定区域重叠",
+                ),
+                (LayoutControl, ScrollViewport) => (
+                    right,
+                    left,
+                    "scroll_viewport_overlaps_fixed",
+                    "滚动视口与固定区域重叠",
+                ),
+                (Scrollbar, LayoutControl | TextContent) => {
+                    (left, right, "scrollbar_overlaps_content", "滚动条覆盖内容")
+                }
+                (LayoutControl | TextContent, Scrollbar) => {
+                    (right, left, "scrollbar_overlaps_content", "滚动条覆盖内容")
+                }
                 (LayoutControl, LayoutControl) | (Scrollbar, Scrollbar) => {
-                    (left, right, "同级控件重叠")
+                    (left, right, "sibling_overlap", "同级控件重叠")
                 }
                 _ => continue,
             };
-            report(format!(
-                "{message}：{} / {} ({:?} / {:?})",
-                first.id, second.id, first.actual, second.actual
-            ));
+            report(
+                LayoutIssue::pair(problem, &first.id, &second.id),
+                format!(
+                    "{message}：{} / {} ({:?} / {:?})",
+                    first.id, second.id, first.actual, second.actual
+                ),
+            );
         }
     }
 
@@ -282,54 +395,22 @@ pub(crate) fn audit_layout(
             let both_normal = left.paint_purpose.as_deref() == Some("normal")
                 && right.paint_purpose.as_deref() == Some("normal");
             if both_normal && !same_owner {
-                report(format!(
-                    "同一逻辑文字重复绘制：{} owner={:?}/{:?} purpose={:?}/{:?}",
-                    text_id,
-                    left.paint_owner,
-                    right.paint_owner,
-                    left.paint_purpose,
-                    right.paint_purpose
-                ));
+                report(
+                    LayoutIssue::pair("duplicate_text_paint", &left.id, &right.id),
+                    format!(
+                        "同一逻辑文字重复绘制：{} owner={:?}/{:?} purpose={:?}/{:?}",
+                        text_id,
+                        left.paint_owner,
+                        right.paint_owner,
+                        left.paint_purpose,
+                        right.paint_purpose
+                    ),
+                );
             }
         }
     }
 
-    // 同一组告警只在内容变化时记录，避免布局异常每帧刷屏；恢复时记一条摘要。
-    let signature = messages.join("\n");
-    let log_id = egui::Id::new("ui_layout_last_log");
-    let previous = ctx.data(|d| d.get_temp::<String>(log_id));
-    let log_changed = previous.as_deref() != Some(signature.as_str());
-    if log_changed {
-        let mut emitted = 0_u64;
-        for message in &messages {
-            emitted += 1;
-            tracing::event!(
-                target: "ui",
-                tracing::Level::WARN,
-                event = "layout.issue",
-                tag = "ui-layout",
-                count = emitted,
-                detail = lineto_log::bounded_text(message, 120)
-            );
-        }
-        if emitted > 0 {
-            tracing::event!(
-                target: "ui",
-                tracing::Level::WARN,
-                event = "layout.issue_summary",
-                tag = "ui-layout",
-                count = emitted
-            );
-        } else if previous.is_some_and(|text| !text.is_empty()) {
-            tracing::event!(
-                target: "ui",
-                tracing::Level::INFO,
-                event = "layout.recovered",
-                tag = "ui-layout"
-            );
-        }
-        ctx.data_mut(|d| d.insert_temp(log_id, signature));
-    }
+    record_issues(ctx, &issues);
 
     if warning.is_some() {
         ctx.data_mut(|d| {
@@ -343,6 +424,15 @@ pub(crate) fn audit_layout(
     warning
 }
 
+/// 区域标识，用于结构化日志，不含中文自由文本。
+fn region_code(region: Region) -> &'static str {
+    match region {
+        Region::Toolbar => "toolbar",
+        Region::PropertyPanel => "property_panel",
+        Region::BottomControls => "bottom_controls",
+    }
+}
+
 pub(crate) fn check_layout(
     ctx: &egui::Context,
     regions: &[(Region, Rect)],
@@ -350,68 +440,46 @@ pub(crate) fn check_layout(
 ) -> Option<String> {
     let mut warning = None;
     let mut messages: Vec<String> = Vec::new();
+    let mut issues: Vec<LayoutIssue> = Vec::new();
+    let mut report = |issue: LayoutIssue, message: String| {
+        if warning.is_none() {
+            warning = Some(message.clone());
+        }
+        messages.push(message);
+        issues.push(issue);
+    };
     for &(region, rect) in regions {
         if region == Region::PropertyPanel && rect.width() > expected_panel_width + 4.0 {
-            let message = format!(
-                "{}宽度异常：{:.1} > {:.1}（{:?}）",
-                region.label(),
-                rect.width(),
-                expected_panel_width,
-                rect
+            report(
+                LayoutIssue::new("region_width_exceeded", region_code(region)),
+                format!(
+                    "{}宽度异常：{:.1} > {:.1}（{:?}）",
+                    region.label(),
+                    rect.width(),
+                    expected_panel_width,
+                    rect
+                ),
             );
-            if warning.is_none() {
-                warning = Some(message.clone());
-            }
-            messages.push(message);
         }
     }
     for (index, &(left, left_rect)) in regions.iter().enumerate() {
         for &(right, right_rect) in &regions[index + 1..] {
             if has_positive_overlap(left_rect, right_rect) {
-                let message = format!(
-                    "{}与{}重叠：{:?} / {:?}",
-                    left.label(),
-                    right.label(),
-                    left_rect,
-                    right_rect
+                report(
+                    LayoutIssue::pair("region_overlap", region_code(left), region_code(right)),
+                    format!(
+                        "{}与{}重叠：{:?} / {:?}",
+                        left.label(),
+                        right.label(),
+                        left_rect,
+                        right_rect
+                    ),
                 );
-                if warning.is_none() {
-                    warning = Some(message.clone());
-                }
-                messages.push(message);
             }
         }
     }
     // 与 audit_layout 共用同一去重键，两条检查路径不会各自重复输出。
-    let signature = messages.join("\n");
-    let log_id = egui::Id::new("ui_layout_last_log");
-    let previous = ctx.data(|d| d.get_temp::<String>(log_id));
-    if previous.as_deref() != Some(signature.as_str()) {
-        let mut emitted = 0_u64;
-        for message in &messages {
-            emitted += 1;
-            tracing::event!(
-                target: "ui",
-                tracing::Level::WARN,
-                event = "layout.issue",
-                tag = "ui-layout",
-                count = emitted,
-                detail = lineto_log::bounded_text(message, 120)
-            );
-        }
-        if emitted > 0 {
-            tracing::event!(
-                target: "ui",
-                tracing::Level::WARN,
-                event = "layout.issue_summary",
-                tag = "ui-layout",
-                count = emitted
-            );
-        }
-        if emitted > 0 || previous.is_some_and(|text| !text.is_empty()) {
-            ctx.data_mut(|d| d.insert_temp(log_id, signature));
-        }
-    }
+    record_issues(ctx, &issues);
     if warning.is_some() {
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new("ui_layout_warning"), warning.clone());
@@ -568,6 +636,38 @@ mod tests {
         .text("text-7", "editor", "normal");
         let warning = audit_layout(&ctx, &audit(vec![canvas, editor]), 216.0).unwrap_or_default();
         assert!(warning.contains("同一逻辑文字重复绘制"), "{warning}");
+    }
+
+    #[test]
+    fn layout_issues_log_fixed_problem_codes_without_free_text() {
+        let ctx = egui::Context::default();
+        let node = LayoutNode::new(
+            "font_label",
+            NodeKind::TextContent,
+            rect(8.0, 4.0, 130.0, 20.0),
+        )
+        .parent("font_row")
+        .content(rect(8.0, 4.0, 90.0, 20.0))
+        .actual(rect(8.0, 4.0, 130.0, 20.0))
+        .text("font-1", "ui", "normal");
+        let (_, events) = lineto_log::capture(|| {
+            let warning = audit_layout(&ctx, &audit(vec![node]), 216.0);
+            assert!(warning.unwrap_or_default().contains("超出内容区"));
+        });
+        let issue: Vec<_> = events
+            .iter()
+            .filter(|event| event.name() == Some("layout.issue"))
+            .collect();
+        assert_eq!(issue.len(), 1, "{events:?}");
+        assert_eq!(issue[0].str_field("problem"), Some("text_exceeds_content"));
+        assert_eq!(issue[0].str_field("subject"), Some("font_label"));
+        assert!(issue[0].field("detail").is_none(), "不应记录自由文本");
+        let text = lineto_log::format_text(issue[0], "t");
+        assert!(
+            !text.contains("超出内容区"),
+            "文本日志不应含自由描述：{text}"
+        );
+        assert!(!text.contains("font-1"), "不应记录文字标识：{text}");
     }
 
     #[test]

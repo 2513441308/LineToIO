@@ -18,14 +18,14 @@
 
 1. 新增 `crates/log/`（`lineto-log`）
    - 会话号 `session_id`（时间与进程号混合的 12 位十六进制，不含用户名、机器名、路径）、操作号与后台任务号（同进程共享序列）、事件序号 `seq`。
-   - 线程本地操作上下文：`with_op` / `with_new_op` / `with_parent`，事件自动补入 `op` / `parent_op`；`last_op` 供绘制入队等操作结束后的阶段引用。
+   - 线程本地操作上下文：`with_op` / `with_new_op` / `with_parent`，事件自动补入 `op` / `parent_op`。不提供“最近一次操作号”的线程状态，绘制等阶段从会话或草稿显式取归属。
    - `capture_event`：按字段允许清单提取，字符串值只接受程序构造的枚举/编号/固定摘要，含路径分隔符、控制字符或超长时替换为 `[redacted]`；Debug 对象、错误、浮点、字节一律丢弃。
    - `format_text` / `format_json`：公共字段 `v`、UTC 时间、`seq`、`session`、`level`、`target`、`event`；`doc` / `doc_before` 在文本中合并为 `doc=2/7→2/8`，JSON 中为 `"2/7"`、`"2/8"`；`op` 紧跟公共字段。
    - `capture`：测试用内存收集器。首次调用时进程级安装“始终感兴趣”的收集器，事件按线程投递到当前 capture 的收集槽，非 capture 线程事件丢弃；capture 之间用全局互斥串行，避免调用点兴趣缓存随测试线程变化导致漏收（已通过连续 6 次全套 UI 测试验证稳定）。
 2. `apps/lineto/src/log.rs`（新增）与 `main.rs`
-   - 正式日志目录 `%LOCALAPPDATA%\LineToIO\logs`，可用 `LINETO_LOG_DIR` 覆盖；`LINETO_LOG_FORMAT=json` 切换逐行 JSON；`LINETO_LOG` 设置模块级别（`off`、`debug`、`ui=debug,engine=info`），默认 INFO。
+   - 正式日志目录 `%LOCALAPPDATA%\LineToIO\logs`，可用 `LINETO_LOG_DIR` 覆盖；`LINETO_LOG_FORMAT=json` 切换逐行 JSON 并写入独立的 `lineto-<slot>.jsonl`（文本为 `lineto-<slot>.log`，轮转旧档为 `.1`、`.2`），切换格式不会混写同一文件；`LINETO_LOG` 设置模块级别（`off`、`debug`、`ui=debug,engine=info`），默认 INFO。
    - 每文件 4 MiB，保留当前文件与两份旧档；旧档保留 7 天；最多 4 个实例槽位，各持 `lineto-<slot>.lock` 写自己的文件；启动时清理空闲槽位的过期旧档，运行中轮转时清理自己的过期旧档；槽位用尽时只降级日志，应用照常启动。
-   - 有界队列：普通容量 1024，告警/错误预留 64；普通事件超限直接丢弃并计数，下一次成功写入前补报 `WARN app log.dropped count=N`；写入长期失败时待写缓冲同样有界并丢弃最旧记录。文件写入失败时限速 1 秒重试，终端只输出一条不含路径的提示；正常退出时限时 500 ms 排空。
+   - 有界队列：普通容量 1024，告警/错误预留 64；普通事件超限直接丢弃并计数，下一次成功写入前补报 `WARN app log.dropped count=N`；写入长期失败时待写缓冲同样有界并丢弃最旧记录。文件写入失败或轮转改名失败时限速 1 秒重试，等待队列最多等到下一个重试时刻，因此没有新事件入队也会按时重试；终端只输出一条不含路径的提示；正常退出时排空等待以 500 ms 为硬上限（到时限即分离线程，不阻塞退出），已结束的线程才回收句柄。
    - `main` 记录 `app.startup`、`app.icon_fallback`（WARN，并移除原错误原文里的系统详情）与 `app.window_failed`（ERROR）。
 3. `crates/engine`
    - `Command::name()` 稳定命令标识；`History::revision()` 改为公开；`Session::doc_version()` 返回 `(generation, revision)`。
@@ -42,7 +42,7 @@
    - `app.rs`：`save_with_picker` 记录 `document.save_finished`（`saved` / `failed` / `cancelled`+`no_path_returned`）；`apply_document_change` 记录 `document.open_finished`、`document.new_finished`、`document.close_finished`，打开失败保留旧图并记 WARN；未保存对话框取消记 `document.change_cancelled`，保存后继续打开时打开操作带 `parent_op`；应用设置记 `settings.apply_result`。
    - `settings_editor.rs` 记录 `settings.apply_result`（回退默认值时 WARN，带 `load_failed`/`no_user_directory`）与 `settings.save_finished`。
    - `fonts.rs`：`LoadTask` 增加 `task_id`，只在真正入队时分配；缓存命中、失败、读取中或排队中的重复请求不入队也不分配；记录 `font.task.enqueued`（DEBUG）、`font.task.finished`（DEBUG 成功 / WARN 失败：`read_failed`、`spawn_failed`、`channel_disconnected`，带耗时）、`font.discovery.begin` / `font.discovery.finished`；原始错误可能含字体路径，不进入日志。
-   - `ui_diagnostics.rs`：`audit_layout` 与 `check_layout` 共用 `ui_layout_last_log` 去重，经 tracing 输出 `layout.issue`（WARN，`tag=ui-layout`，`detail` 限 120 字符）、`layout.issue_summary`（WARN，`count`）与恢复时的 `layout.recovered`（INFO）；不再直接写 stderr。`check_layout` 告警文案与 `ui_layout_warning` 行为不变。
+   - `ui_diagnostics.rs`：`audit_layout` 与 `check_layout` 共用 `ui_layout_last_log` 去重，经 tracing 输出 `layout.issue`（WARN，`tag=ui-layout`，固定 `problem` 问题码 + `subject` 控件标识 + 可选 `other`）、`layout.issue_summary`（WARN，`count`）与恢复时的 `layout.recovered`（INFO）；不再直接写 stderr，日志不含自由文本、几何数值或文字标识。问题码：`node_actual_exceeds_allocated`、`node_content_exceeds_allocated`、`node_clip_exceeds_allocated`、`text_exceeds_content`、`panel_width_exceeded`、`scroll_viewport_overlaps_fixed`、`scrollbar_overlaps_content`、`sibling_overlap`、`duplicate_text_paint`、`region_width_exceeded`、`region_overlap`；控件标识为节点 id（如 `property_panel`、`font_list`）或区域码（`toolbar`、`property_panel`、`bottom_controls`）。`check_layout` 告警文案与 `ui_layout_warning` 行为不变。
    - `canvas.rs` 的 `trace_arrow_frame` 保留 `LINETO_ARROW_TRACE=1` 与 `[arrow-trace]` 标签，改为结构化 `arrow.trace` 事件，只记录安全状态（帧、阶段、工具、焦点、Ctrl、遮挡、计数、是否有箭头选中、连线/线身/端点草稿布尔值），移除指针坐标、端点和 Debug 草稿详情。
    - `Tool::label()` 提供稳定工具标识。
 6. 脚本与门禁
@@ -51,6 +51,34 @@
 7. 行为前后
    - 之前：只有 `[ui-layout]` 与 `LINETO_ARROW_TRACE=1` 的零散 stderr 输出，文档/命令/保存/字体/设置无日志，无级别、时间、会话与操作编号。
    - 之后：上述事件写入本机轮转日志或内存收集器；同一次拖动箭头的开始、命令生效、手势终态、绘制入队与随后的保存共享可对账的操作号与文档版本；隐私字段不落盘。
+
+## 核查后修正（2026-12-22）
+
+针对只读核查指出的三处问题与一处隐私收紧，实际修正如下：
+
+1. 操作编号归属：
+   - 删除 `lineto_log::last_op` 线程最近操作号；`CanvasView::log_render` 对正式文档取 `Session::last_command_op()`（只在命令、粘贴或撤销重做真正改变文档时更新，加载时清空），对预览取当前操作上下文或对应箭头草稿的操作号，不再借用上一条操作的编号。拖动预览事件现在与拖动操作号一致。
+   - `save_with_picker` 在保存成功路径用 `with_op(op, || self.session.mark_saved())` 更新保存点，`session.mark_saved` 带保存操作号；应用另存 `last_save_op` 供“保存后继续打开/新建”作为 `parent_op`。
+2. 写入线程与退出：
+   - 等待队列改为按下一个重试时刻或排空截止时刻计算超时，没有新事件入队也会在重试间隔后重试；退出时按 500 ms 硬上限等待完成标志，未结束则分离线程，不阻塞退出。
+3. 轮转与格式：
+   - 轮转改名失败返回错误并交给限速重试，不再继续向已满的当前文件追加；替换旧档时先移除已存在目标再改名（兼容 Windows）。
+   - JSON 输出写入 `lineto-<slot>.jsonl`，文本保持 `lineto-<slot>.log`；过期清理同时覆盖两族文件。
+4. 布局诊断：
+   - 移除字段 `detail` 与 `bounded_text`；`layout.issue` 只记录固定 `problem` 码、`subject` 控件标识和可选 `other`，去重键为问题码与控件标识。`ui_layout_warning` 提示文案保持不变。
+
+新增与更新的定向测试：
+
+- `apps/lineto`：`failed_write_retries_without_new_events_until_deadline`（无新事件时按时重试并落盘）、`json_format_uses_separate_file_and_does_not_mix_with_text`（两种格式分文件、各只含自己的行）、`rotation_failure_returns_error_and_does_not_grow_current_file`（轮转失败返回错误且当前文件不增长）、`exit_drain_has_bounded_wait_when_writer_is_stuck`（排空等待有界）。
+- `lineto-ui`：`full_chain_logging_links_arrow_drag_render_and_save` 增加断言——拖动预览的 `render.queued` 归属本次拖动操作号，`session.mark_saved` 带保存操作号；`layout_issues_log_fixed_problem_codes_without_free_text` 断言布局日志为固定问题码与控件标识，不含自由描述和文字标识。
+
+修正后验证（2026-12-22）：
+
+- `cargo test -p lineto`：12 passed（含新增 4 项）。
+- `cargo test --quiet -p lineto-log -p lineto-io -p lineto-engine -p lineto-ui -p lineto`：全部通过（ui 150 passed）。
+- `cargo clippy --quiet --all-targets -p lineto-log -p lineto-io -p lineto-engine -p lineto-ui -p lineto` 退出码 0。
+- 修正后的真实链路输出（`.tmp/log-check/chain.log`）：预览绘制 `render.queued op=3 ... preview=true` 与拖动开始/命令/终态同为 `op=3`；`session.mark_saved` 带 `op=4` 与 `document.write_result`、`document.save_finished` 一致。
+- 仍未验证：真实 Windows 默认目录目视复验、双实例真实进程并行写入、启用前后拖动开销对比。
 
 ## 兼容、升级及恢复
 

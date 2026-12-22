@@ -4210,12 +4210,26 @@ fn full_chain_logging_links_arrow_drag_render_and_save() -> Result<(), Box<dyn s
                 && event.bool_field("preview") == Some(false)),
         "释放后的画布绘制应记录实际文档版本：{renders:?}"
     );
+    assert!(
+        renders
+            .iter()
+            .all(|event| event.bool_field("preview") != Some(true)
+                || event.u64_field("op") == Some(drag_op)),
+        "拖动预览应归属本次拖动操作，不能借用上一条操作的编号：{renders:?}"
+    );
     let save_op = saved[0].u64_field("op").ok_or("保存应带操作号")?;
     assert_ne!(save_op, drag_op, "保存有独立操作号");
     assert_eq!(write[0].u64_field("op"), Some(save_op));
     assert_eq!(write[0].str_field("result"), Some("ok"));
     assert_eq!(saved[0].str_field("result"), Some("saved"));
     assert_eq!(saved[0].doc_field("doc"), Some(after));
+    let mark_saved: Vec<_> = find("session.mark_saved");
+    assert_eq!(mark_saved.len(), 1);
+    assert_eq!(
+        mark_saved[0].u64_field("op"),
+        Some(save_op),
+        "保存点更新应带保存操作号"
+    );
     assert_eq!(app.session.history().revision(), after.revision);
     if std::env::var_os("LINETO_DUMP_CHAIN").is_some() {
         for event in &events {

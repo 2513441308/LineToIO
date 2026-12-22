@@ -37,7 +37,9 @@ const ALLOWED_FIELDS: &[&str] = &[
     "kind",
     "category",
     "source",
-    "detail",
+    "problem",
+    "subject",
+    "other",
     "subject",
     "count",
     "duration_us",
@@ -95,18 +97,12 @@ pub fn session_id() -> &'static str {
 
 thread_local! {
     static CURRENT_OP: Cell<Option<u64>> = const { Cell::new(None) };
-    static LAST_OP: Cell<Option<u64>> = const { Cell::new(None) };
     static PARENT_OP: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// 当前线程正在执行的操作编号。
 pub fn current_op() -> Option<u64> {
     CURRENT_OP.get()
-}
-
-/// 当前线程最近一次执行的操作编号；用于绘制入队等操作结束后的异步阶段。
-pub fn last_op() -> Option<u64> {
-    LAST_OP.get()
 }
 
 /// 当前操作直接因果的上游操作编号（例如打开新图前先保存旧图）。
@@ -126,7 +122,6 @@ impl Drop for OpGuard {
 
 /// 在给定操作编号下执行闭包，期间事件自动带上该编号；退出时恢复上一层。
 pub fn with_op<T>(op: u64, f: impl FnOnce() -> T) -> T {
-    LAST_OP.set(Some(op));
     let guard = OpGuard {
         previous: CURRENT_OP.replace(Some(op)),
     };
@@ -580,16 +575,6 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
     (result, captured)
 }
 
-/// 将程序构造的说明文本限制在给定字符数内，并去掉控制字符；
-/// 只用于固定格式的诊断摘要，不用于用户输入或原始错误串。
-pub fn bounded_text(value: &str, max_chars: usize) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(max_chars)
-        .collect()
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -697,7 +682,6 @@ mod tests {
                 assert_eq!(parent_op(), None);
             });
             assert_eq!(current_op(), None);
-            assert_eq!(last_op(), Some(7));
         });
         let event = events.last().expect("事件");
         assert_eq!(event.u64_field("op"), Some(7));
