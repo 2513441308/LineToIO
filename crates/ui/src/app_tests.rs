@@ -2825,32 +2825,69 @@ fn unsaved_switch_keeps_document_on_cancel_failure_or_cancelled_save() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     let before = app_shape_for_drag(&mut app);
-    ctx.run_ui(egui::RawInput::default(), |_| {
-        app.execute_action(&ctx, Action::New);
-        assert!(app.pending_document_change.is_some());
-        app.resolve_document_change(&ctx, UnsavedChoice::Cancel);
-        assert!(app.session.doc().elements().get(before).is_some());
-        assert!(app.session.history().can_undo());
+    let mut operations = Vec::new();
+    let (_, events) = lineto_log::capture(|| {
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            app.execute_action(&ctx, Action::New);
+            operations.push(app.pending_document_change.as_ref().map(|(op, _)| *op));
+            app.resolve_document_change(&ctx, UnsavedChoice::Cancel);
+            assert!(app.session.doc().elements().get(before).is_some());
+            assert!(app.session.history().can_undo());
 
-        app.new_document(&ctx);
-        app_install_save_picker(&mut app, None);
-        app.resolve_document_change(&ctx, UnsavedChoice::Save);
-        assert!(app.session.doc().elements().get(before).is_some());
-        assert!(app.session.has_unsaved_changes());
+            app.new_document(&ctx);
+            operations.push(app.pending_document_change.as_ref().map(|(op, _)| *op));
+            app_install_save_picker(&mut app, None);
+            app.resolve_document_change(&ctx, UnsavedChoice::Save);
+            assert!(app.session.doc().elements().get(before).is_some());
+            assert!(app.session.has_unsaved_changes());
 
-        let missing = app_temp_save_path("unsaved-open-missing");
-        app.request_document_change(&ctx, DocumentChange::Open(missing));
-        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
-        assert!(app.session.doc().elements().get(before).is_some());
-        assert!(app.file_path.is_none());
-        assert!(app.session.history().can_undo());
+            let missing = app_temp_save_path("unsaved-open-missing");
+            let open_op = lineto_log::next_op();
+            operations.push(Some(open_op));
+            app.request_document_change(&ctx, open_op, DocumentChange::Open(missing));
+            app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+            assert!(app.session.doc().elements().get(before).is_some());
+            assert!(app.file_path.is_none());
+            assert!(app.session.history().can_undo());
 
-        app.new_document(&ctx);
-        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
-        assert!(app.session.doc().is_empty());
-        assert!(!app.session.has_unsaved_changes());
-    })
-    .drop_without_applying_deltas();
+            app.new_document(&ctx);
+            operations.push(app.pending_document_change.as_ref().map(|(op, _)| *op));
+            app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+            assert!(app.session.doc().is_empty());
+            assert!(!app.session.has_unsaved_changes());
+            app.open_with_picker(&ctx, || None);
+        })
+        .drop_without_applying_deltas()
+    });
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.name(),
+                Some("document.new_finished" | "document.open_finished")
+            )
+        })
+        .collect();
+    assert_eq!(finished.len(), 5);
+    for (event, (op, name, result)) in finished.iter().zip([
+        (operations[0], "document.new_finished", "cancelled"),
+        (operations[1], "document.new_finished", "cancelled"),
+        (operations[2], "document.open_finished", "failed"),
+        (operations[3], "document.new_finished", "ok"),
+    ]) {
+        assert!(op.is_some(), "待处理操作应保留编号");
+        assert_eq!(event.u64_field("op"), op);
+        assert_eq!(event.name(), Some(name));
+        assert_eq!(event.str_field("result"), Some(result));
+    }
+    let cancelled_open = finished[4];
+    assert_eq!(cancelled_open.name(), Some("document.open_finished"));
+    assert_eq!(cancelled_open.str_field("reason"), Some("no_path_returned"));
+    assert!(
+        cancelled_open
+            .u64_field("op")
+            .is_some_and(|op| !operations.contains(&Some(op)))
+    );
 }
 
 fn app_install_save_picker(
@@ -4574,7 +4611,11 @@ fn full_chain_logging_open_failure_keeps_old_document() {
     let version = app.session.doc_version();
     let missing = app_temp_save_path("open-missing-机密");
     let (_, events) = lineto_log::capture(|| {
-        app.apply_document_change(&ctx, DocumentChange::Open(missing.clone()));
+        app.apply_document_change(
+            &ctx,
+            lineto_log::next_op(),
+            DocumentChange::Open(missing.clone()),
+        );
     });
     assert_eq!(
         app.session.doc().elements().iter().collect::<Vec<_>>(),

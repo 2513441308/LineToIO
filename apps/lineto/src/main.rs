@@ -11,15 +11,13 @@ fn icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    let _log = log::init();
+    let format = log::Format::from_env();
+    let _log = log::init(format);
     tracing::event!(
         target: "app",
         tracing::Level::INFO,
         event = "app.startup",
-        format = match std::env::var("LINETO_LOG_FORMAT").as_deref() {
-            Ok("json") => "json",
-            _ => "text",
-        }
+        format = format.as_str()
     );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 720.0])
@@ -66,6 +64,13 @@ fn main() -> eframe::Result<()> {
             event = "app.window_failed",
             result = "failed",
             reason = "window_start_failed"
+        );
+    } else {
+        tracing::event!(
+            target: "app",
+            tracing::Level::INFO,
+            event = "app.shutdown",
+            result = "ok"
         );
     }
     result

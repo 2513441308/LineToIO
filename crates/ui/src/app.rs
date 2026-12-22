@@ -41,6 +41,18 @@ enum DocumentChange {
     Close,
 }
 
+impl DocumentChange {
+    fn event(&self) -> &'static str {
+        match self {
+            Self::New => "document.new_finished",
+            Self::Open(_) => OPEN_FINISHED,
+            Self::Close => "document.close_finished",
+        }
+    }
+}
+
+const OPEN_FINISHED: &str = "document.open_finished";
+
 #[derive(Clone, Copy)]
 enum UnsavedChoice {
     Save,
@@ -88,7 +100,7 @@ pub struct LineToIoApp {
     titlebar_tinted: bool,
     /// 当前文件路径。`None` 表示还没保存过，`Ctrl+S` 会弹出另存为。
     file_path: Option<std::path::PathBuf>,
-    pending_document_change: Option<DocumentChange>,
+    pending_document_change: Option<(u64, DocumentChange)>,
     close_confirmed: bool,
     /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
     clipboard: Vec<lineto_doc::Element>,
@@ -258,59 +270,68 @@ impl LineToIoApp {
 
     /// 打开文件并替换当前文档。
     fn open(&mut self, ctx: &egui::Context) {
+        self.open_with_picker(ctx, crate::file_dialog_open);
+    }
+
+    fn open_with_picker(
+        &mut self,
+        ctx: &egui::Context,
+        pick_open: impl FnOnce() -> Option<std::path::PathBuf>,
+    ) {
+        let op = lineto_log::next_op();
         self.canvas.cancel_drag_drafts();
-        let Some(path) = crate::file_dialog_open() else {
+        let Some(path) = pick_open() else {
+            self.log_document_change(OPEN_FINISHED, op, "cancelled", "no_path_returned");
             return;
         };
-        self.request_document_change(ctx, DocumentChange::Open(path));
+        self.request_document_change(ctx, op, DocumentChange::Open(path));
     }
 
     fn new_document(&mut self, ctx: &egui::Context) {
-        self.request_document_change(ctx, DocumentChange::New);
+        self.request_document_change(ctx, lineto_log::next_op(), DocumentChange::New);
     }
 
-    fn request_document_change(&mut self, ctx: &egui::Context, change: DocumentChange) {
+    fn request_document_change(&mut self, ctx: &egui::Context, op: u64, change: DocumentChange) {
         if self.pending_document_change.is_some() {
+            self.log_document_change(change.event(), op, "blocked", "pending_document_change");
             return;
         }
         if self.canvas.text_editor.is_open() {
+            self.log_document_change(change.event(), op, "blocked", "text_edit_active");
             self.notify(ctx.input(|i| i.time), "请先完成或取消文字编辑");
             return;
         }
         if self.session.has_unsaved_changes() {
             self.canvas.cancel_drag_drafts();
             egui::Popup::close_all(ctx);
-            self.pending_document_change = Some(change);
+            self.pending_document_change = Some((op, change));
         } else {
-            self.apply_document_change(ctx, change);
+            self.apply_document_change(ctx, op, change);
         }
     }
 
-    fn apply_document_change(&mut self, ctx: &egui::Context, change: DocumentChange) {
-        let op = lineto_log::next_op();
+    fn log_document_change(&self, event: &str, op: u64, result: &str, reason: &str) {
+        tracing::event!(
+            target: "ui",
+            tracing::Level::INFO,
+            event = event,
+            op = op,
+            result = result,
+            reason = reason,
+            doc = self.session.doc_version().packed()
+        );
+    }
+
+    fn apply_document_change(&mut self, ctx: &egui::Context, op: u64, change: DocumentChange) {
+        let event = change.event();
         let (doc, path, notice) = match change {
             DocumentChange::Close => {
                 self.close_confirmed = true;
-                tracing::event!(
-                    target: "ui",
-                    tracing::Level::INFO,
-                    event = "document.close_finished",
-                    op = op,
-                    result = "requested"
-                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.log_document_change(event, op, "requested", "close_requested");
                 return;
             }
-            DocumentChange::New => {
-                tracing::event!(
-                    target: "ui",
-                    tracing::Level::INFO,
-                    event = "document.new_finished",
-                    op = op,
-                    result = "ok"
-                );
-                (lineto_doc::Document::new(), None, "已新建画布".to_owned())
-            }
+            DocumentChange::New => (lineto_doc::Document::new(), None, "已新建画布".to_owned()),
             DocumentChange::Open(path) => {
                 let doc = match lineto_log::with_op(op, || lineto_io::open(&path)) {
                     Ok(doc) => doc,
@@ -318,7 +339,7 @@ impl LineToIoApp {
                         tracing::event!(
                             target: "ui",
                             tracing::Level::WARN,
-                            event = "document.open_finished",
+                            event = event,
                             op = op,
                             result = "failed",
                             reason = "decode_or_read_failed"
@@ -332,51 +353,39 @@ impl LineToIoApp {
                 (doc, Some(path), notice)
             }
         };
-        let kind = if path.is_some() { "open" } else { "new" };
         self.canvas.reset_document_view();
-        lineto_log::with_op(op, || {
-            self.session.load(doc);
-            tracing::event!(
-                target: "ui",
-                tracing::Level::INFO,
-                event = "document.open_finished",
-                op = op,
-                kind = kind,
-                result = "ok",
-                doc = self.session.doc_version().packed()
-            );
-        });
+        lineto_log::with_op(op, || self.session.load(doc));
         self.style_editor = Default::default();
         self.file_path = path;
         self.notify(ctx.input(|i| i.time), notice);
+        self.log_document_change(event, op, "ok", "applied");
     }
 
     fn resolve_document_change(&mut self, ctx: &egui::Context, choice: UnsavedChoice) {
-        let Some(change) = self.pending_document_change.take() else {
+        let Some((op, change)) = self.pending_document_change.take() else {
             return;
         };
         match choice {
             UnsavedChoice::Save if self.save(ctx, false) => {
                 // 保存后继续打开/新建：打开操作带上前一次保存为上游操作。
                 match self.last_save_op {
-                    Some(parent) => {
-                        lineto_log::with_parent(parent, || self.apply_document_change(ctx, change))
-                    }
-                    None => self.apply_document_change(ctx, change),
+                    Some(parent) => lineto_log::with_parent(parent, || {
+                        self.apply_document_change(ctx, op, change)
+                    }),
+                    None => self.apply_document_change(ctx, op, change),
                 }
             }
-            UnsavedChoice::Discard => self.apply_document_change(ctx, change),
+            UnsavedChoice::Discard => self.apply_document_change(ctx, op, change),
             UnsavedChoice::Save | UnsavedChoice::Cancel => {
-                tracing::event!(
-                    target: "ui",
-                    tracing::Level::INFO,
-                    event = "document.change_cancelled",
-                    result = "cancelled",
-                    reason = if matches!(choice, UnsavedChoice::Save) {
+                self.log_document_change(
+                    change.event(),
+                    op,
+                    "cancelled",
+                    if matches!(choice, UnsavedChoice::Save) {
                         "save_failed"
                     } else {
                         "user_cancelled"
-                    }
+                    },
                 );
             }
         }
@@ -1094,13 +1103,21 @@ fn action_keeps_shape_drag(action: &Action) -> bool {
 
 impl eframe::App for LineToIoApp {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if !self.close_confirmed
-            && ctx.input(|i| i.viewport().close_requested())
-            && (self.session.has_unsaved_changes() || self.canvas.text_editor.is_open())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.request_document_change(ctx, DocumentChange::Close);
-            ctx.request_repaint();
+        if !self.close_confirmed && ctx.input(|i| i.viewport().close_requested()) {
+            let op = lineto_log::next_op();
+            if self.session.has_unsaved_changes() || self.canvas.text_editor.is_open() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.request_document_change(ctx, op, DocumentChange::Close);
+                ctx.request_repaint();
+            } else {
+                self.close_confirmed = true;
+                self.log_document_change(
+                    DocumentChange::Close.event(),
+                    op,
+                    "requested",
+                    "close_requested",
+                );
+            }
         }
     }
 

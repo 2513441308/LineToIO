@@ -41,6 +41,27 @@ pub enum Format {
     Json,
 }
 
+impl Format {
+    fn parse(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("json") {
+            Self::Json
+        } else {
+            Self::Text
+        }
+    }
+
+    pub fn from_env() -> Self {
+        std::env::var("LINETO_LOG_FORMAT").map_or(Self::Text, |value| Self::parse(&value))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
 /// 模块级别筛选：默认级别加按 target 前缀覆盖。
 #[derive(Clone, Debug)]
 pub struct Filter {
@@ -60,7 +81,6 @@ impl Filter {
     /// 无法识别的项忽略，保持默认级别。
     pub fn parse(spec: &str) -> Self {
         let mut filter = Self::default_info();
-        let mut saw_default = false;
         for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match part.split_once('=') {
                 Some((target, level)) => {
@@ -72,19 +92,15 @@ impl Filter {
                 }
                 None => {
                     if let Some(level) = parse_level(part) {
-                        if !saw_default {
-                            filter.default = level;
-                            filter.targets.clear();
-                            saw_default = true;
-                        } else {
-                            filter.default = level;
-                        }
+                        filter.default = level;
                     }
                 }
             }
         }
         // 更长的前缀优先，保证 `lineto_ui` 覆盖 `ui`。
-        filter.targets.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        filter
+            .targets
+            .sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
         filter
     }
 
@@ -137,12 +153,8 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env(filter: Filter) -> Option<Self> {
+    pub fn from_env(format: Format, filter: Filter) -> Option<Self> {
         let dir = log_dir()?;
-        let format = match std::env::var("LINETO_LOG_FORMAT") {
-            Ok(value) if value.trim().eq_ignore_ascii_case("json") => Format::Json,
-            _ => Format::Text,
-        };
         Some(Self {
             dir,
             format,
@@ -223,10 +235,14 @@ impl Sink {
 
     /// 尝试入队。队列满时告警与错误占用预留容量，普通事件直接丢弃并计数。
     fn push(&self, line: String, urgent: bool) {
-        let limit = self.capacity + if urgent { self.reserve } else { 0 };
         let Ok(mut queue) = self.queue.lock() else {
             return;
         };
+        self.enqueue(&mut queue, line, urgent);
+    }
+
+    fn enqueue(&self, queue: &mut Queue, line: String, urgent: bool) {
+        let limit = self.capacity + if urgent { self.reserve } else { 0 };
         if queue.shutdown || (!urgent && queue.lines.len() >= limit) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
@@ -347,19 +363,18 @@ where
 
 /// 初始化日志：安装全局收集器并启动后台写入线程。
 /// 目录不可用、槽位已满或初始化失败时只降级日志，应用照常启动。
-pub fn init() -> LogGuard {
+pub fn init(format: Format) -> LogGuard {
     let filter = std::env::var("LINETO_LOG")
         .map(|spec| Filter::parse(&spec))
         .unwrap_or_else(|_| Filter::default_info());
     if filter.max_level() == LevelFilter::OFF {
         return LogGuard::disabled();
     }
-    let Some(config) = Config::from_env(filter) else {
+    let Some(config) = Config::from_env(format, filter) else {
         report_unavailable("找不到可用的日志目录");
         return LogGuard::disabled();
     };
     let filter = config.filter.clone();
-    let format = config.format;
     match start_writer(&config) {
         Ok((sink, worker, done)) => {
             let layer = LogLayer {
@@ -377,6 +392,7 @@ pub fn init() -> LogGuard {
                 report_unavailable("无法安装日志收集器");
                 return LogGuard::disabled();
             }
+            install_panic_hook(&guard, format, &config.filter);
             guard
         }
         Err(reason) => {
@@ -384,6 +400,39 @@ pub fn init() -> LogGuard {
             LogGuard::disabled()
         }
     }
+}
+
+fn install_panic_hook(guard: &LogGuard, format: Format, filter: &Filter) {
+    let Some(sink) = guard
+        .sink
+        .as_ref()
+        .filter(|_| filter.allows("app", Level::ERROR))
+    else {
+        return;
+    };
+    let sink = Arc::downgrade(sink);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(sink) = sink.upgrade() {
+            record_panic(&sink, format);
+        }
+        previous(info);
+    }));
+}
+
+fn record_panic(sink: &Sink, format: Format) -> bool {
+    // panic 可能正发生在持有队列锁的线程。只试一次，避免异常退出时自锁。
+    if let Ok(mut queue) = sink.queue.try_lock() {
+        let event = CapturedEvent {
+            seq: lineto_log::next_seq(),
+            level: Level::ERROR,
+            target: "app".to_owned(),
+            fields: vec![("event".to_owned(), FieldValue::Str("app.panic".to_owned()))],
+        };
+        sink.enqueue(&mut queue, format_record(format, &event), true);
+        return true;
+    }
+    false
 }
 
 fn report_unavailable(reason: &str) {
@@ -796,6 +845,11 @@ mod tests {
         assert!(!Filter::parse("ui=off").allows("ui", Level::ERROR));
         assert!(Filter::parse("ui=debug,engine=warn").allows("engine", Level::WARN));
         assert!(!Filter::parse("ui=debug,engine=warn").allows("engine", Level::INFO));
+        assert!(Filter::parse("ui=debug,info").allows("ui", Level::DEBUG));
+        assert!(Filter::parse("info,ui=debug").allows("ui", Level::DEBUG));
+        assert!(!Filter::parse("ui=debug,info").allows("engine", Level::DEBUG));
+        assert_eq!(Format::parse(" JSON ").as_str(), "json");
+        assert_eq!(Format::parse("unknown").as_str(), "text");
     }
 
     #[test]
@@ -943,7 +997,8 @@ mod tests {
     #[test]
     fn writer_flushes_and_drains_on_shutdown() {
         let dir = temp_dir("drain");
-        let cfg = config(dir.clone(), 4096);
+        let mut cfg = config(dir.clone(), 4096);
+        cfg.format = Format::Json;
         let (sink, worker, done) = start_writer(&cfg).expect("启动写入线程");
         let layer = LogLayer {
             sink: Arc::clone(&sink),
@@ -963,6 +1018,16 @@ mod tests {
             layer.push(&event);
         }
         {
+            let _queue = sink.queue.lock().expect("队列");
+            assert!(!record_panic(&sink, cfg.format));
+        }
+        // 工作者也会短暂持锁，测试主动重试，直到走到记录成功的分支。
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !record_panic(&sink, cfg.format) {
+            assert!(Instant::now() < deadline, "应能取得队列锁");
+            std::thread::yield_now();
+        }
+        {
             let mut queue = sink.queue.lock().expect("队列");
             queue.shutdown = true;
             sink.ready.notify_all();
@@ -973,14 +1038,15 @@ mod tests {
         );
         worker.join().expect("线程退出");
         let text =
-            std::fs::read_to_string(slot_log_path(&dir, 0, Format::Text, 0)).expect("日志文件");
+            std::fs::read_to_string(slot_log_path(&dir, 0, Format::Json, 0)).expect("日志文件");
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "退出前应排空全部记录: {text}");
+        assert_eq!(lines.len(), 6, "退出前应排空全部记录: {text}");
         assert!(
-            lines
+            lines[..5]
                 .iter()
                 .all(|line| line.starts_with('{') && line.contains("\"event\":\"test.event\""))
         );
+        assert!(lines[5].contains("\"event\":\"app.panic\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
