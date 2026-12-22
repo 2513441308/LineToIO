@@ -4,6 +4,8 @@ mod log;
 
 use lineto_ui::LineToIoApp;
 
+const PRODUCT_NAME: &str = env!("LINETO_PRODUCT_NAME");
+
 /// 窗口图标：与嵌进 exe 的图标同源，直接从 PNG 解码。
 fn icon() -> Option<egui::IconData> {
     const PNG: &[u8] = include_bytes!("../../../assets/icon.png");
@@ -22,7 +24,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([640.0, 400.0])
-        .with_title("LineToIO")
+        .with_title(PRODUCT_NAME)
         .with_taskbar(true);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
@@ -32,7 +34,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "LineToIO",
+        PRODUCT_NAME,
         options,
         Box::new(|cc| {
             #[cfg(windows)]

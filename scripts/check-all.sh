@@ -48,71 +48,31 @@ if [ "${#FILES[@]}" -eq 0 ]; then
   while IFS= read -r f; do [ -n "$f" ] && FILES+=("$f"); done < <(git ls-files --others --exclude-standard)
 fi
 
-package_name() {
-  local manifest="$1/Cargo.toml"
-  [ -f "$manifest" ] || return 1
-  awk -F'"' '/^name[[:space:]]*=/{print $2; exit}' "$manifest"
-}
-
-# 当前 workspace 的直接下游关系；新增 crate 或依赖变更时需同步维护。
-direct_dependents() {
-  case "$1" in
-    lineto-log)    echo "lineto-engine lineto-ui lineto" ;;
-    lineto-geom)   echo "lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto" ;;
-    lineto-doc)    echo "lineto-render lineto-io lineto-engine lineto-ui lineto" ;;
-    lineto-render) echo "lineto-io lineto-engine lineto-ui lineto" ;;
-    lineto-theme)  echo "lineto-ui lineto" ;;
-    lineto-io)     echo "lineto-ui lineto" ;;
-    lineto-engine) echo "lineto-ui lineto" ;;
-    lineto-ui)     echo "lineto" ;;
-  esac
-}
-
 ALL=0
-declare -A AFFECTED=()
+RUST_FILES=()
 for f in "${FILES[@]}"; do
   case "$f" in
-    Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain*)
-      ALL=1
-      ;;
-    crates/*/Cargo.toml|apps/*/Cargo.toml)
+    Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain*|crates/*/Cargo.toml|apps/*/Cargo.toml)
       # 依赖清单变化可能改变分层与影响范围，保守走全量。
       ALL=1
       ;;
     crates/*/*.md|apps/*/*.md)
       ;;
-    crates/*/*)
-      rest=${f#crates/}
-      crate_dir=${rest%%/*}
-      pkg=$(package_name "crates/$crate_dir" || true)
-      [ -n "$pkg" ] && AFFECTED["$pkg"]=1
-      ;;
-    apps/*/*)
-      rest=${f#apps/}
-      app_dir=${rest%%/*}
-      pkg=$(package_name "apps/$app_dir" || true)
-      [ -n "$pkg" ] && AFFECTED["$pkg"]=1
+    crates/*/*|apps/*/*|assets/*)
+      RUST_FILES+=("$f")
       ;;
   esac
 done
 
-# 向上游闭包补齐下游 crate，避免只测直接修改的包而漏掉集成方。
-changed=1
-while [ "$changed" -eq 1 ]; do
-  changed=0
-  for pkg in "${!AFFECTED[@]}"; do
-    for dep in $(direct_dependents "$pkg"); do
-      if [ -z "${AFFECTED[$dep]+x}" ]; then
-        AFFECTED["$dep"]=1
-        changed=1
-      fi
-    done
-  done
-done
-
 AFFECTED_LIST=()
-if [ "${#AFFECTED[@]}" -gt 0 ]; then
-  mapfile -t AFFECTED_LIST < <(printf '%s\n' "${!AFFECTED[@]}" | sort)
+if [ "$FULL" -eq 0 ] && [ "$ALL" -eq 0 ] && [ "${#RUST_FILES[@]}" -gt 0 ]; then
+  if ! packages=$(python -I scripts/affected-packages.py "${RUST_FILES[@]}"); then
+    echo "FAIL  无法确定受影响的 Cargo 包" >&2
+    exit 1
+  fi
+  if [ -n "$packages" ]; then
+    mapfile -t AFFECTED_LIST <<< "$packages"
+  fi
 fi
 CARGO_SCOPE=()
 for pkg in "${AFFECTED_LIST[@]}"; do

@@ -10,6 +10,9 @@ import tempfile
 import time
 
 
+DEFAULT_TIMEOUT = 12.0
+
+
 def window_for_pid(pid):
     if os.name != 'nt':
         return None
@@ -73,7 +76,7 @@ class ProbeResult(dict):
     process = None
 
 
-def probe(exe, args, folder, timeout=12.0, query_window=None):
+def probe(exe, args, folder, timeout=DEFAULT_TIMEOUT, query_window=None):
     exe = Path(exe).resolve()
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=True)
@@ -129,7 +132,7 @@ def main():
     parser.add_argument('--exe', type=Path)
     parser.add_argument('--release', action='store_true')
     parser.add_argument('--arg', action='append', default=[])
-    parser.add_argument('--timeout', type=float, default=12.0)
+    parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args()
     if not 0 < args.timeout <= 120:
         parser.error('--timeout must be > 0 and <= 120')

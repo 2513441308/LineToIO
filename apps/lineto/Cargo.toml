@@ -1,6 +1,6 @@
 [package]
 name = "lineto"
-description = "LineToIO 桌面程序入口"
+description = "LineToIO 轻量流程图编辑器"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,11 +15,11 @@ lineto-ui.workspace = true
 lineto-log.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
-egui = "0.36"
+eframe.workspace = true
+egui.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winit = { version = "0.30", default-features = false }
+winit.workspace = true
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

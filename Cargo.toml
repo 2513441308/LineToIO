@@ -10,6 +10,9 @@ rust-version = "1.95"
 repository = "https://github.com/2513441308/LineToIO"
 
 [workspace.dependencies]
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = "0.36"
+winit = { version = "0.30.13", default-features = false }
 lineto-theme = { path = "crates/theme" }
 lineto-geom = { path = "crates/geom" }
 lineto-doc = { path = "crates/doc" }

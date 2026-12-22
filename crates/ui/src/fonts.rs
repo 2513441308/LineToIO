@@ -517,14 +517,20 @@ pub(crate) struct FontLoader {
     pub loaded_bytes: usize,
 }
 
+const FONT_DIRECTORY: &str = include_str!("../../../assets/font-directory.txt");
+
 impl FontLoader {
     pub fn install(ctx: &egui::Context) -> Self {
         #[cfg(test)]
-        let root = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts"));
+        let root = Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets")
+                .join(FONT_DIRECTORY.trim()),
+        );
         #[cfg(not(test))]
         let root = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().map(|p| p.join("fonts")));
+            .and_then(|exe| exe.parent().map(|p| p.join(FONT_DIRECTORY.trim())));
         let mut loader = Self::install_from(ctx, root.as_deref());
         if !cfg!(test) {
             loader.start_discovery(ctx, catalog::system_dirs());
