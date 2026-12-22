@@ -29,17 +29,115 @@ pub mod dialog;
 pub const FILE_EXTENSION: &str = "lto";
 
 /// 读一个 `.lto` 文件。错误含 IO 与格式两类，由调用方决定如何提示。
+///
+/// 日志只记录阶段和固定类别，不记录路径、文件名或原始错误串。
 pub fn open(path: &Path) -> Result<Document, json::Error> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| json::Error::Invalid(format!("无法读取 {}：{e}", path.display())))?;
-    json::from_str(&text)
+    let started = std::time::Instant::now();
+    let result = open_logged(path);
+    log_open_result(&result, started.elapsed());
+    result
+}
+
+fn open_logged(path: &Path) -> Result<Document, json::Error> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            let kind = match error.kind() {
+                io::ErrorKind::NotFound => "not_found",
+                io::ErrorKind::PermissionDenied => "permission_denied",
+                _ => "read_failed",
+            };
+            tracing::event!(
+                target: "io",
+                tracing::Level::WARN,
+                event = "document.read_result",
+                stage = "read",
+                result = "failed",
+                reason = kind
+            );
+            return Err(json::Error::Invalid(format!(
+                "无法读取 {}：{error}",
+                path.display()
+            )));
+        }
+    };
+    match json::decode(&text) {
+        Ok(doc) => Ok(doc),
+        Err(failure) => {
+            tracing::event!(
+                target: "io",
+                tracing::Level::WARN,
+                event = "document.decode_result",
+                stage = "decode",
+                result = "failed",
+                reason = failure.kind.label()
+            );
+            Err(failure.error)
+        }
+    }
+}
+
+fn log_open_result(result: &Result<Document, json::Error>, elapsed: std::time::Duration) {
+    let duration_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+    match result {
+        Ok(_) => tracing::event!(
+            target: "io",
+            tracing::Level::INFO,
+            event = "document.open_result",
+            stage = "decode",
+            result = "ok",
+            duration_us = duration_us
+        ),
+        Err(_) => tracing::event!(
+            target: "io",
+            tracing::Level::WARN,
+            event = "document.open_result",
+            result = "failed",
+            duration_us = duration_us
+        ),
+    }
 }
 
 /// 写一个 `.lto` 文件。先写临时文件再改名，避免中途失败留下半个文件。
+///
+/// 日志只记录阶段和固定类别，不记录路径、文件名或原始错误串。
 pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
-    let text = json::to_string(doc)?;
-    write_atomic(path, text.as_bytes())
-        .map_err(|e| json::Error::Invalid(format!("无法保存到 {}：{e}", path.display())))
+    let started = std::time::Instant::now();
+    let text = match json::to_string(doc) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::event!(
+                target: "io",
+                tracing::Level::ERROR,
+                event = "document.encode_result",
+                stage = "encode",
+                result = "failed",
+                reason = "encode_failed"
+            );
+            return Err(error);
+        }
+    };
+    let result = write_atomic(path, text.as_bytes())
+        .map_err(|e| json::Error::Invalid(format!("无法保存到 {}：{e}", path.display())));
+    let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    match &result {
+        Ok(()) => tracing::event!(
+            target: "io",
+            tracing::Level::INFO,
+            event = "document.write_result",
+            result = "ok",
+            duration_us = duration_us
+        ),
+        Err(_) => tracing::event!(
+            target: "io",
+            tracing::Level::WARN,
+            event = "document.write_result",
+            result = "failed",
+            reason = "write_failed",
+            duration_us = duration_us
+        ),
+    }
+    result
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {

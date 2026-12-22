@@ -1,0 +1,10 @@
+[package]
+name = "lineto-log"
+description = "日志上下文、事件格式化和内存收集"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tracing.workspace = true

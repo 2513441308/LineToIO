@@ -381,8 +381,21 @@ impl SettingsFile {
         &self.path
     }
 
+    /// 读取并校验设置。日志只记录来源与固定结果类别，不记录配置内容或值。
     pub fn load(&mut self) -> Result<Preferences, String> {
-        let source = read_source(&self.path)?;
+        let source = match read_source(&self.path) {
+            Ok(source) => source,
+            Err(error) => {
+                tracing::event!(
+                    target: "io",
+                    tracing::Level::WARN,
+                    event = "settings.load_result",
+                    result = "failed",
+                    reason = "read_failed"
+                );
+                return Err(error);
+            }
+        };
         let parsed = source.as_deref().map_or_else(
             || Ok(Preferences::default()),
             |bytes| {
@@ -393,43 +406,119 @@ impl SettingsFile {
         );
         self.original = source;
         self.invalid = parsed.is_err();
+        match &parsed {
+            Ok(_) if self.original.is_none() => tracing::event!(
+                target: "io",
+                tracing::Level::INFO,
+                event = "settings.load_result",
+                result = "defaults",
+                source = "missing_file"
+            ),
+            Ok(_) => tracing::event!(
+                target: "io",
+                tracing::Level::INFO,
+                event = "settings.load_result",
+                result = "ok",
+                source = "file"
+            ),
+            Err(_) => tracing::event!(
+                target: "io",
+                tracing::Level::WARN,
+                event = "settings.load_result",
+                result = "failed",
+                reason = "invalid_settings"
+            ),
+        }
         parsed
     }
 
+    /// 保存设置。日志只记录固定阶段结果，不记录配置内容或值。
     pub fn save(&mut self, settings: &Preferences, reset_invalid: bool) -> Result<(), String> {
-        settings.validate()?;
+        let result = self.save_inner(settings, reset_invalid);
+        if result.is_ok() {
+            tracing::event!(
+                target: "io",
+                tracing::Level::INFO,
+                event = "settings.save_result",
+                result = "ok"
+            );
+        }
+        result
+    }
+
+    fn save_inner(&mut self, settings: &Preferences, reset_invalid: bool) -> Result<(), String> {
+        if let Err(error) = settings.validate() {
+            settings_save_failed("validate", "invalid_settings");
+            return Err(error);
+        }
         let parent = self
             .path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| "配置文件目录不可用。".to_owned())?;
+            .ok_or_else(|| {
+                settings_save_failed("prepare_directory", "no_directory");
+                "配置文件目录不可用。".to_owned()
+            })?;
         let failure = |err: io::Error| format!("无法保存设置：{err}");
-        fs::create_dir_all(parent).map_err(failure)?;
+        fs::create_dir_all(parent).map_err(|err| {
+            settings_save_failed("prepare_directory", "io_failed");
+            failure(err)
+        })?;
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(self.path.with_extension("lock"))
-            .map_err(failure)?;
-        lock.try_lock()
-            .map_err(|err| format!("无法锁定设置，请稍后再试：{err}"))?;
-        if read_source(&self.path)? != self.original {
+            .map_err(|err| {
+                settings_save_failed("lock", "io_failed");
+                failure(err)
+            })?;
+        lock.try_lock().map_err(|err| {
+            settings_save_failed("lock", "locked");
+            format!("无法锁定设置，请稍后再试：{err}")
+        })?;
+        if read_source(&self.path).map_err(|err| {
+            settings_save_failed("compare", "io_failed");
+            err
+        })? != self.original
+        {
+            settings_save_failed("compare", "external_change");
             return Err("配置文件已被外部修改，请从文件重新加载后再保存。".into());
         }
         if self.invalid && !reset_invalid {
+            settings_save_failed("validate", "invalid_existing");
             return Err("原配置无效，请先恢复默认值，或修好文件后重新加载。".into());
         }
-        let source =
-            toml::to_string_pretty(settings).map_err(|err| format!("无法生成配置：{err}"))?;
-        if let Some(original) = self.original.as_deref().filter(|_| self.invalid) {
-            backup_invalid(&self.path, original)?;
+        let source = toml::to_string_pretty(settings).map_err(|err| {
+            settings_save_failed("encode", "encode_failed");
+            format!("无法生成配置：{err}")
+        })?;
+        if let Some(original) = self.original.as_deref().filter(|_| self.invalid)
+            && let Err(err) = backup_invalid(&self.path, original)
+        {
+            settings_save_failed("backup", "backup_failed");
+            return Err(err);
         }
-        crate::write_atomic(&self.path, source.as_bytes()).map_err(failure)?;
+        crate::write_atomic(&self.path, source.as_bytes()).map_err(|err| {
+            settings_save_failed("write", "write_failed");
+            failure(err)
+        })?;
         self.original = Some(source.into_bytes());
         self.invalid = false;
         Ok(())
     }
+}
+
+fn settings_save_failed(stage: &'static str, reason: &'static str) {
+    tracing::event!(
+        target: "io",
+        tracing::Level::WARN,
+        event = "settings.save_result",
+        stage = stage,
+        result = "failed",
+        reason = reason
+    );
 }
 
 fn backup_invalid(path: &Path, original: &[u8]) -> Result<(), String> {

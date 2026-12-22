@@ -4094,3 +4094,499 @@ size = [200, 100]
     std::fs::remove_dir(folder)?;
     Ok(())
 }
+
+/// 全链路日志：拖动箭头线身 → 释放 → 文档变更 → 画布绘制 → 保存，用同一操作号串起来；
+/// 并用实际修订号、撤销栈与保存点对账。
+#[test]
+fn full_chain_logging_links_arrow_drag_render_and_save() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let shape = {
+        app.session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds: Rect::new(100.0, 100.0, 240.0, 180.0),
+            style: Style::default(),
+        });
+        app.session.selection().ids()[0]
+    };
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(shape),
+        end: ArrowEndpoint::Free(Point::new(500.0, 300.0)),
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let original_endpoints = match app.session.doc().elements().get(arrow).map(|e| &e.kind) {
+        Some(ElementKind::Arrow { start, end, .. }) => (*start, *end),
+        _ => return Err("应有箭头".into()),
+    };
+    let (p0, p1) = app
+        .session
+        .doc()
+        .elements()
+        .arrow_points(original_endpoints.0, original_endpoints.1)
+        .ok_or("箭头应有可见端点")?;
+    let midpoint = egui::pos2(((p0.x + p1.x) * 0.5) as f32, ((p0.y + p1.y) * 0.5) as f32);
+    let dst = midpoint + egui::vec2(40.0, 60.0);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, midpoint);
+    assert_eq!(app.session.selection().ids(), &[arrow]);
+    let before = app.session.doc_version();
+    let saved_path = app_temp_save_path("full-chain-log");
+    app.file_path = Some(saved_path.clone());
+
+    let (_, events) = lineto_log::capture(|| {
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(midpoint),
+                app_pointer_button(midpoint, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(dst)])
+            .drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, vec![app_pointer_button(dst, false)])
+            .drop_without_applying_deltas();
+        app.execute_action(&ctx, Action::Save);
+    });
+
+    let after = app.session.doc_version();
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(
+        after.revision,
+        before.revision + 1,
+        "一次拖动只增加一个修订"
+    );
+    assert!(!app.session.has_unsaved_changes(), "保存后应更新保存点");
+    // 拖动线身把两端作为自由端点整体平移（既有行为），日志记录实际修订与结果。
+    assert!(
+        matches!(
+            app.session.doc().elements().get(arrow).map(|e| &e.kind),
+            Some(ElementKind::Arrow { start: ArrowEndpoint::Free(a), end: ArrowEndpoint::Free(b), .. })
+                if (a.x - (p0.x + 40.0)).abs() < 0.001 && (a.y - (p0.y + 60.0)).abs() < 0.001
+                    && (b.x - (p1.x + 40.0)).abs() < 0.001 && (b.y - (p1.y + 60.0)).abs() < 0.001
+        ),
+        "拖动后应整体平移"
+    );
+    let reopened = lineto_io::open(&saved_path)?;
+    assert_eq!(
+        reopened.elements().get(arrow),
+        app.session.doc().elements().get(arrow)
+    );
+
+    let find = |name: &str| -> Vec<&lineto_log::CapturedEvent> {
+        events.iter().filter(|e| e.name() == Some(name)).collect()
+    };
+    let begin = find("arrow.drag.begin");
+    let finished = find("arrow.drag.finished");
+    let command = find("command.finished");
+    let renders = find("render.queued");
+    let write = find("document.write_result");
+    let saved = find("document.save_finished");
+    assert_eq!(begin.len(), 1, "一次手势只记一次开始");
+    assert_eq!(finished.len(), 1, "一次手势只记一次终态");
+    assert_eq!(command.len(), 1, "释放只提交一次命令");
+    assert_eq!(write.len(), 1);
+    assert_eq!(saved.len(), 1);
+    let drag_op = begin[0].u64_field("op").ok_or("开始事件应带操作号")?;
+    assert_eq!(finished[0].u64_field("op"), Some(drag_op));
+    assert_eq!(finished[0].str_field("result"), Some("committed"));
+    assert_eq!(finished[0].str_field("kind"), Some("body_drag"));
+    assert_eq!(command[0].u64_field("op"), Some(drag_op));
+    assert_eq!(command[0].str_field("command"), Some("set_arrow_endpoints"));
+    assert_eq!(command[0].str_field("result"), Some("applied"));
+    assert_eq!(command[0].doc_field("doc_before"), Some(before));
+    assert_eq!(command[0].doc_field("doc"), Some(after));
+    assert!(
+        renders
+            .iter()
+            .any(|event| event.u64_field("op") == Some(drag_op)
+                && event.doc_field("doc") == Some(after)
+                && event.bool_field("preview") == Some(false)),
+        "释放后的画布绘制应记录实际文档版本：{renders:?}"
+    );
+    let save_op = saved[0].u64_field("op").ok_or("保存应带操作号")?;
+    assert_ne!(save_op, drag_op, "保存有独立操作号");
+    assert_eq!(write[0].u64_field("op"), Some(save_op));
+    assert_eq!(write[0].str_field("result"), Some("ok"));
+    assert_eq!(saved[0].str_field("result"), Some("saved"));
+    assert_eq!(saved[0].doc_field("doc"), Some(after));
+    assert_eq!(app.session.history().revision(), after.revision);
+    if std::env::var_os("LINETO_DUMP_CHAIN").is_some() {
+        for event in &events {
+            println!(
+                "{}",
+                lineto_log::format_text(event, "2026-12-22T00:00:00.000Z")
+            );
+        }
+    }
+    let _ = std::fs::remove_file(&saved_path);
+    Ok(())
+}
+
+/// 取消手势只记一次 cancelled，不提交命令、不改变文档。
+#[test]
+fn full_chain_logging_records_cancelled_arrow_drag_once() {
+    use lineto_doc::{ArrowEndpoint, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.execute(Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: Rect::new(100.0, 100.0, 240.0, 180.0),
+        style: Style::default(),
+    });
+    let shape = app.session.selection().ids()[0];
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(shape),
+        end: ArrowEndpoint::Free(Point::new(500.0, 300.0)),
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let original_endpoints = match app.session.doc().elements().get(arrow).map(|e| &e.kind) {
+        Some(lineto_doc::ElementKind::Arrow { start, end, .. }) => (*start, *end),
+        _ => return,
+    };
+    let (p0, p1) = app
+        .session
+        .doc()
+        .elements()
+        .arrow_points(original_endpoints.0, original_endpoints.1)
+        .unwrap_or((Point::new(0.0, 0.0), Point::new(0.0, 0.0)));
+    let midpoint = egui::pos2(((p0.x + p1.x) * 0.5) as f32, ((p0.y + p1.y) * 0.5) as f32);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, midpoint);
+    let before = app.session.doc_version();
+    let (_, events) = lineto_log::capture(|| {
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(midpoint),
+                app_pointer_button(midpoint, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(midpoint + egui::vec2(50.0, 50.0))],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            app_key(egui::Modifiers::NONE, egui::Key::Escape),
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![app_pointer_button(midpoint + egui::vec2(50.0, 50.0), false)],
+        )
+        .drop_without_applying_deltas();
+    });
+    assert_eq!(app.session.doc_version(), before, "取消不改变文档");
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("arrow.drag.finished"))
+        .collect();
+    assert_eq!(finished.len(), 1, "取消只记一次终态：{finished:?}");
+    assert_eq!(finished[0].str_field("result"), Some("cancelled"));
+    assert!(
+        events
+            .iter()
+            .all(|e| e.name() != Some("command.finished")
+                || e.str_field("result") != Some("applied")),
+        "取消不应提交生效命令"
+    );
+}
+
+/// 无变化拖动记 no_change，命令层以 unchanged 拒绝且不消耗历史。
+#[test]
+fn full_chain_logging_records_no_change_and_save_failure() {
+    use lineto_doc::{ArrowEndpoint, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.execute(Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: Rect::new(100.0, 100.0, 240.0, 180.0),
+        style: Style::default(),
+    });
+    let shape = app.session.selection().ids()[0];
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(shape),
+        end: ArrowEndpoint::Free(Point::new(500.0, 300.0)),
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let original_endpoints = match app.session.doc().elements().get(arrow).map(|e| &e.kind) {
+        Some(lineto_doc::ElementKind::Arrow { start, end, .. }) => (*start, *end),
+        _ => return,
+    };
+    let (p0, p1) = app
+        .session
+        .doc()
+        .elements()
+        .arrow_points(original_endpoints.0, original_endpoints.1)
+        .unwrap_or((Point::new(0.0, 0.0), Point::new(0.0, 0.0)));
+    let midpoint = egui::pos2(((p0.x + p1.x) * 0.5) as f32, ((p0.y + p1.y) * 0.5) as f32);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, midpoint);
+    let before = app.session.doc_version();
+    let (_, events) = lineto_log::capture(|| {
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(midpoint),
+                app_pointer_button(midpoint, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(midpoint + egui::vec2(80.0, 80.0))],
+        )
+        .drop_without_applying_deltas();
+        // 拖回原位再释放：端点与原来相同。
+        workspace_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(midpoint)])
+            .drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, vec![app_pointer_button(midpoint, false)])
+            .drop_without_applying_deltas();
+    });
+    assert_eq!(app.session.doc_version(), before);
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("arrow.drag.finished"))
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].str_field("result"), Some("no_change"));
+    assert_eq!(finished[0].str_field("reason"), Some("unchanged"));
+    assert!(
+        events.iter().all(|e| e.name() != Some("command.finished")),
+        "拖回原位不应提交命令"
+    );
+    // 直接向会话提交同值命令时，引擎给出固定拒绝原因且不消耗历史。
+    let before_history = app.session.history().revision();
+    let (_, engine_events) = lineto_log::capture(|| {
+        app.session.execute(Command::SetArrowEndpoints {
+            id: arrow,
+            start: original_endpoints.0,
+            end: original_endpoints.1,
+        });
+    });
+    assert!(
+        engine_events
+            .iter()
+            .any(|e| e.name() == Some("command.finished")
+                && e.str_field("result") == Some("rejected")
+                && e.str_field("reason") == Some("unchanged")),
+        "同值命令应记录固定原因：{engine_events:?}"
+    );
+    assert_eq!(app.session.history().revision(), before_history);
+
+    // 保存失败：把目标路径指向一个目录，重命名必然失败。
+    let blocked = app_temp_save_path("full-chain-blocked-dir");
+    let _ = std::fs::create_dir_all(&blocked);
+    app.file_path = Some(blocked.clone());
+    let (saved, events) = lineto_log::capture(|| app.execute_action(&ctx, Action::Save));
+    let _ = saved;
+    assert!(app.session.has_unsaved_changes(), "保存失败不能更新保存点");
+    let write: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("document.write_result"))
+        .collect();
+    assert_eq!(write.len(), 1);
+    assert_eq!(write[0].str_field("result"), Some("failed"));
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("document.save_finished"))
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].str_field("result"), Some("failed"));
+    assert_eq!(
+        finished[0].u64_field("op"),
+        write[0].u64_field("op"),
+        "保存与写盘共用操作号"
+    );
+    let text: String = events
+        .iter()
+        .map(|e| lineto_log::format_text(e, "t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !text.contains("full-chain-blocked-dir"),
+        "日志不得包含路径：{text}"
+    );
+    let _ = std::fs::remove_dir_all(&blocked);
+}
+
+/// 隐私边界：文档文字、文件名、路径和剪贴板内容都不进入日志；两种输出格式都不泄漏。
+#[test]
+fn full_chain_logging_never_records_document_text_paths_or_clipboard()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let secret = "机密文字-不应入日志";
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.execute(Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: Rect::new(100.0, 100.0, 240.0, 180.0),
+        style: Style::default(),
+    });
+    let shape = app.session.selection().ids()[0];
+    app.session.execute(Command::SetText {
+        id: shape,
+        text: secret.to_owned(),
+    });
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(shape),
+        end: ArrowEndpoint::Free(Point::new(500.0, 300.0)),
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let (p0, p1) = app
+        .session
+        .doc()
+        .elements()
+        .arrow_points(
+            ArrowEndpoint::Bound(shape),
+            ArrowEndpoint::Free(Point::new(500.0, 300.0)),
+        )
+        .unwrap_or((Point::new(0.0, 0.0), Point::new(0.0, 0.0)));
+    let midpoint = egui::pos2(((p0.x + p1.x) * 0.5) as f32, ((p0.y + p1.y) * 0.5) as f32);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, midpoint);
+    app.session.selection_mut().set(vec![shape]);
+    app.copy_selection(&ctx);
+    assert!(!app.clipboard.is_empty(), "剪贴板应有复制内容");
+    let saved_path = app_temp_save_path("secret-filename-机密");
+    app.file_path = Some(saved_path.clone());
+
+    let (_, events) = lineto_log::capture(|| {
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(midpoint),
+                app_pointer_button(midpoint, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(midpoint + egui::vec2(30.0, 40.0))],
+        )
+        .drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![app_pointer_button(midpoint + egui::vec2(30.0, 40.0), false)],
+        )
+        .drop_without_applying_deltas();
+        app.execute_action(&ctx, Action::Save);
+        app.session.undo();
+        app.session.redo();
+    });
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name() == Some("history.undo.finished")
+                && e.str_field("result") == Some("applied")),
+        "撤销应有结构化记录"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name() == Some("history.redo.finished")
+                && e.str_field("result") == Some("applied")),
+        "重做应有结构化记录"
+    );
+    let rendered: String = events
+        .iter()
+        .flat_map(|e| {
+            [
+                lineto_log::format_text(e, "t"),
+                lineto_log::format_json(e, "t"),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [secret, "secret-filename", "lineto-ui-save-tests", "机密"] {
+        assert!(
+            !rendered.contains(needle),
+            "日志泄漏了 {needle}：\n{rendered}"
+        );
+    }
+    assert_eq!(
+        app.session
+            .doc()
+            .elements()
+            .get(arrow)
+            .map(|e| e.is_arrow()),
+        Some(true)
+    );
+    let _ = std::fs::remove_file(&saved_path);
+    Ok(())
+}
+
+/// 打开失败时旧图留存，日志记录读取阶段失败与固定原因，不记录路径。
+#[test]
+fn full_chain_logging_open_failure_keeps_old_document() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.execute(lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: lineto_geom::Rect::new(100.0, 100.0, 240.0, 180.0),
+        style: lineto_doc::Style::default(),
+    });
+    let before = app.session.doc().clone();
+    let version = app.session.doc_version();
+    let missing = app_temp_save_path("open-missing-机密");
+    let (_, events) = lineto_log::capture(|| {
+        app.apply_document_change(&ctx, DocumentChange::Open(missing.clone()));
+    });
+    assert_eq!(
+        app.session.doc().elements().iter().collect::<Vec<_>>(),
+        before.elements().iter().collect::<Vec<_>>(),
+        "打开失败应保留旧图"
+    );
+    assert_eq!(app.session.doc_version(), version, "失败不应换代");
+    let read: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("document.read_result"))
+        .collect();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].str_field("reason"), Some("not_found"));
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|e| e.name() == Some("document.open_finished"))
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].str_field("result"), Some("failed"));
+    let text: String = events
+        .iter()
+        .map(|e| lineto_log::format_text(e, "t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !text.contains("open-missing") && !text.contains("lineto-ui-save-tests"),
+        "{text}"
+    );
+}

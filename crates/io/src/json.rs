@@ -384,30 +384,76 @@ fn arrow_head_name(head: ArrowHead) -> &'static str {
 
 /// 从 JSON 文本读入文档。
 pub fn from_str(text: &str) -> Result<Document, Error> {
+    decode(text).map_err(|failure| failure.error)
+}
+
+/// 解码失败时的固定类别。日志只记类别，不记原始错误串（可能带字段值）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    Syntax,
+    Version,
+    Structure,
+    Element,
+    Arrow,
+}
+
+impl FailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            FailureKind::Syntax => "syntax",
+            FailureKind::Version => "unsupported_version",
+            FailureKind::Structure => "structure",
+            FailureKind::Element => "element",
+            FailureKind::Arrow => "arrow",
+        }
+    }
+}
+
+/// 解码失败：保留原始错误给界面提示，同时携带可安全记录的固定类别。
+#[derive(Debug)]
+pub struct DecodeFailure {
+    pub error: Error,
+    pub kind: FailureKind,
+}
+
+pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
+    let fail = |kind: FailureKind, error: Error| DecodeFailure { error, kind };
     let mut parser = Parser::new(text);
-    let value = parser.parse_value()?;
+    let value = parser
+        .parse_value()
+        .map_err(|error| fail(FailureKind::Syntax, error))?;
     parser.skip_ws();
     if parser.peek().is_some() {
-        return Err(invalid("文档结束后还有多余内容"));
+        return Err(fail(FailureKind::Syntax, invalid("文档结束后还有多余内容")));
     }
-    let root = value.as_object().ok_or_else(|| invalid("顶层必须是对象"))?;
-    let version = get_unsigned(root, "version")?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| fail(FailureKind::Structure, invalid("顶层必须是对象")))?;
+    let version =
+        get_unsigned(root, "version").map_err(|error| fail(FailureKind::Structure, error))?;
     if version == 0 {
-        return Err(invalid("文件版本必须大于 0"));
+        return Err(fail(FailureKind::Version, invalid("文件版本必须大于 0")));
     }
     if version > FORMAT_VERSION {
-        return Err(Error::UnsupportedVersion(version));
+        return Err(fail(
+            FailureKind::Version,
+            Error::UnsupportedVersion(version),
+        ));
     }
     let elements = root
         .get("elements")
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid("缺少 elements 数组"))?;
+        .ok_or_else(|| fail(FailureKind::Structure, invalid("缺少 elements 数组")))?;
 
     let mut doc = Document::new();
     for item in elements {
-        let element = read_element(version, item)?;
+        let element =
+            read_element(version, item).map_err(|error| fail(FailureKind::Element, error))?;
         if doc.elements().get(element.id).is_some() {
-            return Err(invalid(&format!("元素编号 {} 重复", element.id.0)));
+            return Err(fail(
+                FailureKind::Element,
+                invalid(&format!("元素编号 {} 重复", element.id.0)),
+            ));
         }
         doc.reserve_ids_above(element.id);
         doc.add(element);
@@ -416,14 +462,17 @@ pub fn from_str(text: &str) -> Result<Document, Error> {
         if let ElementKind::Arrow { start, end, .. } = element.kind {
             for endpoint in [start, end] {
                 if matches!(endpoint, ArrowEndpoint::Fixed { .. }) && version < 2 {
-                    return Err(invalid("固定端点需要版本 2 或更高"));
+                    return Err(fail(
+                        FailureKind::Arrow,
+                        invalid("固定端点需要版本 2 或更高"),
+                    ));
                 }
             }
             if !doc.elements().valid_arrow_structure(start, end) {
-                return Err(invalid(&format!(
-                    "箭头 {} 的端点或绑定目标无效",
-                    element.id.0
-                )));
+                return Err(fail(
+                    FailureKind::Arrow,
+                    invalid(&format!("箭头 {} 的端点或绑定目标无效", element.id.0)),
+                ));
             }
         }
     }

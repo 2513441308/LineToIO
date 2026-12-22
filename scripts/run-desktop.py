@@ -78,7 +78,10 @@ def probe(exe, args, folder, timeout=12.0, query_window=None):
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / 'startup.log'
-    result = ProbeResult(exe=str(exe), started_at=datetime.now(timezone.utc).isoformat(), log=str(log))
+    # 探针的子进程输出；应用正式日志写入同目录 logs/，不混入 startup.log。
+    log_dir = folder / 'logs'
+    result = ProbeResult(exe=str(exe), started_at=datetime.now(timezone.utc).isoformat(), log=str(log),
+                         log_dir=str(log_dir))
     if not exe.is_file():
         return dict(result, status='missing_executable')
     result['sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
@@ -89,9 +92,11 @@ def probe(exe, args, folder, timeout=12.0, query_window=None):
         startup.wShowWindow = 4  # SW_SHOWNOACTIVATE: no keyboard/mouse takeover.
         options.update(startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW)
     try:
+        env = dict(os.environ)
+        env['LINETO_LOG_DIR'] = str(log_dir)
         with log.open('wb') as output:
             process = subprocess.Popen([str(exe), *args], cwd=exe.parent, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT, **options)
+                                       stdout=output, stderr=subprocess.STDOUT, env=env, **options)
     except OSError as error:
         return dict(result, status='launch_error', error=str(error))
     result.process = process

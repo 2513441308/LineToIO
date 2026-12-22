@@ -77,3 +77,24 @@ pub enum Command {
         dy: f64,
     },
 }
+
+impl Command {
+    /// 稳定的命令标识，用于日志的 `command` 字段；不包含任何参数值。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::AddShape { .. } => "add_shape",
+            Command::AddText { .. } => "add_text",
+            Command::Resize { .. } => "resize",
+            Command::SetStyle { .. } => "set_style",
+            Command::SetText { .. } => "set_text",
+            Command::EditText { .. } => "edit_text",
+            Command::Connect { .. } => "connect",
+            Command::AddArrow { .. } => "add_arrow",
+            Command::SetArrowEndpoints { .. } => "set_arrow_endpoints",
+            Command::Delete { .. } => "delete",
+            Command::Translate { .. } => "translate",
+            Command::TranslateShapeAndSnap { .. } => "translate_shape_and_snap",
+            Command::Paste { .. } => "paste",
+        }
+    }
+}

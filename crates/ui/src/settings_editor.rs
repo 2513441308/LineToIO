@@ -76,6 +76,17 @@ impl SettingsEditor {
                 Some(settings)
             }
             Err(error) => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::WARN,
+                    event = "settings.apply_result",
+                    result = "defaults",
+                    reason = if self.file.is_some() {
+                        "load_failed"
+                    } else {
+                        "no_user_directory"
+                    }
+                );
                 self.load_error = Some(error);
                 None
             }
@@ -94,15 +105,35 @@ impl SettingsEditor {
                 .collect()
         });
         let Some(file) = &mut self.file else {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "settings.save_finished",
+                result = "failed",
+                reason = "no_user_directory"
+            );
             return false;
         };
         match file.save(&self.draft, self.reset_invalid) {
             Ok(()) => {
                 self.load_error = None;
                 self.updated = Some(self.draft.clone());
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "settings.save_finished",
+                    result = "saved"
+                );
                 true
             }
             Err(error) => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::WARN,
+                    event = "settings.save_finished",
+                    result = "failed",
+                    reason = "write_or_validate_failed"
+                );
                 self.feedback = Some(Err(error));
                 false
             }

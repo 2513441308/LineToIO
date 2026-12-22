@@ -294,14 +294,39 @@ pub(crate) fn audit_layout(
         }
     }
 
-    // 同一组告警只在内容变化时打印，避免布局异常每帧刷屏。
+    // 同一组告警只在内容变化时记录，避免布局异常每帧刷屏；恢复时记一条摘要。
     let signature = messages.join("\n");
     let log_id = egui::Id::new("ui_layout_last_log");
-    let log_changed =
-        ctx.data(|d| d.get_temp::<String>(log_id)).as_deref() != Some(signature.as_str());
+    let previous = ctx.data(|d| d.get_temp::<String>(log_id));
+    let log_changed = previous.as_deref() != Some(signature.as_str());
     if log_changed {
+        let mut emitted = 0_u64;
         for message in &messages {
-            eprintln!("[ui-layout] {message}");
+            emitted += 1;
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "layout.issue",
+                tag = "ui-layout",
+                count = emitted,
+                detail = lineto_log::bounded_text(message, 120)
+            );
+        }
+        if emitted > 0 {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "layout.issue_summary",
+                tag = "ui-layout",
+                count = emitted
+            );
+        } else if previous.is_some_and(|text| !text.is_empty()) {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "layout.recovered",
+                tag = "ui-layout"
+            );
         }
         ctx.data_mut(|d| d.insert_temp(log_id, signature));
     }
@@ -324,6 +349,7 @@ pub(crate) fn check_layout(
     expected_panel_width: f32,
 ) -> Option<String> {
     let mut warning = None;
+    let mut messages: Vec<String> = Vec::new();
     for &(region, rect) in regions {
         if region == Region::PropertyPanel && rect.width() > expected_panel_width + 4.0 {
             let message = format!(
@@ -333,8 +359,10 @@ pub(crate) fn check_layout(
                 expected_panel_width,
                 rect
             );
-            eprintln!("[ui-layout] {message}");
-            warning = Some(message);
+            if warning.is_none() {
+                warning = Some(message.clone());
+            }
+            messages.push(message);
         }
     }
     for (index, &(left, left_rect)) in regions.iter().enumerate() {
@@ -347,9 +375,41 @@ pub(crate) fn check_layout(
                     left_rect,
                     right_rect
                 );
-                eprintln!("[ui-layout] {message}");
-                warning = Some(message);
+                if warning.is_none() {
+                    warning = Some(message.clone());
+                }
+                messages.push(message);
             }
+        }
+    }
+    // 与 audit_layout 共用同一去重键，两条检查路径不会各自重复输出。
+    let signature = messages.join("\n");
+    let log_id = egui::Id::new("ui_layout_last_log");
+    let previous = ctx.data(|d| d.get_temp::<String>(log_id));
+    if previous.as_deref() != Some(signature.as_str()) {
+        let mut emitted = 0_u64;
+        for message in &messages {
+            emitted += 1;
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "layout.issue",
+                tag = "ui-layout",
+                count = emitted,
+                detail = lineto_log::bounded_text(message, 120)
+            );
+        }
+        if emitted > 0 {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::WARN,
+                event = "layout.issue_summary",
+                tag = "ui-layout",
+                count = emitted
+            );
+        }
+        if emitted > 0 || previous.is_some_and(|text| !text.is_empty()) {
+            ctx.data_mut(|d| d.insert_temp(log_id, signature));
         }
     }
     if warning.is_some() {

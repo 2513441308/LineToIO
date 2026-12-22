@@ -183,6 +183,7 @@ impl CanvasView {
             if screen.distance(pointer) <= 7.0 {
                 return Some(arrow_edit::EndpointDraft {
                     id,
+                    op: 0,
                     original: (start, end),
                     endpoints: (start, end),
                     editing_start,

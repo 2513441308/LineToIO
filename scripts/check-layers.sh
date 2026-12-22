@@ -11,10 +11,12 @@ allowed[lineto-theme]=""
 allowed[lineto-geom]=""
 allowed[lineto-doc]="lineto-geom"
 allowed[lineto-render]="lineto-geom lineto-doc lineto-theme"
-allowed[lineto-io]="lineto-geom lineto-doc lineto-render lineto-theme"
-allowed[lineto-engine]="lineto-geom lineto-doc lineto-render lineto-theme"
-allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-io lineto-theme"
-allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto-theme"
+allowed[lineto-io]="lineto-geom lineto-doc lineto-render lineto-theme lineto-log"
+# 日志上下文与格式化只依赖 tracing，不依赖任何业务 crate。
+allowed[lineto-log]=""
+allowed[lineto-engine]="lineto-geom lineto-doc lineto-render lineto-theme lineto-log"
+allowed[lineto-ui]="lineto-geom lineto-doc lineto-render lineto-engine lineto-io lineto-theme lineto-log"
+allowed[lineto]="lineto-geom lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto-theme lineto-log"
 
 for crate in "${!allowed[@]}"; do
   if ! tree=$(cargo tree --locked -p "$crate" --depth 1 --prefix none); then
@@ -36,7 +38,7 @@ for crate in "${!allowed[@]}"; do
 done
 
 # 除 ui 和 apps/lineto 外，任何 crate 都不应引入 egui。
-for crate in lineto-theme lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
+for crate in lineto-log lineto-theme lineto-geom lineto-doc lineto-render lineto-io lineto-engine; do
   if ! tree=$(cargo tree --locked -p "$crate"); then
     echo "FAIL  $crate 无法解析依赖，egui 隔离检查未完成"
     fail=$((fail+1))

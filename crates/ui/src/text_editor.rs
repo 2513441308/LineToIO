@@ -2,6 +2,7 @@
 use lineto_doc::{ElementId, Style, TextAlign, TextRun, TextStyle};
 use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
+use lineto_log::{next_op, with_op};
 
 #[derive(Debug)]
 struct Draft {
@@ -18,6 +19,8 @@ struct Draft {
 pub(crate) struct TextEditor {
     draft: Option<Draft>,
     action: TextAction,
+    /// 本编辑手势的操作编号，跨帧保留。
+    op: Option<u64>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum TextAction {
@@ -44,6 +47,15 @@ impl TextEditor {
         style: Style,
     ) {
         if self.draft.is_none() {
+            let op = next_op();
+            self.op = Some(op);
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "text.edit.begin",
+                op = op,
+                kind = if target.is_some() { "existing" } else { "new" }
+            );
             self.draft = Some(Draft {
                 target,
                 bounds,
@@ -156,24 +168,66 @@ impl TextEditor {
         }
     }
     fn cancel(&mut self) {
-        self.draft = None;
+        if self.draft.take().is_some() {
+            let op = self.op.take();
+            if let Some(op) = op {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "text.edit.finished",
+                    op = op,
+                    result = "cancelled",
+                    reason = "escape"
+                );
+            }
+        }
     }
     fn confirm(&mut self, session: &mut Session) {
         if let Some(d) = self.draft.take() {
-            if let Some(id) = d.target {
-                session.execute(Command::EditText {
-                    id,
-                    text: d.text,
-                    text_runs: d.text_runs,
-                    style: d.style,
-                });
+            let op = self.op.take().unwrap_or_else(next_op);
+            let before = session.doc_version();
+            let kind = if d.target.is_some() {
+                "existing"
             } else {
-                session.execute(Command::AddText {
-                    bounds: d.bounds,
-                    text: d.text,
-                    text_runs: d.text_runs,
-                    style: d.style,
-                });
+                "new"
+            };
+            with_op(op, || {
+                if let Some(id) = d.target {
+                    session.execute(Command::EditText {
+                        id,
+                        text: d.text,
+                        text_runs: d.text_runs,
+                        style: d.style,
+                    });
+                } else {
+                    session.execute(Command::AddText {
+                        bounds: d.bounds,
+                        text: d.text,
+                        text_runs: d.text_runs,
+                        style: d.style,
+                    });
+                }
+            });
+            let changed = session.doc_version() != before;
+            if changed {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "text.edit.finished",
+                    op = op,
+                    kind = kind,
+                    result = "committed"
+                );
+            } else {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "text.edit.finished",
+                    op = op,
+                    kind = kind,
+                    result = "no_change",
+                    reason = "unchanged"
+                );
             }
         }
     }

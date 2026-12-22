@@ -5,6 +5,8 @@ use lineto_geom::Point;
 #[derive(Debug)]
 pub(super) struct BodyDraft {
     pub id: ElementId,
+    /// 本手势的操作编号，随草稿跨帧保留。
+    pub op: u64,
     original: (ArrowEndpoint, ArrowEndpoint),
     visible: (Point, Point),
     press: Point,
@@ -19,6 +21,7 @@ impl BodyDraft {
         let route = elements.arrow_route(start, end)?;
         Some(Self {
             id,
+            op: 0,
             original: (start, end),
             visible: (*route.first()?, *route.last()?),
             press,
@@ -47,6 +50,8 @@ impl BodyDraft {
 #[derive(Debug)]
 pub(super) struct EndpointDraft {
     pub id: ElementId,
+    /// 本手势的操作编号，随草稿跨帧保留。
+    pub op: u64,
     pub original: (ArrowEndpoint, ArrowEndpoint),
     pub endpoints: (ArrowEndpoint, ArrowEndpoint),
     pub editing_start: bool,

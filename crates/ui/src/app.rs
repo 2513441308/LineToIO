@@ -192,6 +192,8 @@ impl LineToIoApp {
         save_as: bool,
         pick_save: impl FnOnce(Option<&std::path::Path>, &CanvasView) -> Option<std::path::PathBuf>,
     ) -> bool {
+        let op = lineto_log::next_op();
+        let doc = self.session.doc_version();
         let needs_dialog = save_as || self.file_path.is_none();
         let target = if needs_dialog {
             self.canvas.cancel_drag_drafts();
@@ -200,10 +202,20 @@ impl LineToIoApp {
             self.file_path.clone()
         };
         let Some(path) = target else {
-            return false; // 用户取消对话框
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "document.save_finished",
+                op = op,
+                result = "cancelled",
+                reason = "no_path_returned",
+                doc = doc.packed()
+            );
+            return false; // 选择器未返回路径；无法断言一定是用户点了取消
         };
         let now = ctx.input(|i| i.time);
-        match lineto_io::save(&path, self.session.doc()) {
+        let saved = lineto_log::with_op(op, || lineto_io::save(&path, self.session.doc()));
+        match saved {
             Ok(()) => {
                 let name = path
                     .file_name()
@@ -212,10 +224,27 @@ impl LineToIoApp {
                     .to_owned();
                 self.file_path = Some(path);
                 self.session.mark_saved();
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "document.save_finished",
+                    op = op,
+                    result = "saved",
+                    doc = self.session.doc_version().packed()
+                );
                 self.notify(now, format!("已保存：{name}"));
                 true
             }
             Err(err) => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::WARN,
+                    event = "document.save_finished",
+                    op = op,
+                    result = "failed",
+                    reason = "write_failed",
+                    doc = doc.packed()
+                );
                 self.notify(now, format!("保存失败：{err}"));
                 false
             }
@@ -253,17 +282,42 @@ impl LineToIoApp {
     }
 
     fn apply_document_change(&mut self, ctx: &egui::Context, change: DocumentChange) {
+        let op = lineto_log::next_op();
         let (doc, path, notice) = match change {
             DocumentChange::Close => {
                 self.close_confirmed = true;
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "document.close_finished",
+                    op = op,
+                    result = "requested"
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
-            DocumentChange::New => (lineto_doc::Document::new(), None, "已新建画布".to_owned()),
+            DocumentChange::New => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "document.new_finished",
+                    op = op,
+                    result = "ok"
+                );
+                (lineto_doc::Document::new(), None, "已新建画布".to_owned())
+            }
             DocumentChange::Open(path) => {
-                let doc = match lineto_io::open(&path) {
+                let doc = match lineto_log::with_op(op, || lineto_io::open(&path)) {
                     Ok(doc) => doc,
                     Err(err) => {
+                        tracing::event!(
+                            target: "ui",
+                            tracing::Level::WARN,
+                            event = "document.open_finished",
+                            op = op,
+                            result = "failed",
+                            reason = "decode_or_read_failed"
+                        );
                         self.notify(ctx.input(|i| i.time), format!("打开失败：{err}"));
                         return;
                     }
@@ -273,8 +327,20 @@ impl LineToIoApp {
                 (doc, Some(path), notice)
             }
         };
+        let kind = if path.is_some() { "open" } else { "new" };
         self.canvas.reset_document_view();
-        self.session.load(doc);
+        lineto_log::with_op(op, || {
+            self.session.load(doc);
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "document.open_finished",
+                op = op,
+                kind = kind,
+                result = "ok",
+                doc = self.session.doc_version().packed()
+            );
+        });
         self.style_editor = Default::default();
         self.file_path = path;
         self.notify(ctx.input(|i| i.time), notice);
@@ -285,9 +351,30 @@ impl LineToIoApp {
             return;
         };
         match choice {
-            UnsavedChoice::Save if self.save(ctx, false) => self.apply_document_change(ctx, change),
+            UnsavedChoice::Save if self.save(ctx, false) => {
+                // 保存后继续打开/新建：打开操作带上前一次保存为上游操作。
+                let parent = lineto_log::last_op();
+                match parent {
+                    Some(parent) => {
+                        lineto_log::with_parent(parent, || self.apply_document_change(ctx, change))
+                    }
+                    None => self.apply_document_change(ctx, change),
+                }
+            }
             UnsavedChoice::Discard => self.apply_document_change(ctx, change),
-            UnsavedChoice::Save | UnsavedChoice::Cancel => {}
+            UnsavedChoice::Save | UnsavedChoice::Cancel => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::INFO,
+                    event = "document.change_cancelled",
+                    result = "cancelled",
+                    reason = if matches!(choice, UnsavedChoice::Save) {
+                        "save_failed"
+                    } else {
+                        "user_cancelled"
+                    }
+                );
+            }
         }
     }
 
@@ -369,6 +456,12 @@ impl LineToIoApp {
             self.font_choices = loader.picker_choices(preferences.system_fonts.as_deref());
         }
         self.preferences = preferences;
+        tracing::event!(
+            target: "ui",
+            tracing::Level::INFO,
+            event = "settings.apply_result",
+            result = "applied"
+        );
     }
 
     /// 先载入随包 CJK 基础字体，后台补充 Windows 字体候选。

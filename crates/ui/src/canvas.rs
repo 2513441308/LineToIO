@@ -5,6 +5,7 @@ use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 use lineto_doc::{ArrowEndpoint, ArrowHead, ElementId, ElementKind, ShapeKind, StrokeStyle, Style};
 use lineto_engine::{Command, Session};
 use lineto_geom::{Point, Rect};
+use lineto_log::{DocVersion, current_op, last_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
 
@@ -55,6 +56,8 @@ pub struct CanvasView {
     pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ArrowEndpoint>,
+    /// 当前连线手势的操作编号，随草稿跨帧保留。
+    connect_op: Option<u64>,
     arrow_edit: Option<arrow_edit::EndpointDraft>,
     arrow_body: Option<arrow_edit::BodyDraft>,
     resizing: Option<resize::ResizeDraft>,
@@ -81,6 +84,20 @@ pub struct CanvasView {
     last_pointer: Option<Pos2>,
     /// 当前放置草稿是否发生过拖动；用于区分单击默认尺寸和拖动尺寸。
     placement_moved: bool,
+    /// 最近一次记录到日志的绘制版本：换代、修订号、预览状态和触发操作。
+    logged_render: Option<LoggedRender>,
+    /// 实时平移（逐帧写入文档）的手势：操作号与开始前版本，用于取消时区分是否已改文档。
+    live_drag: Option<(u64, DocVersion)>,
+    /// 上一帧观察到的文档版本，供取消路径判断实时平移是否已经写入修改。
+    observed_version: DocVersion,
+}
+
+/// 用于判断绘制入队是否需要记录：同版本普通重绘不重复记。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoggedRender {
+    doc: DocVersion,
+    preview: bool,
+    op: Option<u64>,
 }
 
 /// 一次框选。`start` 是按下时的文档坐标，`current` 跟随指针。
@@ -121,6 +138,7 @@ impl CanvasView {
             text_size: lineto_io::settings::TextPreset::default().size,
             style_preview: None,
             connecting_from: None,
+            connect_op: None,
             arrow_edit: None,
             arrow_body: None,
             resizing: None,
@@ -140,6 +158,9 @@ impl CanvasView {
             suppress_click: false,
             last_pointer: None,
             placement_moved: false,
+            logged_render: None,
+            live_drag: None,
+            observed_version: DocVersion::new(0, 0),
         }
     }
 
@@ -191,11 +212,42 @@ impl CanvasView {
     }
 
     /// 丢弃画布手势的预览，保留已经写入的正式文档。
+    ///
+    /// 进行中的箭头手势在这里只记一次终态：`cancelled`；若实时平移已经改过
+    /// 文档，则记 `aborted_kept_changes`，避免把已落盘到文档的修改误报为取消。
     pub(crate) fn cancel_drag_drafts(&mut self) {
-        self.shape_drag = None;
-        self.arrow_body = None;
-        self.arrow_edit = None;
+        self.cancel_drag_drafts_with("user_action");
+    }
+
+    fn cancel_drag_drafts_with(&mut self, reason: &'static str) {
+        if let Some(draft) = self.arrow_body.take() {
+            log_arrow_end(draft.op, "body_drag", "cancelled", Some(reason));
+        }
+        if let Some(draft) = self.arrow_edit.take() {
+            log_arrow_end(draft.op, "endpoint_drag", "cancelled", Some(reason));
+        }
+        if let Some(op) = self.connect_op.take() {
+            log_arrow_end(op, "connect", "cancelled", Some(reason));
+        }
+        if let Some((op, before)) = self.live_drag.take() {
+            let result = if self.observed_version != before {
+                "aborted_kept_changes"
+            } else {
+                "cancelled"
+            };
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "translate.drag.finished",
+                op = op,
+                kind = "live_translate",
+                result = result,
+                reason = reason,
+                doc = self.observed_version.packed()
+            );
+        }
         self.connecting_from = None;
+        self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
         self.placement_moved = false;
@@ -265,7 +317,8 @@ impl CanvasView {
         )
     }
 
-    /// 仅在显式开启时记录箭头输入和文档端点；不记录文本或剪贴板内容。
+    /// 仅在显式开启时记录箭头输入的安全状态转换；不记录坐标、端点、文本或剪贴板内容。
+    /// 保留 `[arrow-trace]` 前缀和 `LINETO_ARROW_TRACE=1` 开关。
     pub(crate) fn trace_arrow_frame(
         &self,
         stage: &str,
@@ -280,38 +333,52 @@ impl CanvasView {
             return;
         }
         let doc = session.doc().elements();
-        let selected = session
+        let has_selection = session
             .selection()
             .ids()
             .first()
             .and_then(|id| doc.get(*id))
-            .and_then(|e| {
-                if let ElementKind::Arrow { start, end, .. } = e.kind {
-                    Some((e.id, start, end))
-                } else {
-                    None
-                }
-            });
+            .is_some_and(|e| matches!(e.kind, ElementKind::Arrow { .. }));
         let frame = ctx.cumulative_frame_nr();
-        ctx.input(|i| {
-            let events: Vec<_> = i.events.iter().filter_map(|event| match event {
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers } => {
-                    Some(format!("{}({:.1},{:.1},ctrl={})", if *pressed { "down" } else { "up" }, pos.x, pos.y, modifiers.ctrl))
-                }
-                egui::Event::PointerGone => Some("gone".into()),
-                egui::Event::PointerMoved(pos) if i.pointer.primary_down() => Some(format!("move({:.1},{:.1})", pos.x, pos.y)),
-                _ => None,
-            }).collect();
-            if events.is_empty() { return; }
-            eprintln!("[arrow-trace] {frame} {stage} tool={tool:?} focused={} ctrl={} pointer={:?} events={events:?} blocked={} text={} shape_count={} arrow_count={} selected={selected:?} connect={:?} body={:?} endpoint={:?}",
-                i.focused, i.modifiers.ctrl, i.pointer.interact_pos(), self.overlay_input_blocked,
-                self.text_input_blocked, doc.iter().filter(|e| e.is_shape()).count(),
-                doc.iter().filter(|e| e.is_arrow()).count(), self.connecting_from, self.arrow_body, self.arrow_edit);
+        let (focused, ctrl, has_event) = ctx.input(|i| {
+            let has_event = i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        ..
+                    } | egui::Event::PointerGone
+                )
+            });
+            (i.focused, i.modifiers.ctrl, has_event)
         });
+        if !has_event {
+            return;
+        }
+        tracing::event!(
+            target: "ui",
+            tracing::Level::INFO,
+            event = "arrow.trace",
+            tag = "arrow-trace",
+            frame = frame,
+            stage = stage,
+            tool = tool.label(),
+            focused = focused,
+            ctrl = ctrl,
+            blocked = self.overlay_input_blocked,
+            text_blocked = self.text_input_blocked,
+            shape_count = doc.iter().filter(|e| e.is_shape()).count() as u64,
+            arrow_count = doc.iter().filter(|e| e.is_arrow()).count() as u64,
+            has_selection = has_selection,
+            connecting = self.connecting_from.is_some(),
+            body_drag = self.arrow_body.is_some(),
+            endpoint_drag = self.arrow_edit.is_some()
+        );
     }
 
     /// 绘制一帧并处理输入。
     pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session, toolbar: &mut Toolbar) {
+        self.observed_version = session.doc_version();
         if self.document_generation != session.document_generation() {
             self.document_generation = session.document_generation();
             self.cancel_drag_drafts();
@@ -463,8 +530,11 @@ impl CanvasView {
             self.panning = true;
             self.shape_drag = None;
             self.dragging = None;
-            self.connecting_from = None;
             self.marquee = None;
+            if let Some(op) = self.connect_op.take() {
+                log_arrow_end(op, "connect", "cancelled", Some("pan_started"));
+            }
+            self.connecting_from = None;
             session.end_translation();
             self.pan(pointer_delta);
             repaint = true;
@@ -477,16 +547,24 @@ impl CanvasView {
         }
 
         if !matches!(toolbar.active, Tool::Select) {
+            // 切换离开选择工具时丢弃选择工具的草稿，但不影响连线工具自己的起点。
             self.shape_drag = None;
             self.resizing = None;
-            self.arrow_edit = None;
-            self.arrow_body = None;
+            if let Some(draft) = self.arrow_body.take() {
+                log_arrow_end(draft.op, "body_drag", "cancelled", Some("tool_changed"));
+            }
+            if let Some(draft) = self.arrow_edit.take() {
+                log_arrow_end(draft.op, "endpoint_drag", "cancelled", Some("tool_changed"));
+            }
             self.dragging = None;
             self.marquee = None;
             session.end_translation();
         }
         if !matches!(toolbar.active, Tool::Connect) {
             self.connecting_from = None;
+            if let Some(op) = self.connect_op.take() {
+                log_arrow_end(op, "connect", "cancelled", Some("tool_changed"));
+            }
         }
 
         let release_pointer = pointer_pos.or(self.last_pointer);
@@ -540,9 +618,11 @@ impl CanvasView {
                                 handle,
                                 start: (start_x, start_y),
                             });
-                        } else if let Some(draft) =
+                        } else if let Some(mut draft) =
                             self.arrow_endpoint_hit(session, origin, origin + press)
                         {
+                            draft.op = next_op();
+                            log_arrow_begin(draft.op, "endpoint_drag", toolbar.active);
                             self.arrow_edit = Some(draft);
                         } else {
                             match self.hit_test(session, start_x, start_y) {
@@ -557,15 +637,28 @@ impl CanvasView {
                                             Point::new(start_x, start_y),
                                             self.preferences.snap_radius / self.zoom,
                                         ));
-                                    } else if let Some(draft) = arrow_edit::BodyDraft::new(
+                                    } else if let Some(mut draft) = arrow_edit::BodyDraft::new(
                                         session.doc().elements(),
                                         id,
                                         Point::new(start_x, start_y),
                                     ) {
+                                        draft.op = next_op();
+                                        log_arrow_begin(draft.op, "body_drag", toolbar.active);
                                         self.arrow_body = Some(draft);
                                     } else {
                                         self.shape_drag = None;
                                         self.dragging = Some((id, start_x, start_y));
+                                        let op = next_op();
+                                        self.live_drag = Some((op, session.doc_version()));
+                                        tracing::event!(
+                                            target: "ui",
+                                            tracing::Level::INFO,
+                                            event = "translate.drag.begin",
+                                            op = op,
+                                            kind = "live_translate",
+                                            tool = toolbar.active.label(),
+                                            doc = session.doc_version().packed()
+                                        );
                                         session.begin_translation(id);
                                     }
                                     session.selection_mut().set(vec![id]);
@@ -586,6 +679,12 @@ impl CanvasView {
                             .shared_arrow_start(session, Point::new(start_x, start_y))
                             .map(|(start, _)| start)
                             .or_else(|| self.arrow_endpoint_at(session, start_x, start_y, None));
+                        if self.connecting_from.is_some() {
+                            self.connect_op = Some(next_op());
+                            if let Some(op) = self.connect_op {
+                                log_arrow_begin(op, "connect", toolbar.active);
+                            }
+                        }
                     }
                     Tool::Place(kind) if !self.cancel_placement_until_release => {
                         if self.placement.is_none() {
@@ -715,6 +814,32 @@ impl CanvasView {
                 }
                 self.placement_moved = false;
                 self.dragging = None;
+                if let Some((op, before)) = self.live_drag.take() {
+                    let changed = session.doc_version() != before;
+                    if changed {
+                        tracing::event!(
+                            target: "ui",
+                            tracing::Level::INFO,
+                            event = "translate.drag.finished",
+                            op = op,
+                            kind = "live_translate",
+                            result = "committed",
+                            doc_before = before.packed(),
+                            doc = session.doc_version().packed()
+                        );
+                    } else {
+                        tracing::event!(
+                            target: "ui",
+                            tracing::Level::INFO,
+                            event = "translate.drag.finished",
+                            op = op,
+                            kind = "live_translate",
+                            result = "no_change",
+                            reason = "unchanged",
+                            doc = session.doc_version().packed()
+                        );
+                    }
+                }
                 if let Some(marquee) = self.marquee.take() {
                     // 框选结束：选中与框相交的全部元素。
                     let area = marquee.rect();
@@ -901,33 +1026,67 @@ impl CanvasView {
     }
 
     fn finish_arrow_drag(&mut self, session: &mut Session, toolbar: &mut Toolbar, pointer: Point) {
-        if let Some(start) = self.connecting_from.take()
-            && matches!(toolbar.active, Tool::Connect)
-            && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y, None)
-            && session.doc().elements().arrow_route(start, end).is_some()
-        {
-            let count = session.doc().elements().len();
-            session.execute(Command::AddArrow {
-                start,
-                end,
-                style: self.new_style.clone(),
-            });
-            if session.doc().elements().len() > count {
-                toolbar.active = Tool::Select;
+        if let Some(start) = self.connecting_from.take() {
+            let op = self.connect_op.take().unwrap_or_else(next_op);
+            let before = session.doc_version();
+            let mut result = "rejected";
+            let mut reason = Some("no_target");
+            if matches!(toolbar.active, Tool::Connect)
+                && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y, None)
+            {
+                if session.doc().elements().arrow_route(start, end).is_some() {
+                    let count = session.doc().elements().len();
+                    lineto_log::with_op(op, || {
+                        session.execute(Command::AddArrow {
+                            start,
+                            end,
+                            style: self.new_style.clone(),
+                        });
+                    });
+                    if session.doc().elements().len() > count {
+                        toolbar.active = Tool::Select;
+                        result = "committed";
+                        reason = None;
+                    } else {
+                        reason = Some("command_rejected");
+                    }
+                } else {
+                    reason = Some("invalid_arrow");
+                }
+            } else if !matches!(toolbar.active, Tool::Connect) {
+                reason = Some("tool_changed");
             }
+            log_arrow_end(op, "connect", result, reason);
+            let _ = before;
         }
         if let Some(mut draft) = self.arrow_body.take() {
             draft.update(session.doc().elements(), pointer);
+            let op = draft.op;
+            let mut result = "no_change";
+            let mut reason = Some("unchanged");
             if let Some((start, end)) = draft.endpoints {
-                session.execute(Command::SetArrowEndpoints {
-                    id: draft.id,
-                    start,
-                    end,
+                let before = session.doc_version();
+                lineto_log::with_op(op, || {
+                    session.execute(Command::SetArrowEndpoints {
+                        id: draft.id,
+                        start,
+                        end,
+                    });
                 });
+                if session.doc_version() != before {
+                    result = "committed";
+                    reason = None;
+                } else {
+                    reason = Some("command_rejected");
+                }
             }
+            log_arrow_end(op, "body_drag", result, reason);
         }
         if let Some(mut draft) = self.arrow_edit.take() {
             draft.update(self.edited_arrow_endpoint_at(session, pointer, draft.id));
+            let op = draft.op;
+            let mut result = "no_change";
+            let mut reason = Some("unchanged");
             if draft.valid
                 && session
                     .doc()
@@ -937,12 +1096,24 @@ impl CanvasView {
                 && matches!(session.doc().elements().get(draft.id).map(|e| &e.kind),
                     Some(ElementKind::Arrow { start, end, .. }) if (*start, *end) == draft.original)
             {
-                session.execute(Command::SetArrowEndpoints {
-                    id: draft.id,
-                    start: draft.endpoints.0,
-                    end: draft.endpoints.1,
+                let before = session.doc_version();
+                lineto_log::with_op(op, || {
+                    session.execute(Command::SetArrowEndpoints {
+                        id: draft.id,
+                        start: draft.endpoints.0,
+                        end: draft.endpoints.1,
+                    });
                 });
+                if session.doc_version() != before {
+                    result = "committed";
+                    reason = None;
+                } else {
+                    reason = Some("command_rejected");
+                }
+            } else if !draft.valid {
+                reason = Some("invalid_arrow");
             }
+            log_arrow_end(op, "endpoint_drag", result, reason);
         }
     }
 
@@ -1121,7 +1292,54 @@ impl CanvasView {
             .map(|d| (d.id, d.endpoints))
     }
 
-    fn draw_elements(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
+    /// 记录实际提交绘制的文档版本。同一版本、同一预览状态和同一触发操作的重绘不重复记录。
+    fn log_render(&mut self, frame: u64, session: &Session, preview: bool) {
+        let version = session.doc_version();
+        let op = current_op().or_else(last_op);
+        let state = LoggedRender {
+            doc: version,
+            preview,
+            op,
+        };
+        if self.logged_render == Some(state) {
+            return;
+        }
+        self.logged_render = Some(state);
+        if preview {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::DEBUG,
+                event = "render.queued",
+                op = op,
+                frame = frame,
+                doc = version.packed(),
+                preview = true
+            );
+        } else {
+            tracing::event!(
+                target: "ui",
+                tracing::Level::INFO,
+                event = "render.queued",
+                op = op,
+                frame = frame,
+                doc = version.packed(),
+                preview = false
+            );
+        }
+    }
+
+    fn draw_elements(&mut self, painter: &egui::Painter, origin: Pos2, session: &Session) {
+        let preview = self.style_preview.is_some()
+            || self.resizing.is_some()
+            || self.shape_drag.is_some()
+            || self.arrow_edit.is_some()
+            || self.arrow_body.is_some()
+            || self.text_editor.is_open();
+        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
+        self.draw_elements_inner(painter, origin, session);
+    }
+
+    fn draw_elements_inner(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
         let mut preview;
         let doc = if self.style_preview.is_some()
             || self.resizing.is_some()
@@ -1351,6 +1569,41 @@ impl CanvasView {
             );
         }
         self.paint_arrow_route(painter, origin, &route, &self.new_style, None);
+    }
+}
+
+/// 箭头手势开始：分配的操作编号随草稿跨帧保留。
+fn log_arrow_begin(op: u64, kind: &'static str, tool: Tool) {
+    tracing::event!(
+        target: "ui",
+        tracing::Level::INFO,
+        event = "arrow.drag.begin",
+        op = op,
+        kind = kind,
+        tool = tool.label()
+    );
+}
+
+/// 箭头手势终态：每次手势只记一次。
+fn log_arrow_end(op: u64, kind: &'static str, result: &'static str, reason: Option<&'static str>) {
+    match result {
+        "committed" => tracing::event!(
+            target: "ui",
+            tracing::Level::INFO,
+            event = "arrow.drag.finished",
+            op = op,
+            kind = kind,
+            result = result
+        ),
+        _ => tracing::event!(
+            target: "ui",
+            tracing::Level::INFO,
+            event = "arrow.drag.finished",
+            op = op,
+            kind = kind,
+            result = result,
+            reason = reason
+        ),
     }
 }
 

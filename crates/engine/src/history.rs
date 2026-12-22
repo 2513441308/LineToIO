@@ -43,7 +43,8 @@ impl History {
         self.revision = self.last_revision;
     }
 
-    pub(crate) fn revision(&self) -> u64 {
+    /// 当前修订号。新建或打开文档会换代，撤销会回到旧修订号，记录时要和文档代一起看。
+    pub fn revision(&self) -> u64 {
         self.revision
     }
 

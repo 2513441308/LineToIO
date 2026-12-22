@@ -427,7 +427,7 @@ fn transparent_selected_shape_preserves_its_stroke_and_hit_area() {
     let ctx = egui::Context::default();
     let mut session = Session::new();
     let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
-    let view = CanvasView::new();
+    let mut view = CanvasView::new();
     assert_eq!(view.hit_test(&session, 170.0, 132.0), Some(id));
     let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
         view.draw_elements(ui.painter(), Pos2::ZERO, &session)
@@ -2325,7 +2325,7 @@ fn arrow_line_width_and_head_size_are_visibly_different() {
             ..Style::default()
         },
     });
-    let view = CanvasView::new();
+    let mut view = CanvasView::new();
     let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
         view.draw_elements(ui.painter(), Pos2::ZERO, &session);
     });

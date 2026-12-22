@@ -17,6 +17,9 @@ lineto-render = { path = "crates/render" }
 lineto-io = { path = "crates/io" }
 lineto-engine = { path = "crates/engine" }
 lineto-ui = { path = "crates/ui" }
+lineto-log = { path = "crates/log" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 
 [profile.dev]
 opt-level = 1

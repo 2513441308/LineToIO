@@ -1,5 +1,7 @@
 //! LineToIO 桌面程序入口。
 
+mod log;
+
 use lineto_ui::LineToIoApp;
 
 /// 窗口图标：与嵌进 exe 的图标同源，直接从 PNG 解码。
@@ -9,6 +11,16 @@ fn icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    let _log = log::init();
+    tracing::event!(
+        target: "app",
+        tracing::Level::INFO,
+        event = "app.startup",
+        format = match std::env::var("LINETO_LOG_FORMAT").as_deref() {
+            Ok("json") => "json",
+            _ => "text",
+        }
+    );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 720.0])
         .with_min_inner_size([640.0, 400.0])
@@ -21,7 +33,7 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "LineToIO",
         options,
         Box::new(|cc| {
@@ -31,11 +43,30 @@ fn main() -> eframe::Result<()> {
                 // Viewport 的 with_icon 只设置标题栏小图标；任务栏用 exe 的 ICO 资源。
                 match winit::window::Icon::from_resource(1, None) {
                     Ok(icon) => window.set_taskbar_icon(Some(icon)),
-                    Err(error) => eprintln!("加载 LineToIO 任务栏图标失败：{error}"),
+                    Err(_) => {
+                        tracing::event!(
+                            target: "app",
+                            tracing::Level::WARN,
+                            event = "app.icon_fallback",
+                            result = "fallback",
+                            reason = "icon_resource_unavailable"
+                        );
+                        eprintln!("加载 LineToIO 任务栏图标失败，已回退默认图标");
+                    }
                 }
             }
             let _ = cc;
             Ok(Box::new(LineToIoApp::with_user_settings()))
         }),
-    )
+    );
+    if result.is_err() {
+        tracing::event!(
+            target: "app",
+            tracing::Level::ERROR,
+            event = "app.window_failed",
+            result = "failed",
+            reason = "window_start_failed"
+        );
+    }
+    result
 }

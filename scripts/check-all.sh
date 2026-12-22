@@ -57,6 +57,7 @@ package_name() {
 # 当前 workspace 的直接下游关系；新增 crate 或依赖变更时需同步维护。
 direct_dependents() {
   case "$1" in
+    lineto-log)    echo "lineto-engine lineto-ui lineto" ;;
     lineto-geom)   echo "lineto-doc lineto-render lineto-io lineto-engine lineto-ui lineto" ;;
     lineto-doc)    echo "lineto-render lineto-io lineto-engine lineto-ui lineto" ;;
     lineto-render) echo "lineto-io lineto-engine lineto-ui lineto" ;;

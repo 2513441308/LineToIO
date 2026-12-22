@@ -16,6 +16,23 @@ pub enum Tool {
     Connect,
 }
 
+impl Tool {
+    /// 工具的稳定标识，用于日志的 `tool` 字段。
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "select",
+            Tool::Place(ShapeKind::Rect) => "place_rect",
+            Tool::Place(ShapeKind::RoundedRect) => "place_rounded_rect",
+            Tool::Place(ShapeKind::Terminator) => "place_terminator",
+            Tool::Place(ShapeKind::Diamond) => "place_diamond",
+            Tool::Place(ShapeKind::Circle) => "place_circle",
+            Tool::Place(ShapeKind::Ellipse) => "place_ellipse",
+            Tool::Text => "text",
+            Tool::Connect => "connect",
+        }
+    }
+}
+
 /// 形状的中文名，工具栏、菜单和属性面板共用同一份映射。
 pub(crate) fn shape_label(kind: ShapeKind) -> &'static str {
     match kind {

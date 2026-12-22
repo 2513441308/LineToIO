@@ -1,6 +1,7 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
 use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind};
+use lineto_log::{DocVersion, current_op, with_new_op};
 
 use crate::{Command, History};
 
@@ -76,6 +77,18 @@ impl Session {
         self.saved_revision = self.history.revision();
         self.document_generation += 1;
         self.selection.clear();
+        let version = self.doc_version();
+        tracing::event!(
+            target: "engine",
+            tracing::Level::INFO,
+            event = "session.loaded",
+            doc = version.packed()
+        );
+    }
+
+    /// 当前文档版本：代数与修订号必须一起看。
+    pub fn doc_version(&self) -> DocVersion {
+        DocVersion::new(self.document_generation, self.history.revision())
     }
 
     /// 会话替换文档后，旧画布手势不能再提交给同编号的对象。
@@ -103,6 +116,13 @@ impl Session {
     pub fn mark_saved(&mut self) {
         self.saved_revision = self.history.revision();
         self.end_translation();
+        let version = self.doc_version();
+        tracing::event!(
+            target: "engine",
+            tracing::Level::INFO,
+            event = "session.mark_saved",
+            doc = version.packed()
+        );
     }
 
     /// 开始单个形状的拖动。首次有效位移才记录快照；未移动不影响重做。
@@ -139,7 +159,16 @@ impl Session {
     }
 
     /// 执行命令。有效修改前自动记录快照；拖动中的位移共享首次快照。
+    ///
+    /// 每次调用记录一条 `command.finished`：成功且修订号变化为 INFO，
+    /// 合并拖动、无变化或拒绝为 DEBUG，拒绝原因使用固定原因码。
     pub fn execute(&mut self, command: Command) {
+        if current_op().is_none() {
+            with_new_op(|_| self.execute(command));
+            return;
+        }
+        let before = self.doc_version();
+        let name = command.name();
         let grouped = matches!((&self.translation, &command),
             (Some(translation), Command::Translate { ids, .. }) if ids.as_slice() == [translation.id]);
         if !grouped {
@@ -152,21 +181,25 @@ impl Session {
             snap_threshold,
         } = &command
         {
-            self.execute_translate_shape_and_snap(*shape_id, *dx, *dy, *snap_threshold);
+            let outcome =
+                self.execute_translate_shape_and_snap(*shape_id, *dx, *dy, *snap_threshold);
+            self.log_command(name, before, outcome);
             return;
         }
         if let Command::Paste { elements, dx, dy } = command {
-            self.paste(elements, dx, dy);
+            let outcome = self.paste(elements, dx, dy);
+            self.log_command(name, before, outcome);
             return;
         }
-        if !self.changes_document(&command) {
+        if let Err(reason) = self.classify(&command) {
+            self.log_command(name, before, Err(reason));
             return;
         }
-        if !self
+        let merged = self
             .translation
             .as_ref()
-            .is_some_and(|translation| translation.recorded)
-        {
+            .is_some_and(|translation| translation.recorded);
+        if !merged {
             self.history.record(self.doc.clone());
             if let Some(translation) = &mut self.translation {
                 translation.recorded = true;
@@ -314,6 +347,30 @@ impl Session {
             }
             Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => {}
         }
+        // 命令实际应用后再记录，保证事件时间顺序与文档变更一致。
+        let after = self.doc_version();
+        if merged {
+            tracing::event!(
+                target: "engine",
+                tracing::Level::DEBUG,
+                event = "command.finished",
+                command = name,
+                result = "applied",
+                reason = "merged",
+                doc_before = before.packed(),
+                doc = after.packed()
+            );
+        } else {
+            tracing::event!(
+                target: "engine",
+                tracing::Level::INFO,
+                event = "command.finished",
+                command = name,
+                result = "applied",
+                doc_before = before.packed(),
+                doc = after.packed()
+            );
+        }
     }
 
     /// 复合命令专用路径：校验、规划、临时文档应用、最终校验全部通过后一次记录并替换。
@@ -323,10 +380,10 @@ impl Session {
         dx: f64,
         dy: f64,
         snap_threshold: f64,
-    ) {
+    ) -> Result<(), &'static str> {
         if !dx.is_finite() || !dy.is_finite() || !snap_threshold.is_finite() || snap_threshold < 0.0
         {
-            return;
+            return Err("invalid_parameters");
         }
         let Some(original_bounds) =
             self.doc
@@ -337,34 +394,65 @@ impl Session {
                     _ => None,
                 })
         else {
-            return;
+            return Err("missing_target");
         };
         let final_bounds = offset_rect(original_bounds, dx, dy);
         if final_bounds == original_bounds {
-            return;
+            return Err("unchanged");
         }
         let Some(plan) =
             crate::snap::plan_reverse_snap(&self.doc, shape_id, final_bounds, snap_threshold)
         else {
-            return;
+            return Err("invalid_plan");
         };
         let mut final_doc = self.doc.clone();
         let Some(element) = final_doc.elements_mut().get_mut(shape_id) else {
-            return;
+            return Err("missing_target");
         };
         let lineto_doc::ElementKind::Shape { bounds, .. } = &mut element.kind else {
-            return;
+            return Err("missing_target");
         };
         *bounds = final_bounds;
         if !crate::snap::apply_plan(&mut final_doc, &plan) {
-            return;
+            return Err("apply_failed");
         }
         let affected = plan.affected_arrows();
         if !crate::snap::validate_affected_arrows(&final_doc, &affected) {
-            return;
+            return Err("invalid_arrow");
         }
         self.history.record(self.doc.clone());
         self.doc = final_doc;
+        Ok(())
+    }
+
+    fn log_command(
+        &self,
+        name: &'static str,
+        before: DocVersion,
+        outcome: Result<(), &'static str>,
+    ) {
+        let after = self.doc_version();
+        match outcome {
+            Ok(()) => tracing::event!(
+                target: "engine",
+                tracing::Level::INFO,
+                event = "command.finished",
+                command = name,
+                result = "applied",
+                doc_before = before.packed(),
+                doc = after.packed()
+            ),
+            Err(reason) => tracing::event!(
+                target: "engine",
+                tracing::Level::DEBUG,
+                event = "command.finished",
+                command = name,
+                result = "rejected",
+                reason = reason,
+                doc_before = before.packed(),
+                doc = after.packed()
+            ),
+        }
     }
 
     fn add_arrow(
@@ -393,55 +481,161 @@ impl Session {
     }
 
     /// 只有真正改变文档的命令才能消耗历史、使重做失效。
-    fn changes_document(&self, command: &Command) -> bool {
+    /// 拒绝时返回固定原因码：同值、无目标、类型不符、几何/参数无效或非法箭头。
+    fn classify(&self, command: &Command) -> Result<(), &'static str> {
         use lineto_doc::ElementKind;
         match command {
-            Command::AddShape { .. } => true,
+            Command::AddShape { .. } => Ok(()),
             Command::AddText { bounds, text, .. } => {
-                !text.trim().is_empty()
-                    && [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
-                        .iter()
-                        .all(|v| v.is_finite())
-                    && bounds.width() > 0.0
-                    && bounds.height() > 0.0
-            }
-            Command::Resize { id, bounds } => {
-                [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+                if text.trim().is_empty() {
+                    return Err("empty_text");
+                }
+                if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
                     .iter()
                     .all(|v| v.is_finite())
-                    && bounds.width() >= 32.0
-                    && bounds.height() >= 32.0
-                    && matches!(self.doc.elements().get(*id).map(|e|&e.kind), Some(ElementKind::Shape{bounds:old,..}) if old != bounds)
+                    || bounds.width() <= 0.0
+                    || bounds.height() <= 0.0
+                {
+                    return Err("invalid_geometry");
+                }
+                Ok(())
             }
-            Command::SetStyle { id, style } => self
+            Command::Resize { id, bounds } => {
+                if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || bounds.width() < 32.0
+                    || bounds.height() < 32.0
+                {
+                    return Err("invalid_geometry");
+                }
+                match self.doc.elements().get(*id).map(|e| &e.kind) {
+                    None => Err("missing_target"),
+                    Some(ElementKind::Shape { bounds: old, .. }) if old == bounds => {
+                        Err("unchanged")
+                    }
+                    Some(ElementKind::Shape { .. }) => Ok(()),
+                    Some(_) => Err("wrong_kind"),
+                }
+            }
+            Command::SetStyle { id, style } => match self.doc.elements().get(*id) {
+                None => Err("missing_target"),
+                Some(e) if e.style == *style => Err("unchanged"),
+                Some(_) => Ok(()),
+            },
+            Command::AddArrow { start, end, .. } => self
                 .doc
                 .elements()
-                .get(*id)
-                .is_some_and(|e| e.style != *style),
-            Command::AddArrow{start,end,..}=>self.doc.elements().valid_arrow(*start,*end),
-            Command::SetArrowEndpoints{id,start,end}=>self.doc.elements().valid_arrow(*start,*end)&&matches!(self.doc.elements().get(*id).map(|e|&e.kind),Some(ElementKind::Arrow{start:a,end:b,..}) if a!=start||b!=end),
-            Command::Connect { from, to, .. } => self.doc.elements().valid_arrow(ArrowEndpoint::Bound(*from), ArrowEndpoint::Bound(*to)),
+                .valid_arrow(*start, *end)
+                .then_some(())
+                .ok_or("invalid_arrow"),
+            Command::SetArrowEndpoints { id, start, end } => {
+                if !self.doc.elements().valid_arrow(*start, *end) {
+                    return Err("invalid_arrow");
+                }
+                match self.doc.elements().get(*id).map(|e| &e.kind) {
+                    None => Err("missing_target"),
+                    Some(ElementKind::Arrow {
+                        start: a, end: b, ..
+                    }) if a != start || b != end => Ok(()),
+                    Some(ElementKind::Arrow { .. }) => Err("unchanged"),
+                    Some(_) => Err("wrong_kind"),
+                }
+            }
+            Command::Connect { from, to, .. } => self
+                .doc
+                .elements()
+                .valid_arrow(ArrowEndpoint::Bound(*from), ArrowEndpoint::Bound(*to))
+                .then_some(())
+                .ok_or("invalid_arrow"),
             Command::EditText {
                 id,
                 text,
                 text_runs,
                 style,
-            } => self.doc.elements().get(*id).is_some_and(|e|
-                matches!(&e.kind,ElementKind::Shape{text:existing,text_runs:runs,..}|ElementKind::Text{text:existing,text_runs:runs,..}
-                    if existing != text || runs != text_runs || e.style != *style)),
-            Command::SetText { id, text } => matches!(
-                self.doc.elements().get(*id).map(|e| &e.kind),
-                Some(ElementKind::Shape { text: existing, .. } | ElementKind::Text {text:existing,..}) if existing != text
-            ),
-            Command::Delete { ids } => ids.iter().any(|id| self.doc.elements().get(*id).is_some()),
-            Command::Translate{ids,dx,dy}=>dx.is_finite()&&dy.is_finite()&&ids.iter().any(|id|{
-                match self.doc.elements().get(*id).map(|e|&e.kind){
-                    Some(ElementKind::Shape{bounds,..}|ElementKind::Text{bounds,..})=>bounds.min_x+dx!=bounds.min_x||bounds.min_y+dy!=bounds.min_y||bounds.max_x+dx!=bounds.max_x||bounds.max_y+dy!=bounds.max_y,
-                    Some(ElementKind::Arrow{start,end,..})=>start.translated(*dx,*dy)!=*start||end.translated(*dx,*dy)!=*end,
-                    None=>false,
+            } => match self.doc.elements().get(*id) {
+                None => Err("missing_target"),
+                Some(e) => match &e.kind {
+                    ElementKind::Shape {
+                        text: existing,
+                        text_runs: runs,
+                        ..
+                    }
+                    | ElementKind::Text {
+                        text: existing,
+                        text_runs: runs,
+                        ..
+                    } => {
+                        if existing != text || runs != text_runs || e.style != *style {
+                            Ok(())
+                        } else {
+                            Err("unchanged")
+                        }
+                    }
+                    _ => Err("wrong_kind"),
+                },
+            },
+            Command::SetText { id, text } => match self.doc.elements().get(*id) {
+                None => Err("missing_target"),
+                Some(e) => match &e.kind {
+                    ElementKind::Shape { text: existing, .. }
+                    | ElementKind::Text { text: existing, .. } => {
+                        if existing != text {
+                            Ok(())
+                        } else {
+                            Err("unchanged")
+                        }
+                    }
+                    _ => Err("wrong_kind"),
+                },
+            },
+            Command::Delete { ids } => {
+                if ids.iter().any(|id| self.doc.elements().get(*id).is_some()) {
+                    Ok(())
+                } else {
+                    Err("missing_target")
                 }
-            }),
-            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => false,
+            }
+            Command::Translate { ids, dx, dy } => {
+                if !dx.is_finite() || !dy.is_finite() {
+                    return Err("invalid_parameters");
+                }
+                if ids.is_empty() {
+                    return Err("missing_target");
+                }
+                let mut found = false;
+                for id in ids {
+                    match self.doc.elements().get(*id).map(|e| &e.kind) {
+                        Some(
+                            ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. },
+                        ) => {
+                            found = true;
+                            if bounds.min_x + dx != bounds.min_x
+                                || bounds.min_y + dy != bounds.min_y
+                                || bounds.max_x + dx != bounds.max_x
+                                || bounds.max_y + dy != bounds.max_y
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Some(ElementKind::Arrow { start, end, .. }) => {
+                            found = true;
+                            if start.translated(*dx, *dy) != *start
+                                || end.translated(*dx, *dy) != *end
+                            {
+                                return Ok(());
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if found {
+                    Err("unchanged")
+                } else {
+                    Err("missing_target")
+                }
+            }
+            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => Err("unsupported"),
         }
     }
 
@@ -472,17 +666,20 @@ impl Session {
     }
 
     /// 先在临时文档中重绑并验证整个选区，成功后才替换画布和选择。
-    fn paste(&mut self, elements: Vec<Element>, dx: f64, dy: f64) {
+    fn paste(&mut self, elements: Vec<Element>, dx: f64, dy: f64) -> Result<(), &'static str> {
         use std::collections::HashMap;
 
-        if elements.is_empty() || !dx.is_finite() || !dy.is_finite() {
-            return;
+        if elements.is_empty() {
+            return Err("empty_selection");
+        }
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err("invalid_parameters");
         }
         let mut next = self.doc.clone();
         let mut remap = HashMap::with_capacity(elements.len());
         for element in &elements {
             if remap.insert(element.id, next.alloc_id()).is_some() {
-                return;
+                return Err("duplicate_id");
             }
         }
         let place = |endpoint| match endpoint {
@@ -502,12 +699,12 @@ impl Session {
                         .into_iter()
                         .all(f64::is_finite)
                     {
-                        return;
+                        return Err("invalid_geometry");
                     }
                 }
                 ElementKind::Arrow { start, end, .. } => {
                     let (Some(a), Some(b)) = (place(*start), place(*end)) else {
-                        return;
+                        return Err("invalid_geometry");
                     };
                     (*start, *end) = (a, b);
                 }
@@ -522,26 +719,69 @@ impl Session {
             if let Some(ElementKind::Arrow { start, end, .. }) = store.get(*id).map(|e| &e.kind)
                 && !store.valid_arrow_structure(*start, *end)
             {
-                return;
+                return Err("invalid_arrow");
             }
         }
         self.history.record(std::mem::replace(&mut self.doc, next));
         self.selection.set(ids);
+        Ok(())
     }
 
     pub fn undo(&mut self) {
+        if current_op().is_none() {
+            with_new_op(|_| self.undo());
+            return;
+        }
+        let before = self.doc_version();
         self.end_translation();
-        if let Some(previous) = self.history.undo(&self.doc) {
+        let applied = if let Some(previous) = self.history.undo(&self.doc) {
             self.doc = previous;
             self.selection.clear();
-        }
+            true
+        } else {
+            false
+        };
+        self.log_history("history.undo.finished", before, applied);
     }
 
     pub fn redo(&mut self) {
+        if current_op().is_none() {
+            with_new_op(|_| self.redo());
+            return;
+        }
+        let before = self.doc_version();
         self.end_translation();
-        if let Some(next) = self.history.redo(&self.doc) {
+        let applied = if let Some(next) = self.history.redo(&self.doc) {
             self.doc = next;
             self.selection.clear();
+            true
+        } else {
+            false
+        };
+        self.log_history("history.redo.finished", before, applied);
+    }
+
+    fn log_history(&self, event: &'static str, before: DocVersion, applied: bool) {
+        let after = self.doc_version();
+        if applied {
+            tracing::event!(
+                target: "engine",
+                tracing::Level::INFO,
+                event = event,
+                result = "applied",
+                doc_before = before.packed(),
+                doc = after.packed()
+            );
+        } else {
+            tracing::event!(
+                target: "engine",
+                tracing::Level::DEBUG,
+                event = event,
+                result = "empty",
+                reason = "nothing_to_apply",
+                doc_before = before.packed(),
+                doc = after.packed()
+            );
         }
     }
 }

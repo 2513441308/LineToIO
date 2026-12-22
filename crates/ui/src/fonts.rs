@@ -479,6 +479,8 @@ fn font_id_for_weight(
 struct LoadTask {
     family: FontFamily,
     bold: bool,
+    /// 真正入队时分配的任务号，随队列、工作线程和回执传递；重复请求与缓存命中不分配。
+    task_id: u64,
 }
 
 type Receiver<T> = std::sync::mpsc::Receiver<T>;
@@ -495,9 +497,9 @@ pub(crate) struct FontLoader {
     bundled_count: usize,
     index: HashMap<String, usize>,
     aliases: Aliases,
-    discovery: Option<Receiver<Vec<catalog::Entry>>>,
+    discovery: Option<(u64, Receiver<Vec<catalog::Entry>>, std::time::Instant)>,
     failed: HashSet<LoadTask>,
-    reading: Option<(LoadTask, Receiver<FontRead>)>,
+    reading: Option<(LoadTask, Receiver<FontRead>, std::time::Instant)>,
     wanted: VecDeque<LoadTask>,
     missing_assets: Option<String>,
     pub warning: Option<String>,
@@ -565,6 +567,7 @@ impl FontLoader {
                     loader.failed.insert(LoadTask {
                         family: FontFamily::Installed(BASE.into()),
                         bold: false,
+                        task_id: 0,
                     });
                 }
             }
@@ -583,17 +586,37 @@ impl FontLoader {
         if dirs.is_empty() {
             return;
         }
+        let task_id = lineto_log::next_task();
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let started = std::time::Instant::now();
+        tracing::event!(
+            target: "ui",
+            tracing::Level::DEBUG,
+            event = "font.discovery.begin",
+            task = task_id,
+            source = "system_dirs"
+        );
         let worker = std::thread::Builder::new()
             .name("font-catalog".into())
             .spawn(move || {
-                if sender.send(catalog::discover(&dirs)).is_ok() {
+                let entries = catalog::discover(&dirs);
+                if sender.send(entries).is_ok() {
                     ctx.request_repaint();
                 }
             });
-        if worker.is_ok() {
-            self.discovery = Some(receiver);
+        match worker {
+            Ok(_) => self.discovery = Some((task_id, receiver, started)),
+            Err(_) => {
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::WARN,
+                    event = "font.discovery.finished",
+                    task = task_id,
+                    result = "failed",
+                    reason = "spawn_failed"
+                );
+            }
         }
     }
 
@@ -680,7 +703,7 @@ impl FontLoader {
     }
 
     pub fn pending(&self) -> Option<&FontFamily> {
-        self.reading.as_ref().map(|(task, _)| &task.family)
+        self.reading.as_ref().map(|(task, _, _)| &task.family)
     }
 
     pub fn discovering(&self) -> bool {
@@ -703,6 +726,7 @@ impl FontLoader {
                 !self.failed.contains(&LoadTask {
                     family: entry.family.clone(),
                     bold: false,
+                    task_id: 0,
                 })
             })
             .or_else(|| self.entry(fallback(family)))
@@ -717,25 +741,48 @@ impl FontLoader {
         if bold && entry.bold.is_none() {
             return;
         }
-        let task = LoadTask {
+        let probe = LoadTask {
             family: entry.family.clone(),
             bold,
+            task_id: 0,
         };
-        if self.done(&task)
+        // 缓存命中、已失败或已在队列/读取中的同一字面不重复入队，也不分配任务号。
+        if self.done(&probe)
+            || self.reading.as_ref().is_some_and(|(current, _, _)| {
+                current.family == probe.family && current.bold == probe.bold
+            })
             || self
-                .reading
-                .as_ref()
-                .is_some_and(|(current, _)| current == &task)
-            || self.wanted.contains(&task)
+                .wanted
+                .iter()
+                .any(|queued| queued.family == probe.family && queued.bold == probe.bold)
         {
             return;
         }
+        let task = LoadTask {
+            task_id: lineto_log::next_task(),
+            ..probe
+        };
+        let source = if self.wanted.is_empty() && self.reading.is_none() {
+            "immediate"
+        } else {
+            "queued"
+        };
+        tracing::event!(
+            target: "ui",
+            tracing::Level::DEBUG,
+            event = "font.task.enqueued",
+            task = task.task_id,
+            source = source,
+            bold = bold
+        );
         self.wanted.push_back(task);
         self.pump(ctx);
     }
 
     fn done(&self, task: &LoadTask) -> bool {
-        self.failed.contains(task)
+        self.failed
+            .iter()
+            .any(|failed| failed.family == task.family && failed.bold == task.bold)
             || self
                 .definitions
                 .font_data
@@ -793,23 +840,35 @@ impl FontLoader {
             };
             let (sender, receiver) = std::sync::mpsc::channel();
             let next_frame = ctx.clone();
+            let task_id = task.task_id;
+            let started = std::time::Instant::now();
             match std::thread::Builder::new()
                 .name("font-face".into())
                 .spawn(move || {
-                    let result = face
-                        .load()
-                        .map_err(|e| format!("字体读取失败：{}：{e}", face.path.display()));
+                    let result = face.load().map_err(|e| {
+                        // 原始错误可能带字体路径，不进入日志；界面提示仍保留原消息。
+                        format!("字体读取失败：{}：{e}", face.path.display())
+                    });
                     if sender.send(result).is_ok() {
                         next_frame.request_repaint();
                     }
                 }) {
                 Ok(_) => {
-                    self.reading = Some((task, receiver));
+                    let _ = task_id;
+                    self.reading = Some((task, receiver, started));
                     break;
                 }
-                Err(error) => {
+                Err(_) => {
+                    tracing::event!(
+                        target: "ui",
+                        tracing::Level::WARN,
+                        event = "font.task.finished",
+                        task = task.task_id,
+                        result = "failed",
+                        reason = "spawn_failed"
+                    );
                     self.failed.insert(task);
-                    self.warning = Some(format!("无法启动字体加载：{error}"));
+                    self.warning = Some("无法启动字体加载：线程创建失败".to_owned());
                 }
             }
         }
@@ -819,27 +878,70 @@ impl FontLoader {
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         use std::sync::mpsc::TryRecvError;
         let mut changed = false;
-        if let Some(receiver) = &self.discovery {
-            match receiver.try_recv() {
+        if let Some((task_id, receiver, started)) = &self.discovery {
+            let task_id = *task_id;
+            let started = *started;
+            let finished = match receiver.try_recv() {
                 Ok(entries) => {
                     self.discovery = None;
                     let before = self.entries.len();
                     self.merge(entries, ctx);
                     changed = before != self.entries.len();
+                    Some(("ok", None, self.entries.len() as u64))
                 }
-                Err(TryRecvError::Disconnected) => self.discovery = None,
-                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.discovery = None;
+                    Some(("failed", Some("channel_disconnected"), 0))
+                }
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some((result, reason, count)) = finished {
+                let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                tracing::event!(
+                    target: "ui",
+                    tracing::Level::DEBUG,
+                    event = "font.discovery.finished",
+                    task = task_id,
+                    result = result,
+                    reason = reason,
+                    count = count,
+                    duration_us = duration_us
+                );
             }
         }
-        if let Some((task, receiver)) = &self.reading {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Disconnected) => Some(Err("字体加载任务未返回数据".into())),
-                Err(TryRecvError::Empty) => None,
+        if let Some((task, receiver, started)) = &self.reading {
+            let started = *started;
+            let (result, disconnected) = match receiver.try_recv() {
+                Ok(result) => (Some(result), false),
+                Err(TryRecvError::Disconnected) => {
+                    (Some(Err("字体加载任务未返回数据".into())), true)
+                }
+                Err(TryRecvError::Empty) => (None, false),
             };
             if let Some(result) = result {
                 let task = task.clone();
                 self.reading = None;
+                // 回执在界面线程记录：成功 DEBUG、失败 WARN，沿用入队时的任务号。
+                let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                match &result {
+                    Ok(_) => tracing::event!(
+                        target: "ui",
+                        tracing::Level::DEBUG,
+                        event = "font.task.finished",
+                        task = task.task_id,
+                        result = "ok",
+                        duration_us = duration_us
+                    ),
+                    Err(_) => tracing::event!(
+                        target: "ui",
+                        tracing::Level::WARN,
+                        event = "font.task.finished",
+                        task = task.task_id,
+                        result = "failed",
+                        reason = if disconnected { "channel_disconnected" } else { "read_failed" },
+                        duration_us = duration_us
+                    ),
+                }
                 match result {
                     Ok((data, symbol)) => {
                         use skrifa::MetadataProvider as _;
@@ -1345,10 +1447,12 @@ mod tests {
         }
         // 第一个立刻开始，第二个排队；同一时刻只有一个读取任务。
         assert_eq!(fonts.pending(), Some(&FontFamily::Installed(KAI.into())));
-        assert!(fonts.wanted.contains(&LoadTask {
-            family: FontFamily::Installed(SERIF.into()),
-            bold: false,
-        }));
+        assert!(
+            fonts
+                .wanted
+                .iter()
+                .any(|task| task.family == FontFamily::Installed(SERIF.into()) && !task.bold)
+        );
         for family in wanted {
             assert!(super::wait_loaded(&mut fonts, &ctx, family), "{family:?}");
         }
@@ -1360,6 +1464,64 @@ mod tests {
         assert!(fonts.pending().is_none());
         assert_eq!(fonts.loaded_bytes, bytes);
     }
+    #[test]
+    fn font_task_logging_assigns_one_id_per_enqueue_and_keeps_it_through_failure() {
+        let ctx = egui::Context::default();
+        let (mut loader, _) = lineto_log::capture(|| FontLoader::install(&ctx));
+        // 先把宋体路径改成不存在文件，验证读取失败时任务号与入队一致，且日志不含路径。
+        if let Some(&index) = loader.index.get(&catalog::normalized(SERIF)) {
+            loader.entries[index]
+                .regular
+                .path
+                .set_file_name("secret-font-path-not-logged.otf");
+        }
+        let (_, events) = lineto_log::capture(|| {
+            loader.request(&FontFamily::Song, &ctx);
+            // 同一字面的重复请求（排队中、读取中、失败后）都不应再次入队。
+            loader.request(&FontFamily::Song, &ctx);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while loader.pending().is_some() && std::time::Instant::now() < end {
+                loader.poll(&ctx);
+                loader.request(&FontFamily::Song, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            loader.request(&FontFamily::Song, &ctx);
+        });
+        let enqueued: Vec<_> = events
+            .iter()
+            .filter(|e| e.name() == Some("font.task.enqueued"))
+            .collect();
+        let finished: Vec<_> = events
+            .iter()
+            .filter(|e| e.name() == Some("font.task.finished"))
+            .collect();
+        assert_eq!(enqueued.len(), 1, "重复请求只入队一次：{events:?}");
+        assert_eq!(finished.len(), 1, "读取失败只记一次完成：{events:?}");
+        let task = enqueued[0].u64_field("task").unwrap_or(0);
+        assert_ne!(task, 0, "真正入队时分配任务号");
+        assert_eq!(
+            finished[0].u64_field("task"),
+            Some(task),
+            "回执沿用同一任务号"
+        );
+        assert_eq!(finished[0].str_field("result"), Some("failed"));
+        assert_eq!(finished[0].str_field("reason"), Some("read_failed"));
+        let rendered: String = events
+            .iter()
+            .flat_map(|e| {
+                [
+                    lineto_log::format_text(e, "t"),
+                    lineto_log::format_json(e, "t"),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !rendered.contains("secret-font-path-not-logged"),
+            "字体路径不得进入日志：{rendered}"
+        );
+    }
+
     #[test]
     fn failed_font_load_reports_error_and_does_not_retry_every_frame() {
         let ctx = egui::Context::default();
