@@ -115,7 +115,7 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
                 });
             }
             ElementKind::Arrow { start, end, label } => {
-                let Some(route) = doc.elements().arrow_route(*start, *end) else {
+                let Some(route) = doc.elements().arrow_route_for(element.id, *start, *end) else {
                     continue;
                 };
                 let (Some(&start), Some(&end)) = (route.first(), route.last()) else {

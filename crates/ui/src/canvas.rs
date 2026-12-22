@@ -56,6 +56,8 @@ pub struct CanvasView {
     pub(crate) style_preview: Option<(ElementId, Style)>,
     /// 正在拖拽连线的起点形状。
     connecting_from: Option<ArrowEndpoint>,
+    /// 复用既有箭头起点时，需要在提交新箭头时一并固定的旧箭头起点。
+    connect_shared_update: Option<(ElementId, ArrowEndpoint)>,
     /// 当前连线手势的操作编号，随草稿跨帧保留。
     connect_op: Option<u64>,
     arrow_edit: Option<arrow_edit::EndpointDraft>,
@@ -138,6 +140,7 @@ impl CanvasView {
             text_size: lineto_io::settings::TextPreset::default().size,
             style_preview: None,
             connecting_from: None,
+            connect_shared_update: None,
             connect_op: None,
             arrow_edit: None,
             arrow_body: None,
@@ -247,6 +250,7 @@ impl CanvasView {
             );
         }
         self.connecting_from = None;
+        self.connect_shared_update = None;
         self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
@@ -535,6 +539,7 @@ impl CanvasView {
                 log_arrow_end(op, "connect", "cancelled", Some("pan_started"));
             }
             self.connecting_from = None;
+            self.connect_shared_update = None;
             session.end_translation();
             self.pan(pointer_delta);
             repaint = true;
@@ -562,6 +567,7 @@ impl CanvasView {
         }
         if !matches!(toolbar.active, Tool::Connect) {
             self.connecting_from = None;
+            self.connect_shared_update = None;
             if let Some(op) = self.connect_op.take() {
                 log_arrow_end(op, "connect", "cancelled", Some("tool_changed"));
             }
@@ -675,10 +681,15 @@ impl CanvasView {
                         }
                     }
                     Tool::Connect if focused && !self.cancel_placement_until_release => {
-                        self.connecting_from = self
-                            .shared_arrow_start(session, Point::new(start_x, start_y))
-                            .map(|(start, _)| start)
-                            .or_else(|| self.arrow_endpoint_at(session, start_x, start_y, None));
+                        let shared = self.shared_arrow_start(session, Point::new(start_x, start_y));
+                        if let Some((start, _, update)) = shared {
+                            self.connecting_from = Some(start);
+                            self.connect_shared_update = update;
+                        } else {
+                            self.connecting_from =
+                                self.arrow_endpoint_at(session, start_x, start_y, None);
+                            self.connect_shared_update = None;
+                        }
                         if self.connecting_from.is_some() {
                             self.connect_op = Some(next_op());
                             if let Some(op) = self.connect_op {
@@ -704,7 +715,7 @@ impl CanvasView {
                         draft.update(endpoint);
                         let elements = session.doc().elements();
                         let (start, end) = draft.endpoints;
-                        draft.valid &= elements.valid_arrow(start, end);
+                        draft.valid &= elements.arrow_route_for(draft.id, start, end).is_some();
                     }
                     repaint = true;
                 } else if let Some(draft) = &mut self.arrow_body {
@@ -1034,6 +1045,7 @@ impl CanvasView {
     }
 
     fn finish_arrow_drag(&mut self, session: &mut Session, toolbar: &mut Toolbar, pointer: Point) {
+        let shared_update = self.connect_shared_update.take();
         if let Some(start) = self.connecting_from.take() {
             let op = self.connect_op.take().unwrap_or_else(next_op);
             let before = session.doc_version();
@@ -1045,11 +1057,20 @@ impl CanvasView {
                 if session.doc().elements().arrow_route(start, end).is_some() {
                     let count = session.doc().elements().len();
                     lineto_log::with_op(op, || {
-                        session.execute(Command::AddArrow {
-                            start,
-                            end,
-                            style: self.new_style.clone(),
-                        });
+                        if let Some((existing_id, _)) = shared_update {
+                            session.execute(Command::AddArrowWithSharedStart {
+                                existing_id,
+                                start,
+                                end,
+                                style: self.new_style.clone(),
+                            });
+                        } else {
+                            session.execute(Command::AddArrow {
+                                start,
+                                end,
+                                style: self.new_style.clone(),
+                            });
+                        }
                     });
                     if session.doc().elements().len() > count {
                         toolbar.active = Tool::Select;
@@ -1099,7 +1120,7 @@ impl CanvasView {
                 && session
                     .doc()
                     .elements()
-                    .arrow_route(draft.endpoints.0, draft.endpoints.1)
+                    .arrow_route_for(draft.id, draft.endpoints.0, draft.endpoints.1)
                     .is_some()
                 && matches!(session.doc().elements().get(draft.id).map(|e| &e.kind),
                     Some(ElementKind::Arrow { start, end, .. }) if (*start, *end) == draft.original)
@@ -1214,7 +1235,7 @@ impl CanvasView {
                     }
                 }
                 ElementKind::Arrow { start, end, .. } => {
-                    let Some(route) = elements.arrow_route(*start, *end) else {
+                    let Some(route) = elements.arrow_route_for(element.id, *start, *end) else {
                         continue;
                     };
                     if route.windows(2).any(|p| {

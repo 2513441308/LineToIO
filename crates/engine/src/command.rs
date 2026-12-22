@@ -46,6 +46,13 @@ pub enum Command {
         end: ArrowEndpoint,
         style: Style,
     },
+    /// 从既有箭头共享起点新增箭头，并把既有箭头起点统一为同一固定锚点。
+    AddArrowWithSharedStart {
+        existing_id: ElementId,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+        style: Style,
+    },
     /// 显式拖端点后一次提交；预览不写历史。
     SetArrowEndpoints {
         id: ElementId,
@@ -93,6 +100,7 @@ impl Command {
             Command::EditText { .. } => "edit_text",
             Command::Connect { .. } => "connect",
             Command::AddArrow { .. } => "add_arrow",
+            Command::AddArrowWithSharedStart { .. } => "add_arrow_with_shared_start",
             Command::SetArrowEndpoints { .. } => "set_arrow_endpoints",
             Command::Delete { .. } => "delete",
             Command::Translate { .. } => "translate",

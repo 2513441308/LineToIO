@@ -28,3 +28,4 @@
   - `2026-12-21-pre-merge-verification.md` 当前候选合入前验收、缺项及 PR 草稿
   - `2026-12-21-taskbar-arrow-drag.md` Windows 任务栏图标与箭头线身拖动
   - `2026-12-21-bundled-fonts.md` 系统字体与随包保底、字体滚轮及打包验证
+  - `2026-12-22-dynamic-shared-arrow-start.md` 箭头动态共享起点与普通 Fixed 身份隔离

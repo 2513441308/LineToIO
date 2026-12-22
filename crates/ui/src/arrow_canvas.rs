@@ -2,34 +2,39 @@
 use super::*;
 
 impl CanvasView {
-    /// 优先复用靠近指针的既有起点，而不建立箭头之间的依赖。
+    /// 优先复用靠近指针的既有起点，并让复用起点的两根箭头保持同一固定锚点。
     pub(super) fn shared_arrow_start(
         &self,
         session: &Session,
         point: Point,
-    ) -> Option<(ArrowEndpoint, Point)> {
+    ) -> Option<(ArrowEndpoint, Point, Option<(ElementId, ArrowEndpoint)>)> {
         let elements = session.doc().elements();
         let radius = 8.0 / self.zoom;
-        let mut best = None::<(f64, ArrowEndpoint, Point)>;
+        let mut best = None::<(
+            f64,
+            ArrowEndpoint,
+            Point,
+            Option<(ElementId, ArrowEndpoint)>,
+        )>;
         for element in elements.iter_rev() {
             let ElementKind::Arrow { start, end, .. } = element.kind else {
                 continue;
             };
             // 先以文档端点粗筛；只有可能命中时才计算绕行路线。
-            let Some((actual, _)) = elements.arrow_points(start, end) else {
+            let Some((actual, _)) = elements.arrow_points_for(element.id, start, end) else {
                 continue;
             };
             if actual.distance(point) > radius && start.binding().is_none() {
                 continue;
             }
             let Some(visible) = elements
-                .arrow_route(start, end)
+                .arrow_route_for(element.id, start, end)
                 .and_then(|route| route.first().copied())
             else {
                 continue;
             };
             let distance = visible.distance(point);
-            if distance > radius || best.is_some_and(|(old, ..)| distance >= old) {
+            if distance > radius || best.as_ref().is_some_and(|(old, ..)| distance >= *old) {
                 continue;
             }
             let shared = match start {
@@ -40,10 +45,11 @@ impl CanvasView {
                 other => Some(other),
             };
             if let Some(shared) = shared {
-                best = Some((distance, shared, visible));
+                let update = (shared != start).then_some((element.id, shared));
+                best = Some((distance, shared, visible, update));
             }
         }
-        best.map(|(_, endpoint, visible)| (endpoint, visible))
+        best.map(|(_, endpoint, visible, update)| (endpoint, visible, update))
     }
 
     pub(super) fn arrow_endpoint_at(
@@ -105,7 +111,7 @@ impl CanvasView {
         let local = pointer - origin;
         let (x, y) = self.to_doc(local.x as f64, local.y as f64);
         if self.connecting_from.is_none()
-            && let Some((_, point)) = self.shared_arrow_start(session, Point::new(x, y))
+            && let Some((_, point, _)) = self.shared_arrow_start(session, Point::new(x, y))
         {
             let (x, y) = self.to_screen(point.x, point.y);
             self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
@@ -148,7 +154,10 @@ impl CanvasView {
         if editing.binding().is_none() {
             return;
         }
-        if let Some(route) = session.doc().elements().arrow_route(start, end)
+        if let Some(route) = session
+            .doc()
+            .elements()
+            .arrow_route_for(draft.id, start, end)
             && let Some(p) = if draft.editing_start {
                 route.first()
             } else {
@@ -176,7 +185,7 @@ impl CanvasView {
         let ElementKind::Arrow { start, end, .. } = e.kind else {
             return None;
         };
-        let route = session.doc().elements().arrow_route(start, end)?;
+        let route = session.doc().elements().arrow_route_for(id, start, end)?;
         for (editing_start, p) in [(true, route.first()?), (false, route.last()?)] {
             let (x, y) = self.to_screen(p.x, p.y);
             let screen = origin + egui::vec2(x as f32, y as f32);
@@ -214,7 +223,7 @@ impl CanvasView {
             .arrow_preview()
             .filter(|(id, _)| *id == e.id)
             .map_or((start, end), |(_, endpoints)| endpoints);
-        let Some(route) = session.doc().elements().arrow_route(start, end) else {
+        let Some(route) = session.doc().elements().arrow_route_for(e.id, start, end) else {
             return;
         };
         for p in route.first().into_iter().chain(route.last()) {

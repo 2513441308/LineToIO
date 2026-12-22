@@ -4859,3 +4859,106 @@ fn full_chain_logging_open_failure_keeps_old_document() {
         "{text}"
     );
 }
+
+#[test]
+fn save_cancel_failure_preserve_shared_metadata_and_load_drops_runtime_relation_by_design()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, ShapeKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let add_rect = |app: &mut LineToIoApp, bounds: Rect| {
+        app.session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds,
+            style: Style::default(),
+        });
+        app.session.selection().ids()[0]
+    };
+    let source = add_rect(&mut app, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_rect(&mut app, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_rect(&mut app, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = app.session.selection().ids()[0];
+    app.session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = app.session.selection().ids()[0];
+    let assert_shared = |app: &LineToIoApp| -> Option<Point> {
+        let elements = app.session.doc().elements();
+        assert!(elements.arrow_start_is_shared(first));
+        assert!(elements.arrow_start_is_shared(second));
+        let route_start = |id| -> Option<Point> {
+            let ElementKind::Arrow { start, end, .. } = &elements.get(id)?.kind else {
+                return None;
+            };
+            elements.arrow_route_for(id, *start, *end)?.first().copied()
+        };
+        let left = route_start(first)?;
+        let right = route_start(second)?;
+        assert_eq!(left, right);
+        Some(left)
+    };
+    let initial = assert_shared(&app).ok_or("初始共享起点应可求")?;
+    assert_eq!(initial, Point::new(150.0, 0.0));
+
+    let cancelled = app.save_with_picker(&ctx, true, |_, _| None);
+    assert!(!cancelled);
+    assert!(app.file_path.is_none());
+    assert_eq!(assert_shared(&app), Some(initial));
+
+    let missing_parent =
+        std::env::temp_dir().join(format!("lineto-ui-missing-parent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing_parent);
+    let failed_path = missing_parent.join("shared-members.lto");
+    let failed = app.save_with_picker(&ctx, true, |_, _| Some(failed_path.clone()));
+    assert!(!failed);
+    assert!(app.file_path.is_none());
+    assert_eq!(assert_shared(&app), Some(initial));
+
+    let path = app_temp_save_path("shared-members");
+    app.file_path = Some(path.clone());
+    assert!(app.save(&ctx, false));
+    assert_eq!(assert_shared(&app), Some(initial));
+    let path_as = app_temp_save_path("shared-members-as");
+    assert!(app.save_with_picker(&ctx, true, |_, _| Some(path_as.clone())));
+    assert_eq!(app.file_path.as_deref(), Some(path_as.as_path()));
+    assert_eq!(assert_shared(&app), Some(initial));
+
+    // 保存不会破坏当前会话共享状态；按当前设计，重新加载后运行时共享关系不持久化。
+    app.open_with_picker(&ctx, || Some(path_as.clone()));
+    assert!(app.session.doc().elements().get(first).is_some());
+    assert!(app.session.doc().elements().get(second).is_some());
+    assert!(!app.session.doc().elements().arrow_start_is_shared(first));
+    assert!(!app.session.doc().elements().arrow_start_is_shared(second));
+    let loaded = app.session.doc().elements();
+    let Some(loaded_element) = loaded.get(first) else {
+        return Err("载入后应存在首根箭头".into());
+    };
+    let ElementKind::Arrow { start, end, .. } = &loaded_element.kind else {
+        return Err("载入元素应为箭头".into());
+    };
+    assert_eq!(
+        loaded
+            .arrow_route_for(first, *start, *end)
+            .and_then(|route| route.first().copied()),
+        Some(Point::new(200.0, 50.0)),
+        "重开文件后按普通 Fixed 静态方向显示"
+    );
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&path_as);
+    Ok(())
+}
