@@ -5,10 +5,6 @@ use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlig
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
-/// 字体预览列表最小高度：至少完整显示五项，其他候选在卡片内滚动。
-const FONT_LIST_MAX: f32 = 168.0;
-const FONT_ROW_HEIGHT: f32 = 30.0;
-
 pub(super) fn show(
     ui: &mut egui::Ui,
     style: &mut Style,
@@ -52,7 +48,7 @@ pub(super) fn show(
             .and_then(|s| s.font_size)
             .unwrap_or(style.font_size);
         let response = ui.add_sized(
-            [72.0, 32.0],
+            [ui.spacing().interact_size.x * 2.0, ui_style::CONTROL_HEIGHT],
             egui::DragValue::new(&mut size)
                 .range(8.0..=96.0)
                 .speed(1.0)
@@ -66,8 +62,9 @@ pub(super) fn show(
             }
         }
         // 三个快捷字号按钮平分剩余宽度，避免固定 40 宽把面板横向撑出滚动视口。
-        let width = ((ui.available_width() - 16.0) / 3.0).max(1.0);
-        for size in [14.0, 24.0, 36.0] {
+        let options = [14.0, 24.0, 36.0];
+        let width = ui_style::column_width(ui, options.len());
+        for size in options {
             if ui_style::button(
                 ui,
                 &format!("{size:.0}"),
@@ -76,7 +73,7 @@ pub(super) fn show(
                     .and_then(|s| s.font_size)
                     .unwrap_or(style.font_size)
                     == size,
-                egui::vec2(width, 32.0),
+                egui::vec2(width, ui_style::CONTROL_HEIGHT),
             )
             .clicked()
             {
@@ -92,17 +89,18 @@ pub(super) fn show(
     ui_style::section(ui, "对齐");
     ui.horizontal(|ui| {
         // 三枚对齐按钮平分当前可用宽度，窄视口下不再固定 66 宽造成横向溢出。
-        let width = ((ui.available_width() - 16.0) / 3.0).max(1.0);
-        for (value, label) in [
+        let options = [
             (TextAlign::Left, "左"),
             (TextAlign::Center, "居中"),
             (TextAlign::Right, "右"),
-        ] {
+        ];
+        let width = ui_style::column_width(ui, options.len());
+        for (value, label) in options {
             if ui_style::button(
                 ui,
                 label,
                 style.text_align == value,
-                egui::vec2(width, 32.0),
+                egui::vec2(width, ui_style::CONTROL_HEIGHT),
             )
             .clicked()
             {
@@ -116,15 +114,16 @@ pub(super) fn show(
 
 pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "描边粗细");
-    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (value, label) in [(1.0, "细"), (1.5, "标准"), (3.0, "粗")] {
+        let options = [(1.0, "细"), (1.5, "标准"), (3.0, "粗")];
+        let width = ui_style::column_width(ui, options.len());
+        for (value, label) in options {
             if ui_style::button(
                 ui,
                 label,
                 style.stroke_width == value,
-                egui::vec2(width, 32.0),
+                egui::vec2(width, ui_style::CONTROL_HEIGHT),
             )
             .clicked()
             {
@@ -136,16 +135,22 @@ pub(super) fn stroke_width(ui: &mut egui::Ui, style: &mut Style) {
 
 fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "箭头样式");
-    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (head, label) in [
+        let options = [
             (ArrowHead::None, "无头"),
             (ArrowHead::End, "有头"),
             (ArrowHead::Both, "双头"),
-        ] {
-            if ui_style::button(ui, label, style.arrow_head == head, egui::vec2(width, 32.0))
-                .clicked()
+        ];
+        let width = ui_style::column_width(ui, options.len());
+        for (head, label) in options {
+            if ui_style::button(
+                ui,
+                label,
+                style.arrow_head == head,
+                egui::vec2(width, ui_style::CONTROL_HEIGHT),
+            )
+            .clicked()
             {
                 style.arrow_head = head;
             }
@@ -155,19 +160,20 @@ fn arrow_head_buttons(ui: &mut egui::Ui, style: &mut Style) {
 
 fn stroke_style_buttons(ui: &mut egui::Ui, style: &mut Style) {
     ui_style::section(ui, "线型");
-    let width = ((ui.available_width() - 8.0) / 3.0).max(1.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (kind, label) in [
+        let options = [
             (StrokeStyle::Solid, "实线"),
             (StrokeStyle::Dashed, "虚线"),
             (StrokeStyle::Dotted, "点线"),
-        ] {
+        ];
+        let width = ui_style::column_width(ui, options.len());
+        for (kind, label) in options {
             if ui_style::button(
                 ui,
                 label,
                 style.stroke_style == kind,
-                egui::vec2(width, 32.0),
+                egui::vec2(width, ui_style::CONTROL_HEIGHT),
             )
             .clicked()
             {
@@ -315,14 +321,17 @@ fn font_picker(
         };
         let bundled_len = fonts.bundled.len();
         let row_count = bundled_len + system.len();
-        let row_stride = FONT_ROW_HEIGHT + ui.spacing().item_spacing.y;
+        let row_stride = ui_style::CONTROL_HEIGHT + ui.spacing().item_spacing.y;
+        // 取父滚动视口的比例，避免候选高度随滚动位置变化。
+        let list_height = (ui.clip_rect().height() * 0.5)
+            .max(row_stride)
+            .min(row_count.max(1) as f32 * row_stride);
         // 内层候选列表必须获得自己的最大矩形，否则会被外层滚动内容的
         // max_rect 截成很矮的视口，候选行滚到屏内后仍会被裁掉。
         // 纵向滚动区只处理垂直滚动：横向不随内容扩张，且内容宽度扣除滚动条占用，
         // 这样滚动区外框始终不超过分配宽度，不会把外层滚动内容反向撑大。
         let list_content_width = (width - ui_style::scroll_bar_width(ui.ctx())).max(1.0);
-        let list_rect =
-            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, FONT_LIST_MAX));
+        let list_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, list_height));
         let list_actual = ui
             .scope_builder(
                 egui::UiBuilder::new()
@@ -334,13 +343,13 @@ fn font_picker(
                     let mut scroll = egui::ScrollArea::vertical()
                         .id_salt(("font_picker_inline_list", system_open))
                         .max_width(width)
-                        .max_height(FONT_LIST_MAX)
+                        .max_height(list_height)
                         .auto_shrink([true, false]);
                     // 展开直接露出系统组；仅切换时定位，之后由滚轮控制。
                     if just_opened || group_changed {
                         let max = (row_count as f32 * row_stride
                             - ui.spacing().item_spacing.y
-                            - FONT_LIST_MAX)
+                            - list_height)
                             .max(0.0);
                         let offset = if system_open {
                             (bundled_len as f32 * row_stride).min(max)
@@ -349,7 +358,7 @@ fn font_picker(
                         };
                         scroll = scroll.vertical_scroll_offset(offset);
                     }
-                    scroll.show_rows(ui, FONT_ROW_HEIGHT, row_count, |ui, rows| {
+                    scroll.show_rows(ui, ui_style::CONTROL_HEIGHT, row_count, |ui, rows| {
                         ui.set_width(list_content_width);
                         for index in rows {
                             let family = if index < bundled_len {
@@ -434,8 +443,10 @@ fn truncate_to_width(
 /// 一行候选，普通字族以自身字形预览，符号字体保留可读名称。
 fn font_row(ui: &mut egui::Ui, family: &FontFamily, selected: bool, width: f32) -> egui::Response {
     let t = lineto_theme::Theme::light();
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, FONT_ROW_HEIGHT), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, ui_style::CONTROL_HEIGHT),
+        egui::Sense::click(),
+    );
     let ink = ui_style::color(if selected {
         t.palette.brand
     } else {
@@ -493,7 +504,9 @@ fn font_weight_buttons(
     selection_style: Option<&mut TextStyle>,
 ) {
     let mut selection_style = selection_style;
-    for weight in [FontWeight::Normal, FontWeight::Bold] {
+    let weights = [FontWeight::Normal, FontWeight::Bold];
+    let width = ui_style::column_width(ui, weights.len());
+    for weight in weights {
         let label = match weight {
             FontWeight::Normal => "常规",
             FontWeight::Bold => "粗体",
@@ -504,7 +517,10 @@ fn font_weight_buttons(
             .unwrap_or(style.font_weight)
             == weight;
         let t = lineto_theme::Theme::light();
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(66.0, 32.0), egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(width, ui_style::CONTROL_HEIGHT),
+            egui::Sense::click(),
+        );
         let scale = ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
         let visual = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
         ui.painter().rect_filled(
@@ -585,16 +601,15 @@ fn color_row(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], allow_none: bool
             muted,
         );
         ui.horizontal(|ui| {
-            // 五枚预设色 + 自定义色块平分当前可用宽度，窄视口下不再把滚动内容横向撑出面板。
-            let spacing = ui.spacing().item_spacing.x;
-            let swatch = ((ui.available_width() - spacing * 5.0) / 6.0).clamp(18.0, 28.0);
-            for (label, value) in [
+            let colors = [
                 ("黑", [40, 40, 40, 255]),
                 ("红", [210, 55, 55, 255]),
                 ("蓝", [40, 100, 210, 255]),
                 ("绿", [30, 135, 80, 255]),
                 ("白", [255, 255, 255, 255]),
-            ] {
+            ];
+            let swatch = ui_style::column_width(ui, colors.len() + 1).min(ui_style::CONTROL_HEIGHT);
+            for (label, value) in colors {
                 let (r, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(swatch), egui::Sense::hover());
                 let response = ui

@@ -60,6 +60,7 @@ pub struct CanvasView {
     cancel_placement_until_release: bool,
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
+    pub(crate) controls: crate::ui_style::WorkspaceControls,
     pub(crate) overlay_input_blocked: bool,
     pub(crate) blank_clicked: bool,
     pub(crate) confirm_tool_style_on_blank: bool,
@@ -122,6 +123,7 @@ impl CanvasView {
             cancel_placement_until_release: false,
             text_editor: Default::default(),
             text_input_blocked: false,
+            controls: crate::ui_style::WorkspaceControls::EMPTY,
             overlay_input_blocked: false,
             blank_clicked: false,
             confirm_tool_style_on_blank: false,
@@ -316,10 +318,18 @@ impl CanvasView {
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
-        let top_layer_owns_pointer = ui
-            .ctx()
-            .input(|i| i.pointer.interact_pos())
-            .is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
+        // 浮动控件只占自己的实际矩形。手势归属由按下点决定，不能从按钮拖出后补建形状。
+        let on_canvas = |p| {
+            viewport.contains(p)
+                && !self.controls.contains(p)
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+        };
+        let (pointer, press) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
+        let top_layer_owns_pointer = pointer.is_some_and(on_canvas);
+        let canvas_press = press.is_some_and(on_canvas);
+        if ui.input(|i| i.pointer.primary_pressed()) && !canvas_press {
+            self.cancel_placement_until_release = true;
+        }
 
         if self.overlay_input_blocked {
             self.cancel_drag_drafts();
@@ -380,6 +390,7 @@ impl CanvasView {
             )
         });
         if self.shape_drag.is_none()
+            && top_layer_owns_pointer
             && response.contains_pointer()
             && let Some(pos) = pointer_hover
         {
@@ -440,7 +451,7 @@ impl CanvasView {
                 self.panning = false;
                 self.suppress_click = true;
             }
-        } else if want_pan && response.contains_pointer() {
+        } else if want_pan && canvas_press && response.contains_pointer() {
             self.panning = true;
             self.shape_drag = None;
             self.dragging = None;
@@ -479,13 +490,8 @@ impl CanvasView {
             let (doc_x, doc_y) = self.to_doc(f64::from(local.x), f64::from(local.y));
 
             // 放置工具在按下时立即进入草稿预览；拖动只更新尺寸。
-            // 用视口命中而不是 contains_pointer：画布覆盖整窗，工具栏/面板在更上层，
-            // 但按下帧的 pointer 已经在视口内时不应因为另一控件 hover 状态而丢掉创建。
-            if viewport.contains(pointer)
-                && pointer.y >= 76.0
-                && top_layer_owns_pointer
-                && ui.ctx().input(|i| i.pointer.primary_down())
-                && ui.ctx().input(|i| i.pointer.press_origin()).is_some()
+            if canvas_press
+                && primary_down
                 && !self.cancel_placement_until_release
                 && !self.overlay_input_blocked
                 && let Tool::Place(kind) = toolbar.active
@@ -754,6 +760,7 @@ impl CanvasView {
         }
         if !interrupted
             && !self.suppress_click
+            && top_layer_owns_pointer
             && response.double_clicked()
             && matches!(toolbar.active, Tool::Select)
             && let Some(pos) = pointer_pos

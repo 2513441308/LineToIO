@@ -17,16 +17,20 @@ pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], size: f3
         egui::StrokeKind::Inside,
     );
     let response = response.on_hover_text(format!("{name} · 自定义 RGB 与透明度"));
-    // 与字体候选同因：面板在屏幕左缘，色盘向下展开会盖住页脚的应用/取消，
-    // 用户点应用时实际点在色盘上，看起来就是“应用没反应”。改到右侧展开。
+    let gap = ui.spacing().item_spacing.x;
+    let screen = ui.ctx().content_rect();
+    let margin = ui_style::frame().total_margin();
+    let remaining = screen.right() - response.rect.right() - gap - margin.left - margin.right;
+    let width = ui.max_rect().width().min(remaining).max(1.0);
     egui::Popup::from_toggle_button_response(&response)
         .align(egui::RectAlign::RIGHT_START)
         .align_alternatives(&[])
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(ui_style::frame())
-        .width(224.0)
-        .gap(8.0)
+        .width(width)
+        .gap(gap)
         .show(|ui| {
+            ui.set_width(width);
             ui.strong(name);
             show(ui, rgba);
         });
@@ -66,7 +70,8 @@ fn gradient(p: &egui::Painter, r: Rect, colors: [Color32; 4]) {
     p.add(egui::Shape::mesh(mesh));
 }
 pub(super) fn show(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
-    ui.set_width(224.0);
+    let width = ui.available_width();
+    let plane_height = (width * 0.625).min(ui.ctx().content_rect().height() / 3.0);
     let key = ui.id().with("remembered_hue");
     // 对归一化 sRGB 数值做 HSV 运算，与 RGB 输入和常见桌面色盘一致；不做第二次 gamma 转换。
     let mut hsva = egui::ecolor::Hsva::from_rgba_unmultiplied(
@@ -79,7 +84,8 @@ pub(super) fn show(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
         hsva.h = ui.ctx().data(|d| d.get_temp::<f32>(key).unwrap_or(0.0));
     }
     let mut changed = false;
-    let (sv, response) = ui.allocate_exact_size(egui::vec2(224.0, 140.0), Sense::click_and_drag());
+    let (sv, response) =
+        ui.allocate_exact_size(egui::vec2(width, plane_height), Sense::click_and_drag());
     let mut mesh = egui::Mesh::default();
     const STEPS: usize = 16;
     for y in 0..=STEPS {
@@ -121,7 +127,10 @@ pub(super) fn show(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
         .circle_stroke(cursor, 5.0, Stroke::new(2.0, Color32::WHITE));
     ui.painter()
         .circle_stroke(cursor, 6.0, Stroke::new(1.0, Color32::from_gray(75)));
-    let (bar, response) = ui.allocate_exact_size(egui::vec2(224.0, 12.0), Sense::click_and_drag());
+    let (bar, response) = ui.allocate_exact_size(
+        egui::vec2(width, ui.spacing().interact_size.y * 0.5),
+        Sense::click_and_drag(),
+    );
     for i in 0..24 {
         let a = i as f32 / 24.0;
         let b = (i + 1) as f32 / 24.0;
@@ -153,11 +162,14 @@ pub(super) fn show(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, label) in ["R", "G", "B"].into_iter().enumerate() {
+        let channels = ["R", "G", "B"];
+        let column = ui_style::column_width(ui, channels.len());
+        for (i, label) in channels.into_iter().enumerate() {
             ui.vertical(|ui| {
+                ui.set_width(column);
                 ui_style::section(ui, label);
                 ui.add_sized(
-                    [68.0, 28.0],
+                    [column, ui_style::CONTROL_HEIGHT],
                     egui::DragValue::new(&mut rgba[i]).range(0..=255).speed(1.0),
                 );
             });
@@ -165,10 +177,20 @@ pub(super) fn show(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
     });
     ui.horizontal(|ui| {
         ui_style::section(ui, "透明度");
+        let percent = ui.painter().layout_no_wrap(
+            "100%".into(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+        ui.spacing_mut().slider_width =
+            (ui.available_width() - percent.size().x - ui.spacing().item_spacing.x).max(1.0);
         ui.add(egui::Slider::new(&mut rgba[3], 0..=255).show_value(false));
         ui.label(format!("{}%", u32::from(rgba[3]) * 100 / 255));
     });
-    let (preview, _) = ui.allocate_exact_size(egui::vec2(224.0, 24.0), Sense::hover());
+    let (preview, _) = ui.allocate_exact_size(
+        egui::vec2(width, ui.spacing().interact_size.y * 0.75),
+        Sense::hover(),
+    );
     checker(ui.painter(), preview);
     ui.painter()
         .rect_filled(preview, 4.0, ui_style::color(*rgba));

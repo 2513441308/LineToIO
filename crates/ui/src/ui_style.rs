@@ -2,7 +2,60 @@
 use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
 use lineto_theme::Theme;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
-pub(crate) const PANEL_WIDTH: f32 = 216.0;
+/// 保留每个浮层的独立区域，两个工具组之间的空白仍属于画布。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkspaceControls {
+    pub tools: Rect,
+    pub menu: Rect,
+    pub zoom: Rect,
+    pub history: Rect,
+    pub panel: Rect,
+}
+
+impl WorkspaceControls {
+    pub const EMPTY: Self = Self {
+        tools: Rect::NOTHING,
+        menu: Rect::NOTHING,
+        zoom: Rect::NOTHING,
+        history: Rect::NOTHING,
+        panel: Rect::NOTHING,
+    };
+
+    pub fn contains(self, point: egui::Pos2) -> bool {
+        [self.tools, self.menu, self.zoom, self.history, self.panel]
+            .iter()
+            .any(|r| r.contains(point))
+    }
+
+    /// 每帧按已布局的控件计算可用区域，单位为界面逻辑点。
+    pub fn property_bounds(self, ctx: &egui::Context, screen: Rect, gap: f32) -> Rect {
+        let top = self.tools.union(self.menu);
+        let bottom = self.zoom.union(self.history);
+        let style = ctx.style_of(egui::Theme::Light);
+        let unit = style.spacing.interact_size.x;
+        let margins = frame().total_margin();
+        // 数值输入框占两个按钮位，另留三枚快捷按钮及其间距。
+        let minimum = unit * 5.0
+            + style.spacing.item_spacing.x * 3.0
+            + scroll_bar_width(ctx)
+            + margins.left
+            + margins.right;
+        let available = screen.shrink(gap);
+        let width = (available.width() / 4.0)
+            .clamp(minimum, minimum * 1.5)
+            .min(available.width().max(0.0));
+        let start = egui::pos2(available.left(), top.bottom() + gap);
+        Rect::from_min_size(
+            start,
+            Vec2::new(width, (bottom.top() - gap - start.y).max(0.0)),
+        )
+    }
+}
+
+pub(crate) fn column_width(ui: &egui::Ui, count: usize) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    ((ui.available_width() + gap) / count.max(1) as f32 - gap).max(1.0)
+}
 /// 纵向滚动条实际占用的横向宽度；视口和内容宽度都必须扣除它，
 /// 否则滚动区会把自己的外框撑得比分配宽度更宽，并反向撑大父容器。
 pub(crate) fn scroll_bar_width(ctx: &egui::Context) -> f32 {

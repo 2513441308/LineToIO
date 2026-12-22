@@ -371,7 +371,7 @@ impl LineToIoApp {
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
         let area = egui::Area::new(egui::Id::new("top_tools"))
-            .fixed_pos(screen.center_top() + Vec2::new(0.0, 12.0))
+            .fixed_pos(screen.center_top() + Vec2::new(0.0, theme.spacing.md))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ctx, |ui| {
                 crate::ui_style::Card::new().padding(4).show(ui, |ui| {
@@ -459,11 +459,11 @@ impl LineToIoApp {
     }
 
     /// 左上角菜单按钮。
-    fn menu_button(&mut self, ctx: &egui::Context, screen: Rect) {
+    fn menu_button(&mut self, ctx: &egui::Context, screen: Rect) -> Rect {
         let theme = self.theme;
         let mut response = None;
-        egui::Area::new(egui::Id::new("menu"))
-            .fixed_pos(screen.left_top() + Vec2::new(12.0, 12.0))
+        let menu = egui::Area::new(egui::Id::new("menu"))
+            .fixed_pos(screen.left_top() + Vec2::splat(theme.spacing.md))
             .show(ctx, |ui| {
                 self.island_frame_with(2).show(ui, |ui| {
                     response = Some(tool_button(ui, &theme, "☰", "主菜单", false));
@@ -476,6 +476,7 @@ impl LineToIoApp {
         {
             self.execute_action(ctx, action);
         }
+        menu.response.rect
     }
 
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
@@ -516,13 +517,10 @@ impl LineToIoApp {
     }
 
     /// 左下角缩放胶囊。这里是缩放百分比唯一的显示位置。
-    ///
-    /// 返回胶囊右边缘的屏幕 x 坐标，供撤销/重做条紧贴在它右侧，
-    /// 两项都不再用写死的横坐标。
-    fn zoom_pill(&mut self, ctx: &egui::Context, screen: Rect) -> f32 {
+    fn zoom_pill(&mut self, ctx: &egui::Context, screen: Rect) -> Rect {
         let theme = self.theme;
         let percent = format!("{:.0}%", self.canvas.zoom * 100.0);
-        let left = screen.left_bottom() + Vec2::new(12.0, -12.0);
+        let left = screen.left_bottom() + Vec2::new(theme.spacing.md, -theme.spacing.md);
         let response = egui::Area::new(egui::Id::new("zoom"))
             .fixed_pos(left)
             .pivot(egui::Align2::LEFT_BOTTOM)
@@ -576,15 +574,15 @@ impl LineToIoApp {
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new("zoom_rect"), response.response.rect);
         });
-        response.response.rect.right() + 8.0
+        response.response.rect
     }
 
-    fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) {
+    fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) -> Rect {
         use crate::ui_icons::Icon;
         let mut action = None;
         let enabled = self.pending_document_change.is_none() && !self.dialogs.is_open();
-        egui::Area::new(egui::Id::new("history_controls"))
-            .fixed_pos(egui::pos2(left, screen.bottom() - 12.0))
+        let history = egui::Area::new(egui::Id::new("history_controls"))
+            .fixed_pos(egui::pos2(left, screen.bottom() - self.theme.spacing.md))
             .pivot(egui::Align2::LEFT_BOTTOM)
             .show(ctx, |ui| {
                 self.island_frame().show(ui, |ui| {
@@ -619,6 +617,7 @@ impl LineToIoApp {
         if let Some(action) = action {
             self.execute_action(ctx, action);
         }
+        history.response.rect
     }
 
     /// 底栏文件操作提示。3 秒后自动消失，不挡住画布中央。
@@ -1210,7 +1209,20 @@ impl LineToIoApp {
         let background = self.color(self.theme.palette.background);
 
         self.top_toolbar(&ctx, screen);
-        self.menu_button(&ctx, screen);
+        let menu = self.menu_button(&ctx, screen);
+        let tools = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
+            .unwrap_or(menu);
+        let zoom = self.zoom_pill(&ctx, screen);
+        let history = self.history_controls(&ctx, screen, zoom.right() + self.theme.spacing.sm);
+        let mut controls = crate::ui_style::WorkspaceControls {
+            tools,
+            menu,
+            zoom,
+            history,
+            panel: Rect::NOTHING,
+        };
+        let panel_bounds = controls.property_bounds(&ctx, screen, self.theme.spacing.md);
         let property_tool = self.toolbar.active;
         self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
@@ -1227,6 +1239,7 @@ impl LineToIoApp {
         let selection_before = selection_style.clone();
         self.style_editor.show(
             &ctx,
+            panel_bounds,
             &self.session,
             &self.font_choices,
             self.canvas.text_editor.properties_mut(),
@@ -1238,13 +1251,11 @@ impl LineToIoApp {
         {
             self.canvas.text_editor.apply_style_to_selection(selection);
         }
-        let panel_hit = !editing
-            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
-                ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")))
-                    .is_some_and(|r| r.contains(p))
-            });
+        let panel = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")));
+        controls.panel = panel.unwrap_or(Rect::NOTHING);
+        self.canvas.controls = controls;
         self.canvas.overlay_input_blocked =
-            self.pending_document_change.is_some() || self.dialogs.is_open() || panel_hit;
+            self.pending_document_change.is_some() || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if let Some(style) = self.style_editor.tool_draft() {
             self.canvas.new_style = style.clone();
@@ -1253,20 +1264,20 @@ impl LineToIoApp {
             self.toolbar.arrow_head = self.canvas.new_style.arrow_head;
         }
         self.canvas.style_preview = self.style_editor.preview();
-        let mut regions = Vec::with_capacity(3);
-        if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("top_tools_rect"))) {
-            regions.push((crate::ui_diagnostics::Region::Toolbar, rect));
-        }
-        if let Some(rect) =
-            ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")))
-        {
-            regions.push((crate::ui_diagnostics::Region::PropertyPanel, rect));
-        }
-        if let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("zoom_rect"))) {
-            regions.push((crate::ui_diagnostics::Region::BottomControls, rect));
-        }
-        let layout_warning =
-            crate::ui_diagnostics::audit_frame(&ctx, crate::ui_style::PANEL_WIDTH + 32.0);
+        use crate::ui_diagnostics::{Region, audit_frame, check_layout};
+        let layout_warning = audit_frame(&ctx, panel_bounds.width()).or_else(|| {
+            check_layout(
+                &ctx,
+                &[
+                    (Region::Toolbar, tools),
+                    (Region::Toolbar, menu),
+                    (Region::BottomControls, zoom),
+                    (Region::BottomControls, history),
+                    (Region::PropertyPanel, controls.panel),
+                ],
+                panel_bounds.width(),
+            )
+        });
         match layout_warning {
             // 同一告警持续存在时不能每帧刷新时间戳，否则提示条的定时重绘会形成无限循环。
             Some(warning) => {
@@ -1313,9 +1324,6 @@ impl LineToIoApp {
         }
 
         self.empty_hint(ui.painter(), screen);
-        // 先画缩放胶囊，拿到它的实际右边缘，撤销条紧贴其后，两者永不重叠。
-        let history_left = self.zoom_pill(&ctx, screen);
-        self.history_controls(&ctx, screen, history_left);
         self.file_notice_bar(&ctx, screen);
         if let Some(action) =
             self.dialogs

@@ -539,7 +539,15 @@ fn property_card_stays_clear_of_bottom_controls_at_minimum_window_size() -> Resu
         run(&mut app, small, vec![]).drop_without_applying_deltas();
     }
     let panel = node("property_panel")?.actual;
-    assert!(panel.bottom() <= small.bottom() - crate::style_editor::BOTTOM_BAR_RESERVE + 0.5);
+    assert!(
+        panel.bottom()
+            < app
+                .canvas
+                .controls
+                .zoom
+                .union(app.canvas.controls.history)
+                .top()
+    );
     let wheel_at = node("property_scroll")?.actual.center();
     let zoom = app.canvas.zoom;
     run(
@@ -1639,7 +1647,7 @@ fn font_name_stays_small_and_inside_panel_at_large_document_size() {
     );
     let rect = name.galley.rect.translate(name.pos.to_vec2());
     assert!(
-        rect.max.x <= 12.0 + 216.0 + 20.0,
+        rect.max.x <= app.canvas.controls.panel.right(),
         "字体名不能越出面板右侧：{rect:?}"
     );
 }
@@ -2113,7 +2121,7 @@ fn assert_font_list_layout_clean(
         panel.allocated
     );
     assert!(
-        panel.actual.width() <= crate::ui_style::PANEL_WIDTH + 34.5,
+        panel.actual.width() <= panel.allocated.width() + 0.5,
         "{phase} 属性面板宽度异常: {:.1}",
         panel.actual.width()
     );
@@ -3873,4 +3881,81 @@ fn paste_event_and_repeated_ctrl_v_chords_do_not_duplicate_or_leak() {
     assert_eq!(repeated.session.doc().elements().len(), 1);
     repeated.session.undo();
     assert!(repeated.session.doc().is_empty());
+}
+
+#[test]
+fn responsive_card_tracks_workspace_and_top_blank_accepts_press() {
+    for scale in [1.0, 1.25, 1.5] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        let mut app = LineToIoApp::new();
+        app.toolbar.active = Tool::Place(ShapeKind::Rect);
+        let frame = |app: &mut LineToIoApp, width, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::pos2(7.0, 9.0),
+                        egui::vec2(width, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_contents(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        let rect = |id| {
+            ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(id)))
+                .unwrap_or(Rect::NOTHING)
+        };
+        let mut widths = Vec::new();
+        for width in [640.0, 1440.0] {
+            for _ in 0..3 {
+                frame(&mut app, width, vec![]);
+            }
+            let panel = rect("object_properties_rect");
+            assert!(panel.is_positive() && panel.top() > rect("top_tools_rect").bottom());
+            assert!(panel.bottom() < rect("zoom_rect").top());
+            assert!(
+                app.layout_warning_shown.is_none(),
+                "{:?}",
+                app.layout_warning_shown
+            );
+            widths.push(panel.width());
+        }
+        assert!(widths[1] > widths[0], "{scale}: {widths:?}");
+        let tools = rect("top_tools_rect");
+        let pos = egui::pos2(tools.right() + tools.height(), tools.center().y);
+        let button = |pos, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let panel = rect("object_properties_rect");
+        frame(
+            &mut app,
+            1440.0,
+            button(panel.center_top() + egui::Vec2::DOWN, true),
+        );
+        frame(&mut app, 1440.0, vec![egui::Event::PointerMoved(pos)]);
+        assert!(!app.canvas.has_creation_preview(), "从卡片拖出不能起笔");
+        frame(&mut app, 1440.0, button(pos, false));
+        assert!(app.session.doc().is_empty());
+        assert_eq!(
+            rect("object_properties_rect"),
+            panel,
+            "悬停和拖出时卡片应保持稳定"
+        );
+        frame(&mut app, 1440.0, button(pos, true));
+        assert!(
+            app.canvas.has_creation_preview(),
+            "顶部空白应可起笔 {scale} {pos:?}"
+        );
+    }
 }

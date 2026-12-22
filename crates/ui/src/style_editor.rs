@@ -8,11 +8,6 @@ use property_context::{PropertyContext, PropertyKind};
 mod controls;
 use lineto_engine::{Command, Session};
 
-/// 属性面板顶部的固定纵向偏移，与 `Area::fixed_pos` 保持一致。
-const PANEL_TOP: f32 = 78.0;
-/// 底部悬浮条（缩放胶囊、撤销/重做）占用的高度：48 点按钮区、距窗口底 12 点，
-/// 再与面板之间留 12 点空隙。面板高度以此为界，避免盖住底部控件。
-pub(crate) const BOTTOM_BAR_RESERVE: f32 = 72.0;
 #[derive(Default)]
 pub(crate) struct StyleEditor {
     target: Option<ElementId>,
@@ -85,9 +80,11 @@ impl StyleEditor {
     pub fn take_font_request(&mut self) -> Option<FontFamily> {
         self.requested_font.take()
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
+        bounds: egui::Rect,
         session: &Session,
         fonts: &crate::fonts::FontChoices,
         mut editing: Option<(Option<ElementId>, &mut Style)>,
@@ -146,16 +143,11 @@ impl StyleEditor {
                 }
             });
         let message = is_editing.then(|| font_warning.unwrap_or("点空白处完成"));
-        let screen = ctx.content_rect();
-        let position = screen.min + egui::vec2(12.0, PANEL_TOP);
+        let position = bounds.min;
         let frame_margin = crate::ui_style::frame().total_margin();
-        let content_width = crate::ui_style::PANEL_WIDTH;
-        let max_content_height = (screen.bottom()
-            - BOTTOM_BAR_RESERVE
-            - position.y
-            - frame_margin.top
-            - frame_margin.bottom)
-            .max(0.0);
+        let content_width = (bounds.width() - frame_margin.left - frame_margin.right).max(0.0);
+        let max_content_height =
+            (bounds.height() - frame_margin.top - frame_margin.bottom).max(0.0);
         let scrollbar_width = crate::ui_style::scroll_bar_width(ctx);
         let viewport_width = (content_width - scrollbar_width).max(1.0);
 
@@ -163,6 +155,7 @@ impl StyleEditor {
         egui::Area::new(egui::Id::new("object_properties"))
             .order(egui::Order::Middle)
             .fixed_pos(position)
+            .constrain(false)
             .movable(false)
             .show(ctx, |ui| {
                 let card = crate::ui_style::Card::new()
