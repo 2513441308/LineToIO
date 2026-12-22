@@ -1,6 +1,6 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
-use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind};
+use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, ShapeKind};
 use lineto_log::{DocVersion, current_op, with_new_op};
 
 use crate::{Command, History};
@@ -518,8 +518,8 @@ impl Session {
                 if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
                     .iter()
                     .all(|v| v.is_finite())
-                    || bounds.width() < 32.0
-                    || bounds.height() < 32.0
+                    || bounds.width() < ShapeKind::MIN_INTERACTIVE_SIZE
+                    || bounds.height() < ShapeKind::MIN_INTERACTIVE_SIZE
                 {
                     return Err("invalid_geometry");
                 }

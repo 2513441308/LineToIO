@@ -2,6 +2,9 @@
 use crate::{ArrowEndpoint, ElementStore, ShapeKind, boundary_point};
 use lineto_geom::{Point, Rect};
 
+/// 绕行候选按文档单位留出余量，狭窄时再试较小的值。
+const DETOUR_CLEARANCES: [f64; 2] = [8.0, 0.25];
+
 #[derive(Clone, Copy)]
 struct Obstacle {
     kind: ShapeKind,
@@ -163,7 +166,7 @@ impl ElementStore {
             for shape in obstacles.iter().flatten() {
                 let r = shape.bounds;
                 // 四个留边角点用于绕行；窄间距下再提供靠近边界的候选。
-                for margin in [8.0, 0.25] {
+                for margin in DETOUR_CLEARANCES {
                     for x in [r.min_x - margin, r.max_x + margin] {
                         for y in [r.min_y - margin, r.max_y + margin] {
                             if x.is_finite() && y.is_finite() {

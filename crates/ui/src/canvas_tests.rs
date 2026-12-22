@@ -1685,6 +1685,31 @@ fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
 }
 
 #[test]
+fn grid_switch_hides_both_line_weights_at_multiple_zooms() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let thin = color32(view.theme.palette.grid);
+    let bold = color32(view.theme.palette.grid_bold);
+    for (zoom, expected_visible) in [
+        (0.25, [false, true]),
+        (1.0, [true, true]),
+        (2.0, [true, true]),
+    ] {
+        view.zoom = zoom;
+        view.zoom_target = zoom;
+        for (visible, expected) in [(true, expected_visible), (false, [false, false])] {
+            view.preferences.show_grid = visible;
+            let out = frame_output(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+            assert_eq!([thin, bold].map(|color| out.shapes.iter().any(|item|
+                matches!(&item.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == color)
+            )), expected, "zoom={zoom} visible={visible}");
+            out.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
 fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
     let mut s = Session::new();
     let shape = add_shape(&mut s, ShapeKind::Rect, 100.0);
@@ -1698,6 +1723,8 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
     for zoom in [0.5, 1.0, 2.0] {
         let mut view = CanvasView::new();
         view.zoom = zoom;
+        view.preferences.show_grid = false;
+        view.preferences.snap_radius = 11.0;
         let mut source = Session::new();
         source.execute(Command::AddShape {
             kind: ShapeKind::Circle,
@@ -1722,6 +1749,11 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
         assert!(
             matches!(view.edited_arrow_endpoint_at(&source, near_edge, ElementId(999)),
             Some(ArrowEndpoint::Fixed { target, .. }) if target == id)
+        );
+        view.preferences.snap_radius = 9.0;
+        assert_eq!(
+            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y, None),
+            Some(ArrowEndpoint::Free(near_edge))
         );
         view.preferences.snap_radius = 0.0;
         let center = Point::new(100.0, 100.0);
@@ -2173,22 +2205,26 @@ fn shape_drag_pointer_gone_cancels_without_document_change() {
 #[test]
 fn shape_drag_threshold_uses_locked_zoom_for_wide_and_tall_shapes() {
     let cases = [
-        // (宽/高, zoom, 自由端到最终轮廓距离, 是否应吸附)
-        (false, 2.0, 10.0, false),
-        (false, 1.0, 10.0, true),
-        (false, 0.5, 20.0, true),
-        (false, 0.5, 30.0, false),
-        (true, 2.0, 10.0, false),
-        (true, 1.0, 10.0, true),
-        (true, 0.5, 20.0, true),
-        (true, 0.5, 30.0, false),
+        // (宽/高, zoom, 屏幕吸附距离, 自由端到最终轮廓距离, 是否应吸附)
+        (false, 2.0, 14.0, 10.0, false),
+        (false, 1.0, 14.0, 10.0, true),
+        (false, 0.5, 14.0, 20.0, true),
+        (false, 0.5, 14.0, 30.0, false),
+        (true, 2.0, 14.0, 10.0, false),
+        (true, 1.0, 14.0, 10.0, true),
+        (true, 0.5, 14.0, 20.0, true),
+        (true, 0.5, 14.0, 30.0, false),
+        (false, 2.0, 24.0, 10.0, true),
+        (true, 1.0, 0.0, -2.0, false),
     ];
-    for (tall, zoom, distance, should_bind) in cases {
+    for (tall, zoom, radius, distance, should_bind) in cases {
         let ctx = egui::Context::default();
         let mut view = CanvasView::new();
         view.zoom = zoom;
         view.zoom_target = zoom;
         let mut session = Session::new();
+        view.preferences.show_grid = false;
+        view.preferences.snap_radius = radius;
         let (initial, final_bounds, press_doc, free, b_bounds) = if tall {
             (
                 Rect::new(0.0, 0.0, 60.0, 240.0),
@@ -2228,8 +2264,7 @@ fn shape_drag_threshold_uses_locked_zoom_for_wide_and_tall_shapes() {
             vec![egui::Event::PointerMoved(end)],
         );
         let draft = shape_draft(&view);
-        assert_eq!(draft.snap_threshold(), 14.0 / zoom);
-        assert_eq!(draft.snap_threshold(), 14.0 / zoom);
+        assert_eq!(draft.snap_threshold(), radius / zoom);
         frame(
             &ctx,
             &mut view,
@@ -2280,7 +2315,7 @@ fn shape_drag_zoom_change_during_drag_does_not_change_locked_threshold() {
     );
     let draft = shape_draft(&view);
     assert_eq!(draft.snap_threshold(), 14.0);
-    assert_eq!(draft.snap_threshold(), 14.0);
+    view.preferences.snap_radius = 0.0;
     // 拖动期间缩放按钮/滚轮被忽略，外部强制改 zoom 也不改变锁定阈值。
     view.nudge_zoom(1.25);
     assert_eq!(view.zoom_target, 1.0);

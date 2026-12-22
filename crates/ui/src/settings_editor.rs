@@ -3,8 +3,8 @@ use crate::{toolbar::shape_label, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_io::settings::{
     CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign, LineType, MAX_SHORTCUTS,
-    Preferences, SHAPE_KINDS, SIZE_RANGE, SNAP_RANGE, STROKE_RANGE, SettingsFile, ShortcutPresets,
-    VerticalTextAlign, ZOOM_RANGE,
+    Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE, SNAP_RANGE, STROKE_RANGE, SettingsFile,
+    ShortcutPresets, TEXT_SIZE_RANGE, VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -198,6 +198,12 @@ impl SettingsEditor {
                     Page::Canvas => {
                         ui_style::section(ui, "画布交互");
                         let canvas = &mut self.draft.canvas;
+                        choices(
+                            ui,
+                            "网格显示",
+                            &mut canvas.show_grid,
+                            [(true, "显示"), (false, "隐藏")],
+                        );
                         number(ui, "网格间距", &mut canvas.grid_spacing, GRID_RANGE, 1.0);
                         number(
                             ui,
@@ -225,7 +231,13 @@ impl SettingsEditor {
                         ui_style::section(ui, "点击创建时的尺寸");
                         for kind in SHAPE_KINDS {
                             let size = shapes.sizes.size_mut(kind);
-                            dimensions(ui, shape_label(kind), size, kind == ShapeKind::Circle);
+                            dimensions(
+                                ui,
+                                shape_label(kind),
+                                size,
+                                SHAPE_SIZE_RANGE,
+                                kind == ShapeKind::Circle,
+                            );
                         }
                     }
                     Page::Arrows => {
@@ -259,7 +271,7 @@ impl SettingsEditor {
                         let text = &mut self.draft.text;
                         color(ui, "文字颜色", &mut text.color);
                         number(ui, "参考字号", &mut text.font_size, FONT_RANGE, 1.0);
-                        dimensions(ui, "文字框", &mut text.size, false);
+                        dimensions(ui, "文字框", &mut text.size, TEXT_SIZE_RANGE, false);
                         choices(
                             ui,
                             "水平对齐",
@@ -423,7 +435,13 @@ fn number<T: egui::emath::Numeric>(
     });
 }
 
-fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool) {
+fn dimensions(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: &mut [f64; 2],
+    range: std::ops::RangeInclusive<f64>,
+    square: bool,
+) {
     row(ui, label, |ui| {
         let field = [ui_style::column_width(ui, 2), ui_style::CONTROL_HEIGHT];
         if square {
@@ -431,7 +449,7 @@ fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool)
                 .add_sized(
                     field,
                     egui::DragValue::new(&mut size[0])
-                        .range(SIZE_RANGE)
+                        .range(range.clone())
                         .prefix("直径 "),
                 )
                 .changed()
@@ -442,13 +460,13 @@ fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool)
             ui.add_sized(
                 field,
                 egui::DragValue::new(&mut size[0])
-                    .range(SIZE_RANGE)
+                    .range(range.clone())
                     .prefix("宽 "),
             );
             ui.add_sized(
                 field,
                 egui::DragValue::new(&mut size[1])
-                    .range(SIZE_RANGE)
+                    .range(range)
                     .prefix("高 "),
             );
         }

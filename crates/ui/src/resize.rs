@@ -56,7 +56,7 @@ impl ResizeDraft {
         let (dx, dy) = (x - self.start.0, y - self.start.1);
         let original = self.original;
         if self.kind != ShapeKind::Circle {
-            self.bounds = original.resized(self.handle, dx, dy, 32.0);
+            self.bounds = original.resized(self.handle, dx, dy, ShapeKind::MIN_INTERACTIVE_SIZE);
             return;
         }
         if !dx.is_finite() || !dy.is_finite() {
@@ -75,7 +75,7 @@ impl ResizeDraft {
         } else {
             original.height() + vertical
         }
-        .max(32.0);
+        .max(ShapeKind::MIN_INTERACTIVE_SIZE);
         let axis = |min, max, handle| match handle {
             -1 => (max - side, max),
             1 => (min, min + side),

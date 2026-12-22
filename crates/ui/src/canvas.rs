@@ -1235,6 +1235,9 @@ impl CanvasView {
     /// - 位置按设备像素对齐，避免线落在像素边界被渲染成两行半透明像素
     /// - 缩放过小时跳过细线，避免糊成一片
     fn draw_grid(&self, painter: &egui::Painter, viewport: ERect, origin: Pos2) {
+        if !self.preferences.show_grid {
+            return;
+        }
         let spacing = self.preferences.grid_spacing;
         const GRID_STEP: i64 = 5;
 
@@ -1500,7 +1503,10 @@ impl CanvasView {
             })
             .collect();
         let color = color32(style.stroke);
-        let width = (style.stroke_width * self.zoom as f32).clamp(0.75, 12.0);
+        // 可见箭身线宽使用屏幕点。
+        const ARROW_STROKE_WIDTH: std::ops::RangeInclusive<f32> = 0.75..=12.0;
+        let width = (style.stroke_width * self.zoom as f32)
+            .clamp(*ARROW_STROKE_WIDTH.start(), *ARROW_STROKE_WIDTH.end());
         if let Some(accent) = highlight {
             painter.add(egui::Shape::line(
                 points.clone(),
@@ -1542,9 +1548,13 @@ impl CanvasView {
         }
         let unit = dir / len;
         // 箭头头随线宽和缩放增长，但始终留出箭身；线越粗，头越明显。
-        let size = (10.0 * self.zoom as f32 + stroke_width * 2.5)
+        const HEAD_LENGTH_AT_UNIT_ZOOM: f32 = 10.0;
+        const HEAD_LENGTH_PER_STROKE_WIDTH: f32 = 2.5;
+        const MAX_HEAD_SEGMENT_SHARE: f32 = 0.85;
+        let size = (HEAD_LENGTH_AT_UNIT_ZOOM * self.zoom as f32
+            + stroke_width * HEAD_LENGTH_PER_STROKE_WIDTH)
             .clamp(5.0, 34.0)
-            .min(len * 0.85);
+            .min(len * MAX_HEAD_SEGMENT_SHARE);
         let normal = egui::vec2(-unit.y, unit.x);
         let base = end - unit * size;
         let left = base + normal * (size * 0.5);
@@ -1635,14 +1645,22 @@ fn draw_dashed_line(
     style: StrokeStyle,
     zoom: f32,
 ) {
-    let scale = zoom.clamp(0.5, 2.0);
+    // 线段和空隙用屏幕点，图案只在有限的缩放区间内伸缩。
+    const DASH_PATTERN: (f32, f32) = (8.0, 5.0);
+    const DOT_PATTERN: (f32, f32) = (1.0, 4.0);
     let (dash, gap) = match style {
         StrokeStyle::Solid => (f32::INFINITY, 0.0),
-        StrokeStyle::Dashed => (8.0 * scale, 5.0 * scale),
-        StrokeStyle::Dotted => (1.0 * scale, 4.0 * scale),
+        StrokeStyle::Dashed => DASH_PATTERN,
+        StrokeStyle::Dotted => DOT_PATTERN,
     };
     if dash.is_finite() {
-        painter.extend(egui::Shape::dashed_line(points, stroke, dash, gap));
+        let scale = zoom.clamp(0.5, 2.0);
+        painter.extend(egui::Shape::dashed_line(
+            points,
+            stroke,
+            dash * scale,
+            gap * scale,
+        ));
     } else if let [a, b] = points {
         painter.line_segment([*a, *b], stroke);
     } else {

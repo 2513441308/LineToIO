@@ -18,6 +18,9 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
+    /// 拖放新建和交互缩放的尺寸下限，单位为文档坐标。
+    pub const MIN_INTERACTIVE_SIZE: f64 = 32.0;
+
     /// 仅用于新建，不重新塑形已有对象。
     pub fn default_size(self) -> (f64, f64) {
         match self {

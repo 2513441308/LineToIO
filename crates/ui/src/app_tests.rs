@@ -4187,6 +4187,7 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
         &path,
         r#"
 [canvas]
+show_grid = false
 grid_spacing = 32
 wheel_zoom_speed = 1.5
 snap_radius = 0
@@ -4211,6 +4212,7 @@ colors = [[22, 34, 56, 255]]
     )?;
     let reload = small_label(&mut app, "从文件重新加载")?;
     small_click(&mut app, reload);
+    assert!(!app.canvas.preferences.show_grid);
     assert_eq!(app.canvas.preferences.grid_spacing, 32.0);
     assert_eq!(app.canvas.preferences.wheel_zoom_speed, 1.5);
     assert_eq!(app.canvas.preferences.snap_radius, 0.0);

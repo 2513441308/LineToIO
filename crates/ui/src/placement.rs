@@ -14,7 +14,12 @@ impl Placement {
         Self {
             kind,
             start,
-            bounds: Rect::new(x, y, x + 32.0, y + 32.0),
+            bounds: Rect::new(
+                x,
+                y,
+                x + ShapeKind::MIN_INTERACTIVE_SIZE,
+                y + ShapeKind::MIN_INTERACTIVE_SIZE,
+            ),
         }
     }
     pub fn update(&mut self, x: f64, y: f64) {
@@ -24,7 +29,7 @@ impl Placement {
         let dx = x - self.start.x;
         let dy = y - self.start.y;
         if self.kind == ShapeKind::Circle {
-            let side = dx.abs().max(dy.abs()).max(32.0);
+            let side = dx.abs().max(dy.abs()).max(ShapeKind::MIN_INTERACTIVE_SIZE);
             let end = Point::new(
                 self.start.x + side.copysign(dx),
                 self.start.y + side.copysign(dy),
@@ -37,15 +42,15 @@ impl Placement {
         let end = Point::new(
             self.start.x
                 + if dx < 0.0 {
-                    dx.min(-32.0)
+                    dx.min(-ShapeKind::MIN_INTERACTIVE_SIZE)
                 } else {
-                    dx.max(32.0)
+                    dx.max(ShapeKind::MIN_INTERACTIVE_SIZE)
                 },
             self.start.y
                 + if dy < 0.0 {
-                    dy.min(-32.0)
+                    dy.min(-ShapeKind::MIN_INTERACTIVE_SIZE)
                 } else {
-                    dy.max(32.0)
+                    dy.max(ShapeKind::MIN_INTERACTIVE_SIZE)
                 },
         );
         self.bounds = Rect::from_points(self.start, end);

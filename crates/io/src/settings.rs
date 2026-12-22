@@ -13,7 +13,9 @@ const MAX_BYTES: u64 = 64 * 1024;
 pub const GRID_RANGE: std::ops::RangeInclusive<f64> = 8.0..=256.0;
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 pub const SNAP_RANGE: std::ops::RangeInclusive<f64> = 0.0..=40.0;
-pub const SIZE_RANGE: std::ops::RangeInclusive<f64> = 32.0..=4096.0;
+pub const SHAPE_SIZE_RANGE: std::ops::RangeInclusive<f64> =
+    ShapeKind::MIN_INTERACTIVE_SIZE..=4096.0;
+pub const TEXT_SIZE_RANGE: std::ops::RangeInclusive<f64> = 32.0..=4096.0;
 pub const STROKE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=12.0;
 pub const CORNER_RANGE: std::ops::RangeInclusive<f32> = 0.0..=256.0;
 pub const FONT_RANGE: std::ops::RangeInclusive<f32> = 8.0..=96.0;
@@ -47,6 +49,7 @@ impl Default for Preferences {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CanvasPreferences {
+    pub show_grid: bool,
     pub grid_spacing: f64,
     pub wheel_zoom_speed: f64,
     /// 逻辑点，0 表示关闭吸附。
@@ -56,6 +59,7 @@ pub struct CanvasPreferences {
 impl Default for CanvasPreferences {
     fn default() -> Self {
         Self {
+            show_grid: true,
             grid_spacing: 20.0,
             wheel_zoom_speed: 1.0,
             snap_radius: 14.0,
@@ -371,14 +375,14 @@ impl Preferences {
         ]) {
             let [w, h] = self.shapes.sizes.size(kind);
             for value in [w, h] {
-                in_range(&format!("shapes.sizes.{name}"), value, SIZE_RANGE)?;
+                in_range(&format!("shapes.sizes.{name}"), value, SHAPE_SIZE_RANGE)?;
             }
             if kind == ShapeKind::Circle && w != h {
                 return Err("shapes.sizes.circle 的宽和高必须相同。".into());
             }
         }
         for value in self.text.size {
-            in_range("text.size", value, SIZE_RANGE)?;
+            in_range("text.size", value, TEXT_SIZE_RANGE)?;
         }
         if let Some(font) = &self.text.font {
             validate_font("text.font", font)?;
