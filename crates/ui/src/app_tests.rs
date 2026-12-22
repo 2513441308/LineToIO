@@ -4162,8 +4162,22 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
             .drop_without_applying_deltas();
         }
     };
-    let shapes = small_label(&mut app, "图形")?;
-    small_click(&mut app, shapes);
+    let save_position = small_label(&mut app, "保存设置")?;
+    for (page, field) in [
+        ("画布", "网格间距"),
+        ("箭头", "箭头头型"),
+        ("文字与字体", "文字颜色"),
+        ("图形", "描边颜色"),
+    ] {
+        let tab = small_label(&mut app, page)?;
+        small_click(&mut app, tab);
+        small_label(&mut app, field)?;
+        let save = small_label(&mut app, "保存设置")?;
+        assert!(
+            save.distance(save_position) < 1.0,
+            "{page}：保存按钮从 {save_position:?} 移到 {save:?}"
+        );
+    }
     small_label(&mut app, "配置版本 999 不受支持，当前支持版本 1。")?;
     small_click(&mut app, egui::pos2(2.0, 2.0));
     assert!(app.dialogs.is_open(), "点设置框外不能丢掉草稿");

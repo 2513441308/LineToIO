@@ -5,6 +5,7 @@ use lineto_io::settings::{
     CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, LineType, Preferences, SHAPE_KINDS, SIZE_RANGE,
     SNAP_RANGE, STROKE_RANGE, SettingsFile, ZOOM_RANGE,
 };
+use lineto_theme::Theme;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -141,8 +142,11 @@ impl SettingsEditor {
     }
 
     /// 返回 true 时关闭模态。加载和保存的结果通过 take_update 交给应用。
-    pub fn show(&mut self, ui: &mut egui::Ui, body_height: f32) -> bool {
-        ui.heading("设置");
+    pub fn show(&mut self, ui: &mut egui::Ui, height: f32) -> bool {
+        let theme = Theme::light();
+        ui.spacing_mut().item_spacing = egui::vec2(theme.spacing.sm, theme.spacing.sm);
+        ui.label(egui::RichText::new("设置").heading().strong());
+        ui.add_space(theme.spacing.xs);
         ui.horizontal(|ui| {
             let pages = [
                 (Page::Canvas, "画布"),
@@ -164,24 +168,32 @@ impl SettingsEditor {
                 }
             }
         });
-        let normal = ui.visuals().text_color();
+        ui.separator();
+        let normal = ui_style::color(theme.palette.text_muted);
         let error = ui.visuals().error_fg_color;
         let notice = match self.feedback.as_ref() {
             Some(Ok(message)) => Some((*message, normal)),
             Some(Err(message)) => Some((message.as_str(), error)),
             None => self.load_error.as_deref().map(|message| (message, error)),
         };
-        if let Some((message, color)) = notice {
-            ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
-                .on_hover_text(message);
-        }
+        let used = ui.cursor().top() - ui.min_rect().top();
+        let footer = ui_style::CONTROL_HEIGHT + theme.spacing.sm * 3.0;
+        let body_height = (height - used - footer).max(ui_style::CONTROL_HEIGHT);
         egui::ScrollArea::vertical()
             .id_salt(("settings_body", self.page as u8))
             .max_height(body_height)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
+                ui.set_width(ui.available_width());
+                if let Some((message, color)) = notice {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(message).small().color(color)).wrap(),
+                    );
+                    ui.add_space(theme.spacing.xs);
+                }
                 match self.page {
                     Page::Canvas => {
+                        ui_style::section(ui, "画布交互");
                         let canvas = &mut self.draft.canvas;
                         number(ui, "网格间距", &mut canvas.grid_spacing, GRID_RANGE, 1.0);
                         number(
@@ -200,18 +212,21 @@ impl SettingsEditor {
                         );
                     }
                     Page::Shapes => {
-                        ui.small("点击新建时使用以下尺寸。");
+                        ui_style::section(ui, "外观");
                         let shapes = &mut self.draft.shapes;
                         color(ui, "填充", &mut shapes.fill);
                         color(ui, "描边颜色", &mut shapes.stroke);
                         number(ui, "描边粗细", &mut shapes.stroke_width, STROKE_RANGE, 0.1);
                         number(ui, "圆角半径", &mut shapes.corner_radius, CORNER_RANGE, 1.0);
+                        ui.add_space(theme.spacing.xs);
+                        ui_style::section(ui, "点击创建时的尺寸");
                         for kind in SHAPE_KINDS {
                             let size = shapes.sizes.size_mut(kind);
                             dimensions(ui, shape_label(kind), size, kind == ShapeKind::Circle);
                         }
                     }
                     Page::Arrows => {
+                        ui_style::section(ui, "外观");
                         let arrows = &mut self.draft.arrows;
                         color(ui, "描边颜色", &mut arrows.stroke);
                         number(ui, "描边粗细", &mut arrows.stroke_width, STROKE_RANGE, 0.1);
@@ -237,38 +252,48 @@ impl SettingsEditor {
                         );
                     }
                     Page::Text => {
+                        ui_style::section(ui, "新建文字");
                         let text = &mut self.draft.text;
                         color(ui, "文字颜色", &mut text.color);
                         number(ui, "字号", &mut text.font_size, FONT_RANGE, 1.0);
                         dimensions(ui, "文字框", &mut text.size, false);
-                        ui.label("默认字体家族");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.font_name)
-                                .hint_text("留空使用内置字体"),
-                        );
+                        row(ui, "默认字体家族", |ui| {
+                            ui.add_sized(
+                                [ui.available_width(), ui_style::CONTROL_HEIGHT],
+                                egui::TextEdit::singleline(&mut self.font_name)
+                                    .hint_text("使用内置字体"),
+                            );
+                        });
+                        ui.add_space(theme.spacing.xs);
+                        ui_style::section(ui, "字体列表");
                         ui.checkbox(&mut self.customize_fonts, "自定义常用系统字体");
                         if self.customize_fonts {
                             ui.add(
                                 egui::TextEdit::multiline(&mut self.common_fonts)
                                     .desired_rows(3)
+                                    .desired_width(ui.available_width())
                                     .hint_text("每行一个已安装的字体家族，最多五个"),
                             );
                         }
                     }
                 }
-                ui.separator();
                 if let Some(file) = &self.file {
-                    ui.small("配置文件");
+                    ui.add_space(theme.spacing.xs);
+                    ui_style::section(ui, "配置文件");
                     ui.add(
-                        egui::Label::new(file.path().display().to_string())
-                            .selectable(true)
-                            .wrap(),
+                        egui::Label::new(
+                            egui::RichText::new(file.path().display().to_string())
+                                .small()
+                                .color(normal),
+                        )
+                        .selectable(true)
+                        .wrap(),
                     );
                 }
             });
         ui.separator();
         let mut close = false;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if form_button(ui, "恢复默认值", false) {
                 self.replace_draft(Preferences::default());
                 self.reset_invalid = true;
@@ -286,19 +311,34 @@ impl SettingsEditor {
                     self.updated = Some(settings);
                 }
             }
-            if form_button(ui, "取消", false) {
-                close = true;
-            }
-            if ui
-                .add_enabled_ui(self.file.is_some(), |ui| form_button(ui, "保存设置", true))
-                .inner
-                && self.save()
-            {
-                close = true;
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled_ui(self.file.is_some(), |ui| form_button(ui, "保存设置", true))
+                    .inner
+                    && self.save()
+                {
+                    close = true;
+                }
+                if form_button(ui, "取消", false) {
+                    close = true;
+                }
+            });
         });
         close
     }
+}
+
+fn row(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    let label_width = ui.available_width() * 0.38;
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [label_width, ui_style::CONTROL_HEIGHT],
+                egui::Label::new(label).halign(egui::Align::Min).truncate(),
+            );
+            contents(ui);
+        });
+    });
 }
 
 fn number<T: egui::emath::Numeric>(
@@ -308,18 +348,21 @@ fn number<T: egui::emath::Numeric>(
     range: std::ops::RangeInclusive<T>,
     speed: f64,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(egui::DragValue::new(value).range(range).speed(speed));
+    row(ui, label, |ui| {
+        ui.add_sized(
+            [ui_style::column_width(ui, 2), ui_style::CONTROL_HEIGHT],
+            egui::DragValue::new(value).range(range).speed(speed),
+        );
     });
 }
 
 fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool) {
-    ui.horizontal(|ui| {
-        ui.label(label);
+    row(ui, label, |ui| {
+        let field = [ui_style::column_width(ui, 2), ui_style::CONTROL_HEIGHT];
         if square {
             if ui
-                .add(
+                .add_sized(
+                    field,
                     egui::DragValue::new(&mut size[0])
                         .range(SIZE_RANGE)
                         .prefix("直径 "),
@@ -329,12 +372,14 @@ fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool)
                 size[1] = size[0];
             }
         } else {
-            ui.add(
+            ui.add_sized(
+                field,
                 egui::DragValue::new(&mut size[0])
                     .range(SIZE_RANGE)
                     .prefix("宽 "),
             );
-            ui.add(
+            ui.add_sized(
+                field,
                 egui::DragValue::new(&mut size[1])
                     .range(SIZE_RANGE)
                     .prefix("高 "),
@@ -344,8 +389,7 @@ fn dimensions(ui: &mut egui::Ui, label: &str, size: &mut [f64; 2], square: bool)
 }
 
 fn color(ui: &mut egui::Ui, label: &str, value: &mut [u8; 4]) {
-    ui.horizontal(|ui| {
-        ui.label(label);
+    row(ui, label, |ui| {
         crate::color_picker::swatch(ui, label, value, ui_style::CONTROL_HEIGHT);
     });
 }
@@ -356,8 +400,7 @@ fn choices<T: Copy + PartialEq, const N: usize>(
     value: &mut T,
     entries: [(T, &str); N],
 ) {
-    ui.label(label);
-    ui.horizontal(|ui| {
+    row(ui, label, |ui| {
         let width = ui_style::column_width(ui, N);
         for (option, name) in entries {
             if ui_style::button(

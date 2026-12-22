@@ -293,10 +293,14 @@ impl WorkspaceDialogs {
         let id = egui::Id::new("workspace_dialog");
         let mut modal = egui::Modal::new(id).frame(frame);
         // 命令卡固定为响应式尺寸。搜索只改变列表，不改变外框或焦点位置。
-        let height = (screen.height() * 0.60)
-            .clamp(180.0, 448.0)
-            .min(screen.height() - 48.0);
-        if matches!(dialog, Dialog::Commands) {
+        let height = if matches!(dialog, Dialog::Settings) {
+            (screen.height() - 64.0).clamp(220.0, 460.0)
+        } else {
+            (screen.height() * 0.60)
+                .clamp(180.0, 448.0)
+                .min(screen.height() - 48.0)
+        };
+        if matches!(dialog, Dialog::Commands | Dialog::Settings) {
             let outer = egui::vec2(width, height) + frame.total_margin().sum();
             modal = modal.area(
                 egui::Area::new(id)
@@ -312,7 +316,8 @@ impl WorkspaceDialogs {
             ui.set_width(width);
             match dialog {
                 Dialog::Settings => {
-                    close = settings.show(ui, screen.height() * 0.52);
+                    ui.set_height(height);
+                    close = settings.show(ui, height);
                 }
                 Dialog::Help => {
                     ui.horizontal(|ui| {
