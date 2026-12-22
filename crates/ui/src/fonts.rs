@@ -711,6 +711,22 @@ impl FontLoader {
             .contains_key(&bold_family_key(family))
     }
 
+    pub fn status(&self, family: &FontFamily) -> Option<&'static str> {
+        let name = resolved_name(&self.aliases, family);
+        let matches = |task: &LoadTask| fallback(&task.family) == name;
+        if self.failed.iter().any(matches) {
+            Some("加载失败")
+        } else if self
+            .pending()
+            .is_some_and(|current| fallback(current) == name)
+            || self.wanted.iter().any(matches)
+        {
+            Some("加载中")
+        } else {
+            None
+        }
+    }
+
     pub fn pending(&self) -> Option<&FontFamily> {
         self.reading.as_ref().map(|(task, _, _)| &task.family)
     }

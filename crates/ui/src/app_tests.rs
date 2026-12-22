@@ -591,6 +591,27 @@ fn property_card_stays_clear_of_bottom_controls_at_minimum_window_size() -> Resu
     assert!(app.layout_warning_shown.is_none());
     app.session.undo();
     assert_eq!(opacity(&app), Some(255));
+
+    begin_font_card(&mut app, lineto_doc::Style::default());
+    for _ in 0..3 {
+        run(&mut app, small, vec![]).drop_without_applying_deltas();
+    }
+    let out = run(&mut app, small, vec![]);
+    let picker = visible_button(&out, "Noto Sans SC").ok_or("小窗口字体入口被遮挡")?;
+    out.drop_without_applying_deltas();
+    click(&mut app, small, picker);
+    for _ in 0..3 {
+        run(&mut app, small, vec![]).drop_without_applying_deltas();
+    }
+    let list = node("font_list")?.actual;
+    assert!(small.contains_rect(list), "{list:?}");
+    assert!(list.left() > node("property_panel")?.actual.right());
+    click(&mut app, small, picker);
+    assert!(!egui::Popup::is_id_open(
+        &ctx,
+        crate::style_editor::font_popup_id()
+    ));
+    assert!(app.canvas.text_editor.is_open());
     Ok(())
 }
 
@@ -1410,7 +1431,7 @@ fn begin_font_card(app: &mut LineToIoApp, style: lineto_doc::Style) {
 }
 
 #[test]
-fn font_picker_keeps_system_families_collapsed_until_requested() -> Result<(), &'static str> {
+fn font_picker_searches_system_fonts_and_returns_focus_to_text() -> Result<(), &'static str> {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     app.ensure_fonts(&ctx);
@@ -1448,13 +1469,48 @@ fn font_picker_keeps_system_families_collapsed_until_requested() -> Result<(), &
     assert!(loader.pending().is_none());
     assert_eq!(loader.loaded_bytes, bytes);
     assert_eq!(shown(&mut app, "Noto Serif SC"), Some(serif));
-    assert!(shown(&mut app, "System Font 0").is_none());
-    let toggle = workspace_label(&ctx, &mut app, "系统字体");
-    workspace_click(&ctx, &mut app, toggle);
-    assert!(shown(&mut app, "System Font 0").is_some());
-    workspace_click(&ctx, &mut app, toggle);
-    assert!(shown(&mut app, "System Font 0").is_none());
+    assert!(shown(&mut app, "系统字体").is_none());
+    assert!(shown(&mut app, "点空白处完成").is_none());
+    assert!(serif.x > app.canvas.controls.panel.right());
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("system font 0".into())],
+    )
+    .drop_without_applying_deltas();
+    let family = shown(&mut app, "System Font 0").ok_or("搜索未找到系统字体")?;
+    let tag = shown(&mut app, "系统").ok_or("缺少系统标记")?;
+    assert!(tag.x > family.x && (family.y - tag.y).abs() < 1.);
+    assert!(shown(&mut app, "Noto Serif SC").is_none());
+    workspace_click(&ctx, &mut app, family);
+    assert!(
+        app.canvas
+            .text_editor
+            .font_styles()
+            .any(|(f, _)| crate::fonts::label(f) == "System Font 0")
+    );
+    assert!(!egui::Popup::is_id_open(
+        &ctx,
+        crate::style_editor::font_popup_id()
+    ));
+    let picker = workspace_label(&ctx, &mut app, "System Font 0");
+    workspace_click(&ctx, &mut app, picker);
     assert!(shown(&mut app, "Noto Serif SC").is_some());
+    workspace_frame(
+        &ctx,
+        &mut app,
+        app_key(egui::Modifiers::NONE, egui::Key::Escape),
+    )
+    .drop_without_applying_deltas();
+    assert!(!egui::Popup::is_id_open(
+        &ctx,
+        crate::style_editor::font_popup_id()
+    ));
+    workspace_frame(&ctx, &mut app, vec![egui::Event::Text("继续".into())])
+        .drop_without_applying_deltas();
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("继续") && !t.galley.text().contains("system font 0"))));
+    out.drop_without_applying_deltas();
     assert!(app.canvas.text_editor.is_open());
     Ok(())
 }
@@ -1526,7 +1582,8 @@ fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'stat
     let serif_before = visible_pos(&out, "Noto Serif SC", list).ok_or("初始宋体行不可见")?;
     out.textures_delta.clear();
     out.drop_without_applying_deltas();
-    let inside = list.intersect(panel).center();
+    assert!(list.left() > panel.right());
+    let inside = list.center();
     frame(&mut app, wheel(inside, -40.0)).drop_without_applying_deltas();
     for _ in 0..12 {
         frame(&mut app, vec![]).drop_without_applying_deltas();
@@ -1538,9 +1595,7 @@ fn font_list_scrolls_with_wheel_and_keeps_unapplied_draft() -> Result<(), &'stat
         serif_before.y - serif_after.y > 20.0,
         "滚轮没有移动内层候选"
     );
-    let visible_list = viewport("font_list")
-        .ok_or("滚动关闭了字体列表")?
-        .intersect(panel);
+    let visible_list = viewport("font_list").ok_or("滚动关闭了字体列表")?;
     let inter = visible_pos(&out, "Inter", visible_list).ok_or("滚动后 Inter 行不可选")?;
     out.textures_delta.clear();
     out.drop_without_applying_deltas();

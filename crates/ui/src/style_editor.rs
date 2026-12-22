@@ -17,8 +17,12 @@ pub(crate) struct StyleEditor {
     initialized: bool,
     pub open: bool,
     requested_font: Option<FontFamily>,
-    panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>)>,
+    panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>, bool)>,
     panel_revision: u64,
+}
+
+pub(crate) fn font_popup_id() -> egui::Id {
+    egui::Id::new("property_font_popup")
 }
 
 impl StyleEditor {
@@ -95,7 +99,7 @@ impl StyleEditor {
         session: &mut Session,
         fonts: &crate::fonts::FontChoices,
         mut editing: Option<(Option<ElementId>, &mut Style)>,
-        font_warning: Option<&str>,
+        loader: Option<&crate::fonts::FontLoader>,
         selection_style: Option<&mut TextStyle>,
     ) {
         let mut requested = self.requested_font.take();
@@ -110,7 +114,9 @@ impl StyleEditor {
         let is_editing = editing.is_some();
         let rect_id = egui::Id::new("object_properties_rect");
         if !self.open && !is_editing {
-            self.panel_context = None;
+            if self.panel_context.take().is_some() {
+                egui::Popup::close_id(ctx, font_popup_id());
+            }
             ctx.data_mut(|d| d.remove::<egui::Rect>(rect_id));
             return;
         }
@@ -120,36 +126,38 @@ impl StyleEditor {
         } else {
             self.context.kind().unwrap_or(PropertyKind::Shape)
         };
-        let panel_context = (kind, self.context, target);
+        let panel_context = (kind, self.context, target, is_editing);
         if self.panel_context != Some(panel_context) {
+            egui::Popup::close_id(ctx, font_popup_id());
             self.panel_context = Some(panel_context);
             self.panel_revision = self.panel_revision.wrapping_add(1);
         }
         // 切换对象或重新进入编辑时，上一张卡片的滚动位置和展开状态不再复用。
         let controls_id = (session.document_generation(), self.panel_revision);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
-        let title = match kind {
-            PropertyKind::Shape => "图形",
-            PropertyKind::Arrow => "箭头",
-            PropertyKind::Text => "文字设置",
+        let title = if is_editing {
+            "文字".to_owned()
+        } else {
+            target
+                .and_then(|id| session.doc().elements().get(id))
+                .map_or_else(
+                    || self.context.title(),
+                    |element| element.display_name().to_owned(),
+                )
         };
-        let subtitle = target
-            .and_then(|id| session.doc().elements().get(id))
-            .map(|element| {
-                if is_editing {
-                    format!("编辑 {}", element.display_name())
-                } else {
-                    element.display_name().to_owned()
-                }
-            })
-            .unwrap_or_else(|| {
-                if is_editing {
-                    target.map_or_else(|| "新建文字".into(), |id| format!("编辑对象 #{}", id.0))
-                } else {
-                    self.context.title()
-                }
-            });
-        let message = is_editing.then(|| font_warning.unwrap_or("点空白处完成"));
+        let rounded = match self.context {
+            PropertyContext::NewShape(shape) => shape == lineto_doc::ShapeKind::RoundedRect,
+            PropertyContext::Object(id, _) => session.doc().elements().get(id).is_some_and(|e| {
+                matches!(
+                    e.kind,
+                    lineto_doc::ElementKind::Shape {
+                        kind: lineto_doc::ShapeKind::RoundedRect,
+                        ..
+                    }
+                )
+            }),
+            _ => false,
+        };
         let position = bounds.min;
         let frame_margin = crate::ui_style::frame().total_margin();
         let content_width = (bounds.width() - frame_margin.left - frame_margin.right).max(0.0);
@@ -174,14 +182,16 @@ impl StyleEditor {
                     // 长名称只占一行，悬停可查看全名。
                     let header =
                         ui.scope_builder(egui::UiBuilder::new().id_salt("property_header"), |ui| {
-                            ui.strong(title);
-                            ui.add(egui::Label::new(&subtitle).truncate());
-                            if let Some(message) = message {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(message).small())
-                                        .truncate(),
-                                );
-                            }
+                            let theme = lineto_theme::Theme::light();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title)
+                                        .size(theme.typography.ui_large)
+                                        .strong(),
+                                )
+                                .truncate(),
+                            );
+                            ui.add_space(4.0);
                             ui.min_rect()
                         });
                     let header_actual = header.inner;
@@ -207,9 +217,13 @@ impl StyleEditor {
                                     style,
                                     kind,
                                     fonts,
+                                    loader,
                                     &mut requested,
                                     selection_style,
                                 );
+                                if rounded && !is_editing {
+                                    controls::corner_radius(ui, style);
+                                }
                                 if !is_editing
                                     && let Some(id) = target
                                     && let Some(index) = session.doc().elements().position(id)

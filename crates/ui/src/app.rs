@@ -94,7 +94,6 @@ pub struct LineToIoApp {
     style_editor: crate::style_editor::StyleEditor,
     fonts_installed: bool,
     font_choices: fonts::FontChoices,
-    font_warning: Option<String>,
     font_loader: Option<fonts::FontLoader>,
     /// 窗口标题栏是否已按主题重着色。
     titlebar_tinted: bool,
@@ -166,7 +165,6 @@ impl LineToIoApp {
                 bundled: vec![lineto_doc::FontFamily::Sans],
                 system: Vec::new(),
             },
-            font_warning: None,
             font_loader: None,
             titlebar_tinted: false,
             file_path: None,
@@ -484,7 +482,6 @@ impl LineToIoApp {
         }
         let loader = fonts::FontLoader::install(ctx);
         self.font_choices = loader.picker_choices(self.preferences.system_fonts.as_deref());
-        self.font_warning = loader.warning.clone();
         self.font_loader = Some(loader);
         self.fonts_installed = true;
     }
@@ -1162,7 +1159,6 @@ impl LineToIoApp {
                     }
                 }
             }
-            self.font_warning = loader.warning.clone();
         }
         self.dialogs
             .restore_focus(&ctx, self.canvas.text_editor.is_open());
@@ -1393,12 +1389,11 @@ impl LineToIoApp {
             .sync_context(&self.session, &self.canvas.new_style, property_tool);
         let editing = self.canvas.text_editor.is_open();
         self.canvas.text_input_blocked = editing;
-        let loading = self.font_loader.as_ref().and_then(|loader| {
-            loader
-                .pending()
-                .map(|f| format!("{} 加载中…", fonts::label(f)))
-                .or_else(|| loader.discovering().then(|| "正在查找系统字体…".into()))
-        });
+        let picker = crate::style_editor::font_popup_id();
+        let was_open = egui::Popup::is_id_open(&ctx, picker);
+        if was_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            egui::Popup::close_id(&ctx, picker);
+        }
         let mut selection_style = self.canvas.text_editor.selection_style();
         let selection_before = selection_style.clone();
         self.style_editor.show(
@@ -1407,9 +1402,13 @@ impl LineToIoApp {
             &mut self.session,
             &self.font_choices,
             self.canvas.text_editor.properties_mut(),
-            self.font_warning.as_deref().or(loading.as_deref()),
+            self.font_loader.as_ref(),
             selection_style.as_mut(),
         );
+        let picker_open = egui::Popup::is_id_open(&ctx, picker);
+        if editing && was_open && !picker_open && !self.dialogs.is_open() {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("document_text_draft")));
+        }
         if selection_style != selection_before
             && let Some(selection) = selection_style
         {
@@ -1419,7 +1418,7 @@ impl LineToIoApp {
         controls.panel = panel.unwrap_or(Rect::NOTHING);
         self.canvas.controls = controls;
         self.canvas.overlay_input_blocked =
-            self.pending_document_change.is_some() || self.dialogs.is_open();
+            picker_open || self.pending_document_change.is_some() || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if let Some(style) = self.style_editor.tool_draft() {
             self.canvas.new_style = style.clone();
