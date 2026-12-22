@@ -288,6 +288,95 @@ stage_menu() {
   done
 }
 
+show_worktree_summary() {
+  local entry state path kind item
+  local -i staged=0 unstaged=0 untracked=0 conflicts=0
+  local -a paths=() remaining=()
+  local -A seen=()
+  if ! read_paths status --porcelain=v1 -z --untracked-files=all --no-renames --ignore-submodules=none; then
+    info '暂时无法统计工作区。'
+    return
+  fi
+  for entry in "${paths[@]}"; do
+    state=${entry:0:2}
+    path=${entry:3}
+    seen["$path"]=1
+    kind=''
+    case $state in
+      '??') ((++untracked)); kind='未跟踪' ;;
+      DD|AU|UD|UA|DU|AA|UU) ((++conflicts)) ;;
+      *)
+        if [[ ${state:0:1} != ' ' ]]; then ((++staged)); fi
+        if [[ ${state:1:1} != ' ' ]]; then ((++unstaged)); kind='未暂存'; fi ;;
+    esac
+    if [[ $kind && ${1:-} == preview ]]; then remaining+=("$kind  $(label "$path")"); fi
+  done
+  printf '未提交文件  %d 个（已暂存 %d · 未暂存 %d · 未跟踪 %d' "${#seen[@]}" "$staged" "$unstaged" "$untracked"
+  if (( conflicts )); then printf ' · 有冲突 %d' "$conflicts"; fi
+  printf '）\n'
+  if (( ${#remaining[@]} )); then
+    printf '提交后会保留的改动\n'
+    for item in "${remaining[@]:0:5}"; do printf '  %s\n' "$item"; done
+    if (( ${#remaining[@]} > 5 )); then info '其余文件可在「查看改动」查看。'; fi
+  fi
+}
+
+show_commit_line() {
+  local caption=$1 oid=$2 detail
+  if [[ ! $oid ]]; then
+    printf '%s  暂无提交\n' "$caption"
+  elif detail=$(git --no-pager show -s --no-notes --no-show-signature --format='%h  %cs  %s' "$oid" -- 2>/dev/null); then
+    printf '%s  %s\n' "$caption" "$(label "$detail")"
+  else
+    printf '%s  %s（提交说明暂不在本地）\n' "$caption" "${oid:0:12}"
+  fi
+}
+
+tracking_tip() {
+  local tracking
+  # 推送地址与拉取地址不同时，本地 origin 记录不能代表推送目标。
+  [[ $(git remote get-url --all origin) == "$2" ]] || return 1
+  tracking=$(git rev-parse --verify -q "refs/remotes/origin/$1") || return 1
+  printf '%s\n' "$tracking"
+}
+
+preview_pending() {
+  local head=$1 branch_name=$2 target=$3 track count
+  [[ $head ]] || return 0
+  if track=$(tracking_tip "$branch_name" "$target") &&
+    count=$(git rev-list --count "$track..$head"); then
+    printf '待推送提交  %s 个（基于本地远端记录）\n' "$count"
+    if (( count > 0 )); then show_commit_list "$track..$head" 5; fi
+  else
+    info '没有可用的本地远端记录，无法估算待推送提交数。'
+  fi
+}
+
+show_commit_list() {
+  local revision=$1 limit=$2 entry
+  local -a args=(log --no-notes --no-show-signature --format='%h  %cs  %s')
+  if [[ $limit ]]; then args+=("-$limit"); fi
+  local output
+  output=$(git --no-pager "${args[@]}" "$revision" --) || return 1
+  while IFS= read -r entry; do
+    if [[ $entry ]]; then printf '  %s\n' "$(label "$entry")"; fi
+  done <<< "$output"
+}
+
+show_commit_receipt() {
+  local head=$1 parent
+  local -a paths=()
+  show_commit_line '本次提交' "$head"
+  if parent=$(git rev-parse --verify -q "$head^1"); then
+    read_paths diff --name-only --no-renames -z "$parent" "$head" -- &&
+      printf '实际提交文件  %d 个\n' "${#paths[@]}"
+  else
+    read_paths diff-tree --root --no-commit-id --name-only --no-renames -r -z "$head" -- &&
+      printf '实际提交文件  %d 个\n' "${#paths[@]}"
+  fi
+  show_worktree_summary
+}
+
 current_feature() {
   local full
   full=$(git symbolic-ref --quiet HEAD) || { fail '请先切换到本地功能分支。'; return; }
@@ -303,12 +392,18 @@ origin_url() {
   if [[ ! $url || $url == *$'\n'* ]]; then fail 'origin 需要有且仅有一个适用的地址。'; return; fi
 }
 
-show_target() {
-  local shown=$url
-  if [[ $shown =~ ^([[:alpha:]][[:alnum:]+.-]*://)[^/@]+@(.*)$ ]]; then
-    shown="${BASH_REMATCH[1]}***@${BASH_REMATCH[2]}"
+safe_url() {
+  if [[ $1 =~ ^([[:alpha:]][[:alnum:]+.-]*://)[^/@]+@(.*)$ ]]; then
+    printf '%s***@%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$1"
   fi
-  line "$yellow" '目标' "$1 origin/$branch  ($(label "$shown"))"
+}
+
+show_target() {
+  local route="$branch → origin/$branch"
+  if [[ ${2:-} == pull ]]; then route="origin/$branch → $branch"; fi
+  line "$yellow" '目标' "$1 $route  ($(label "$(safe_url "$url")"))"
 }
 
 check_target() {
@@ -320,21 +415,109 @@ check_target() {
   fi
 }
 
-push_head() {
-  local expected_branch=$1 expected_url=$2 head=$3 after_commit=$4
-  local ref="refs/heads/$expected_branch" remote
-  check_target "$expected_branch" "$expected_url" "$head" push || return 1
-  # 钩子达到同步条件时可能已经推送。先确认对应远端，避免重复推送。
-  if [[ $after_commit == yes && $(git rev-parse --verify -q "refs/remotes/origin/$expected_branch") == "$head" &&
-        $(git remote get-url --all origin) == "$expected_url" ]]; then
-    show_command ls-remote --exit-code --refs origin "$ref"
-    if remote=$(git ls-remote --exit-code --refs origin "$ref") && [[ $remote == "$head"$'\t'"$ref" ]]; then
-      ok "已核实 origin/$expected_branch 同步到 ${head:0:8}。"
+read_remote_tip() {
+  local target=$1 ref=$2 shown output code
+  remote_tip=''
+  shown=$(safe_url "$target")
+  # 已解析的推送地址若再次被 insteadOf 改写，就无法保证查询的是同一目标。
+  if [[ $(git ls-remote --get-url -- "$target" 2>/dev/null) != "$target" ]]; then
+    info '查询地址会被 Git 再次改写，无法确认是同一个远端。'
+    return 1
+  fi
+  show_command ls-remote --exit-code --refs -- "$shown" "$ref"
+  output=$("${git_cmd[@]}" ls-remote --exit-code --refs -- "$target" "$ref" 2>&1)
+  code=$?
+  if (( code == 2 )); then info '远端没有找到这个分支。'; return 1; fi
+  if (( code )); then
+    printf '%s\n' "${output//"$target"/"$shown"}"
+    return 1
+  fi
+  # ls-remote 的模式也匹配末尾路径。这里只接受完整分支名。
+  local oid name
+  while IFS=$'\t' read -r oid name; do
+    if [[ $name == "$ref" && $oid =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]; then
+      remote_tip=$oid
       return 0
     fi
+  done <<< "$output"
+  info '远端没有返回目标分支的提交号。'
+  return 1
+}
+
+show_push_range() {
+  local base=$1 head=$2 previous count
+  if [[ $base ]] && previous=$(git rev-parse --verify -q "$base^{commit}") &&
+     count=$(git rev-list --count "$previous..$head"); then
+    printf '本次同步      %s 个提交\n' "$count"
+    if (( count )); then
+      receipt_range="$previous..$head"
+      show_commit_list "$receipt_range" 5
+      if (( count > 5 )); then info '其余提交可在「本次提交明细」查看。'; fi
+    fi
+  else
+    info '本地缺少远端推送前的提交，无法核算本次同步数量。'
   fi
-  run_git push --no-follow-tags --recurse-submodules=no --set-upstream origin "$ref:$ref" || return 1
-  ok "origin/$expected_branch 已推送 ${head:0:8}。"
+}
+
+push_head() {
+  local expected_branch=$1 expected_url=$2 head=$3 hook_report=$4
+  local ref="refs/heads/$expected_branch" remote_tip output flag refs summary base
+  local receipt_range='' hook_confirmed=0
+  check_target "$expected_branch" "$expected_url" "$head" push || return 1
+  if [[ $hook_report == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* ]]; then
+    hook_confirmed=1
+  fi
+  if (( hook_confirmed )) || [[ $hook_report &&
+      $(git rev-parse --verify -q "refs/remotes/origin/$expected_branch") == "$head" ]]; then
+    # 钩子可能已经推送。查到相同的目标提交时省去重复推送。
+    if read_remote_tip "$expected_url" "$ref" && [[ $remote_tip == "$head" ]]; then
+      ok "已核实 origin/$expected_branch 已由提交钩子同步。"
+      show_commit_line '远端最新提交' "$remote_tip"
+      info '钩子未提供推送前的远端提交号，无法核算本次同步数量。'
+      result_menu "$head" '' "$expected_branch" "$expected_url"
+      return 0
+    elif (( hook_confirmed )); then
+      line "$yellow" '部分成功' "提交钩子报告已推送 origin/$expected_branch，助手未能确认目标仍指向本次提交。"
+      if [[ $remote_tip ]]; then show_commit_line '远端最新提交' "$remote_tip"; fi
+      result_menu "$head" '' "$expected_branch" "$expected_url"
+      return 0
+    fi
+    check_target "$expected_branch" "$expected_url" "$head" push || return 1
+  fi
+
+  # --porcelain 提供服务器报告的分支更新状态和推送前的提交号。
+  local -a args=(push --porcelain --no-follow-tags --recurse-submodules=no --set-upstream origin "$ref:$ref")
+  show_command "${args[@]}"
+  if ! output=$("${git_cmd[@]}" "${args[@]}" 2>&1); then
+    printf '%s\n' "${output//"$expected_url"/"$(safe_url "$expected_url")"}"
+    fail "推送到 origin/$expected_branch 失败，请查看上方原因。"
+    return 1
+  fi
+  local did_verify=0 short=${head:0:8}
+  if read_remote_tip "$expected_url" "$ref"; then did_verify=1; fi
+  if (( did_verify )) && [[ $remote_tip == "$head" ]]; then
+    ok "已同步到 origin/$expected_branch（$short）。"
+  elif (( did_verify )); then
+    line "$yellow" '部分成功' "推送命令成功，核对时 origin/$expected_branch 指向了其他提交。"
+  else
+    line "$yellow" '部分成功' "推送命令成功，暂时无法核实 origin/$expected_branch 的最新提交。"
+  fi
+  if (( did_verify )); then show_commit_line '远端最新提交' "$remote_tip"; fi
+  while IFS=$'\t' read -r flag refs summary; do
+    [[ $refs == "$ref:$ref" ]] || continue
+    case $flag in
+      ' ')
+        base=${summary%%..*}
+        if [[ $base =~ ^[a-f0-9]{4,64}$ ]]; then show_push_range "$base" "$head"
+        else info 'Git 未提供可识别的推送范围。'; fi ;;
+      '=') printf '本次同步      0 个提交（推送时远端已指向同一提交）\n' ;;
+      '*')
+        info '远端新建了该分支。下面显示分支最近的提交。'
+        show_commit_list "$head" 5 ;;
+    esac
+  done <<< "$output"
+  result_menu "$head" "$receipt_range" "$expected_branch" "$expected_url"
+  return 0
 }
 
 manual_sync() {
@@ -344,10 +527,12 @@ manual_sync() {
   expected_url=$url expected_branch=$branch
   if [[ $direction == push ]]; then
     show_target '推送到'
+    show_commit_line '最近本地提交' "$head"
+    preview_pending "$head" "$branch" "$url"
     confirm "确认推送 ${head:0:8}？" || return 0
-    push_head "$expected_branch" "$expected_url" "$head" no
+    push_head "$expected_branch" "$expected_url" "$head" ''
   else
-    show_target '从这里拉取'
+    show_target '拉取' pull
     confirm '确认拉取？仅允许快进，本地和远端分叉时会停止。' || return 0
     check_target "$expected_branch" "$expected_url" "$head" pull || return 0
     if run_git pull --no-rebase --ff-only --no-tags --no-recurse-submodules origin "refs/heads/$branch"; then
@@ -362,6 +547,9 @@ commit_menu() {
   current_feature || return 0
   expected_branch=$branch
   before=$(git rev-parse --verify -q HEAD)
+  printf '\n当前分支  %s\n' "$(label "$branch")"
+  show_commit_line '最近本地提交' "$before"
+  show_worktree_summary preview
   snapshot=$(git ls-files --stage | git hash-object --stdin) || { fail '无法读取暂存区。'; return; }
   list_files staged || return
   files=("${paths[@]}")
@@ -376,6 +564,8 @@ commit_menu() {
     expected_url=$url
     if [[ $mode == push ]]; then show_target '推送到'
     else show_target '项目钩子达到条件时会自动推送到'; fi
+    preview_pending "$before" "$branch" "$url"
+    if [[ $mode == push ]]; then info '本次新提交也会加入推送。'; fi
   fi
   first=${files[0]##*/}
   summary=$(label "$first")
@@ -406,14 +596,97 @@ commit_menu() {
   fi
   printf '%s\n' "$result"
   head=$(git rev-parse --verify HEAD) || { fail 'Git 已提交，但无法读取提交号。'; return; }
-  ok "本地已提交 ${head:0:8}，共 ${#files[@]} 个文件。"
+  ok "已在 $expected_branch 创建本地提交。"
+  show_commit_receipt "$head"
   if [[ $mode == push ]]; then
-    if ! push_head "$expected_branch" "$expected_url" "$head" yes; then
-      line "$yellow" '部分成功' "本地提交 ${head:0:8} 已保存，远端推送未确认。"
-    fi
+    if push_head "$expected_branch" "$expected_url" "$head" "$result"; then return 0; fi
+    line "$yellow" '部分成功' "本地提交 ${head:0:8} 已保存，远端推送未确认。"
+  elif [[ $result == *"自动同步：已核实 origin/$expected_branch = $head，计数清零"* && $expected_url ]]; then
+    if push_head "$expected_branch" "$expected_url" "$head" "$result"; then return 0; fi
+    info '提交钩子报告已同步，但当前目标已变化，请单独核对。'
   elif [[ $result == *自动归档失败* ]]; then
     line "$yellow" '部分成功' '本地提交已保存，项目自动同步未确认。'
   fi
+  result_menu "$head" '' "$expected_branch" "$expected_url"
+}
+
+branch_overview() {
+  local scope=$1 current rows ref symbolic detail marker
+  local -i shown=0
+  local -a roots
+  case $scope in
+    local) roots=(refs/heads/); printf '\n最近本地分支（最多 5 个）\n' ;;
+    remote) roots=(refs/remotes/); printf '\n最近远端分支（本地记录，最多 5 个）\n' ;;
+  esac
+  current=$(git symbolic-ref -q HEAD)
+  rows=$(git for-each-ref --sort=refname --sort=-committerdate \
+    --format='%(refname)%1f%(symref)%1f%(objectname:short)  %(committerdate:short)  %(subject)' "${roots[@]}") ||
+    { fail '读取分支列表失败。'; return; }
+  while IFS=$'\x1f' read -r ref symbolic detail; do
+    [[ $ref && ! $symbolic ]] || continue
+    marker=' '
+    [[ $ref == "$current" ]] && marker='*'
+    printf '  %s %s\n      %s\n' "$marker" "$(label "${ref#"${roots[0]}"}")" "$(label "$detail")"
+    if (( ++shown == 5 )); then break; fi
+  done <<< "$rows"
+  if (( ! shown )); then info '暂无分支记录。'; fi
+}
+
+branch_details() {
+  local rows ref symbolic short track upstream detail
+  local -a refs=() names=()
+  rows=$(git for-each-ref --format='%(refname)%1f%(symref)%1f%(refname:short)' refs/heads/ refs/remotes/) ||
+    { fail '读取分支列表失败。'; return; }
+  while IFS=$'\x1f' read -r ref symbolic short; do
+    [[ $ref && ! $symbolic ]] || continue
+    refs+=("$ref")
+    if [[ $ref == refs/remotes/* ]]; then short+='（远端本地记录）'; fi
+    names+=("$short")
+  done <<< "$rows"
+  if (( ${#refs[@]} == 0 )); then info '暂无分支记录。'; return; fi
+  pick_item '选择要查看的分支' "${names[@]}" || return 0
+  ref=${refs[choice-1]}
+  printf '\n分支  %s\n' "$(label "${names[choice-1]}")"
+  detail=$(git for-each-ref --format='%(upstream:short)%1f%(upstream:trackshort)' "$ref")
+  IFS=$'\x1f' read -r upstream track <<< "$detail"
+  if [[ $upstream ]]; then
+    printf '跟踪分支  %s %s（本地记录）\n' "$(label "$upstream")" "$track"
+  elif [[ $ref == refs/heads/* ]]; then
+    printf '跟踪分支  未设置\n'
+  fi
+  printf '最近 5 条提交\n'
+  show_commit_list "$ref" 5
+}
+
+verify_result_target() {
+  local branch_name=$1 target=$2 remote_tip current_url
+  current_url=$(git remote get-url --push --all origin)
+  if [[ $current_url != "$target" ]]; then
+    info 'origin 推送地址已变化，请重新选择要核对的目标。'
+    return
+  fi
+  printf '\n核对目标  origin/%s\n' "$(label "$branch_name")"
+  if read_remote_tip "$target" "refs/heads/$branch_name"; then
+    show_commit_line '远端最新提交' "$remote_tip"
+  else
+    info '未能确认目标分支的最新提交。'
+  fi
+}
+
+result_menu() {
+  local head=$1 range=$2 branch_name=$3 target=$4 choice
+  local -a options=('本次提交明细' '最近本地分支' '最近远端分支（本地记录）')
+  if [[ $target ]]; then options+=('核对远端目标分支'); fi
+  while pick_item '结果详情' "${options[@]}"; do
+    case $choice in
+      1)
+        if [[ $range ]]; then printf '\n本次同步的提交\n'; show_commit_list "$range" ''
+        else run_git show --no-notes --no-show-signature --stat --format='%h  %cs  %s' "$head" --; fi ;;
+      2) branch_overview local ;;
+      3) branch_overview remote ;;
+      4) verify_result_target "$branch_name" "$target" ;;
+    esac
+  done
 }
 
 branch_menu() {
@@ -497,11 +770,13 @@ branches_menu() {
   while pick_item '分支' '查看分支' '新建并切换分支' '切换分支'; do
     case $choice in
       1)
-        if pick_item '查看分支' '本地分支' '远端分支' '全部分支和跟踪关系'; then
+        if pick_item '查看分支' '最近本地分支' '最近远端分支（本地记录）' \
+          '全部分支和跟踪关系' '按分支查看提交详情'; then
           case $choice in
-            1) run_git branch --list --verbose ;;
-            2) run_git branch --remotes --verbose ;;
+            1) branch_overview local ;;
+            2) branch_overview remote ;;
             3) run_git branch --all -vv ;;
+            4) branch_details ;;
           esac
         fi ;;
       2) branch_menu new ;;
