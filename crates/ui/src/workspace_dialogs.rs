@@ -292,31 +292,30 @@ impl WorkspaceDialogs {
         let frame = ui_style::frame();
         let id = egui::Id::new("workspace_dialog");
         let mut modal = egui::Modal::new(id).frame(frame);
-        // 命令卡固定为响应式尺寸。搜索只改变列表，不改变外框或焦点位置。
-        let height = if matches!(dialog, Dialog::Settings) {
-            (screen.height() - 64.0).clamp(220.0, 460.0)
-        } else {
-            (screen.height() * 0.60)
-                .clamp(180.0, 448.0)
-                .min(screen.height() - 48.0)
-        };
-        if matches!(dialog, Dialog::Commands | Dialog::Settings) {
-            let outer = egui::vec2(width, height) + frame.total_margin().sum();
-            modal = modal.area(
-                egui::Area::new(id)
-                    .kind(egui::UiKind::Modal)
-                    .order(egui::Order::Foreground)
-                    .sense(egui::Sense::hover())
-                    .default_size(outer)
-                    .constrain(false)
-                    .fixed_pos(screen.center() - outer * 0.5),
-            );
+        let margins = frame.total_margin().sum();
+        let spacing = lineto_theme::Theme::light().spacing;
+        // 内容滚动范围随窗口缩放，搜索结果变化时窗口和输入框留在原位。
+        let height = match dialog {
+            Dialog::Settings => (screen.height() - 64.0).clamp(220.0, 460.0),
+            Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
+            Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
         }
+        .min(screen.height() - margins.y - spacing.sm * 2.0);
+        let outer = egui::vec2(width, height) + margins;
+        modal = modal.area(
+            egui::Area::new(id)
+                .kind(egui::UiKind::Modal)
+                .order(egui::Order::Foreground)
+                .sense(egui::Sense::hover())
+                .default_size(outer)
+                .constrain(false)
+                .fixed_pos(screen.center() - outer * 0.5),
+        );
         let response = modal.show(ctx, |ui| {
             ui.set_width(width);
+            ui.set_height(height);
             match dialog {
                 Dialog::Settings => {
-                    ui.set_height(height);
                     close = settings.show(ui, height);
                 }
                 Dialog::Help => {
@@ -334,8 +333,15 @@ impl WorkspaceDialogs {
                         });
                     });
                     ui.separator();
+                    let note = ui.painter().layout(
+                        "绘图尚未保存到文件，关闭绘图窗口会丢失内容。".into(),
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                        ui.available_width(),
+                    );
+                    let footer_height = note.size().y + ui.spacing().item_spacing.y * 3.0;
                     egui::ScrollArea::vertical()
-                        .max_height((ctx.content_rect().height() - 180.0).max(80.0))
+                        .max_height((ui.available_height() - footer_height).max(0.0))
                         .show(ui, |ui| {
                             for (icon, label, key) in [
                                 (Icon::Select, "选择与移动", "V"),
@@ -352,13 +358,15 @@ impl WorkspaceDialogs {
                             }
                         });
                     ui.separator();
-                    ui.small("绘图尚未保存到文件，关闭绘图窗口会丢失内容。");
+                    ui.label(note);
                 }
                 Dialog::Commands => {
-                    ui.set_height(height);
                     ui.horizontal(|ui| {
+                        let input_width = ui.available_width()
+                            - ui_style::CONTROL_HEIGHT
+                            - ui.spacing().item_spacing.x;
                         let edit = ui.add_sized(
-                            [width - 40.0, 36.0],
+                            [input_width, ui_style::CONTROL_HEIGHT],
                             egui::TextEdit::singleline(&mut self.query)
                                 .id(egui::Id::new("workspace_command_query"))
                                 .return_key(None)
@@ -382,7 +390,7 @@ impl WorkspaceDialogs {
                         )
                         .clicked();
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(spacing.xs);
                     let query = self.query.trim().to_lowercase();
                     let filtered: Vec<_> = ENTRIES
                         .iter()
@@ -415,7 +423,7 @@ impl WorkspaceDialogs {
                     }
                     egui::ScrollArea::vertical()
                         .id_salt("command_results")
-                        .max_height(height - 48.0)
+                        .max_height(ui.available_height())
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;

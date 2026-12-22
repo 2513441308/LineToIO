@@ -1347,7 +1347,7 @@ fn chrome_text_uses_readable_sizes_at_native_dpi_without_changing_document_text(
         let mut out = run(&mut app, vec![]);
         out.textures_delta.clear();
         assert!((out.pixels_per_point - dpi).abs() < 0.01);
-        for (label, size) in [("命令查找", 16.0), ("Ctrl+K", 13.0)] {
+        for (label, size) in [("命令查找", 14.0), ("Ctrl+K", 12.0)] {
             assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::Text(t) if t.galley.text()==label&&t.galley.job.sections.iter().all(|s|s.format.font_id.size==size))),"{label} 应使用 {size} 点，DPI={dpi}");
         }
         out.drop_without_applying_deltas();

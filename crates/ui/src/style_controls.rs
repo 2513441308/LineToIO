@@ -351,18 +351,32 @@ fn font_picker(
     let popup_id = super::font_popup_id();
     let search_id = popup_id.with("search");
     let screen = ui.ctx().content_rect();
-    let gap = 8.0 + ui_style::frame().total_margin().right + ui_style::scroll_bar_width(ui.ctx());
-    let popup_width = (screen.right() - rect.right() - gap - 28.).clamp(120., 240.);
-    let list_height = (screen.height() - 160.).clamp(68., 272.);
+    let frame = ui_style::menu_frame();
+    let margin = frame.total_margin();
+    let gap = t.spacing.sm
+        + ui_style::frame().total_margin().right
+        + ui_style::scroll_bar_width(ui.ctx());
+    let popup_width =
+        (screen.right() - rect.right() - gap - margin.left - margin.right - t.spacing.sm)
+            .clamp(120.0, 240.0);
+    let below = screen.bottom() - rect.top();
+    let above = rect.bottom() - screen.top();
+    let (align, available) = if below >= above
+        || below >= 272.0 + margin.top + margin.bottom + ui_style::CONTROL_HEIGHT
+    {
+        (egui::RectAlign::RIGHT_START, below)
+    } else {
+        (egui::RectAlign::RIGHT_END, above)
+    };
     let just_opened = response.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
     let mut choice = None;
     egui::Popup::from_toggle_button_response(&response)
         .id(popup_id)
-        .align(egui::RectAlign::RIGHT_START)
+        .align(align)
         .align_alternatives(&[])
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(gap)
-        .frame(ui_style::menu_frame())
+        .frame(frame)
         .width(popup_width)
         .show(|ui| {
             ui.set_width(popup_width);
@@ -413,6 +427,10 @@ fn font_picker(
                     filter.is_empty() || crate::fonts::label(f).to_lowercase().contains(&filter)
                 })
                 .collect();
+            let header_height = ui.cursor().top() - ui.min_rect().top();
+            let list_height =
+                (available - margin.top - margin.bottom - header_height - t.spacing.sm)
+                    .clamp(ui_style::CONTROL_HEIGHT, 272.0);
             let mut scroll = egui::ScrollArea::vertical()
                 .id_salt("font_candidates")
                 .max_height(list_height)

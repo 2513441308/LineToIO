@@ -19,7 +19,7 @@ const VIEW: [(Icon, &str, Option<&str>); 3] = [
 ];
 fn content_width(ctx: &egui::Context, entries: &[(Icon, &str, Option<&str>)]) -> f32 {
     let t = lineto_theme::Theme::light().typography;
-    let body = ui_style::font(ctx, t.ui_size + 1.0);
+    let body = ui_style::font(ctx, t.ui_size);
     let shortcut = ui_style::font(ctx, t.ui_small);
     let width = ctx.fonts_mut(|fonts| {
         entries
@@ -46,7 +46,7 @@ fn content_width(ctx: &egui::Context, entries: &[(Icon, &str, Option<&str>)]) ->
 fn rows(ui: &mut egui::Ui, width: f32, below: f32, show: impl FnOnce(&mut egui::Ui)) {
     ui.set_width(width);
     egui::ScrollArea::vertical()
-        .max_height(below.max(ui_style::MAIN_MENU_ROW))
+        .max_height(below.max(ui_style::CONTROL_HEIGHT))
         .show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -59,12 +59,15 @@ impl MainMenu {
     pub fn show(&mut self, response: &egui::Response, editing: bool) -> Option<Action> {
         let mut action = None;
         let screen = response.ctx.content_rect();
-        let remaining = screen.bottom() - response.rect.bottom() - 36.0;
+        let menu_frame = ui_style::menu_frame();
+        let gap = lineto_theme::Theme::light().spacing.md;
+        let margin = menu_frame.total_margin();
+        let remaining = screen.bottom() - response.rect.bottom() - gap - margin.top - margin.bottom;
         egui::Popup::menu(response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(ui_style::menu_frame())
+            .frame(menu_frame)
             .style(ui_style::main_menu_style)
-            .gap(10.0)
+            .gap(gap)
             .show(|ui| {
                 rows(ui, content_width(ui.ctx(), &ROOT), remaining, |ui| {
                     // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
@@ -93,7 +96,7 @@ impl MainMenu {
                         rows(
                             ui,
                             content_width(ui.ctx(), &VIEW),
-                            screen.height() - 48.0,
+                            screen.height() - margin.top - margin.bottom,
                             |ui| {
                                 for ((icon, label, key), value) in VIEW.into_iter().zip([
                                     Action::ZoomIn,
@@ -164,8 +167,8 @@ mod tests {
         let search = workspace_label(&ctx, &mut app, "命令查找");
         let view = workspace_label(&ctx, &mut app, "视图");
         let help = workspace_label(&ctx, &mut app, "操作说明");
-        assert!((view.y - search.y - 36.0).abs() < 1.0);
-        assert!((help.y - view.y - 36.0).abs() < 1.0);
+        assert!((view.y - search.y - 32.0).abs() < 1.0);
+        assert!((help.y - view.y - 32.0).abs() < 1.0);
         assert!((search.x - view.x).abs() < 40.0);
     }
     #[test]

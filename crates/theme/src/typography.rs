@@ -42,9 +42,9 @@ pub struct Typography {
 impl Typography {
     pub const fn default_ui() -> Self {
         Typography {
-            ui_size: 15.0,
-            ui_small: 13.0,
-            ui_large: 17.0,
+            ui_size: 14.0,
+            ui_small: 12.0,
+            ui_large: 16.0,
             canvas_size: 16.0,
             ui_weight: FontWeight::Regular,
             line_height: 1.4,

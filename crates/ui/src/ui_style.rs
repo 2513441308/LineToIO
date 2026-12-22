@@ -353,7 +353,6 @@ pub(crate) fn anchored_menu<R>(
 const MENU_INK: Color32 = Color32::from_rgb(128, 96, 0);
 const MENU_SECONDARY: Color32 = Color32::from_rgb(118, 93, 41);
 const MENU_HOVER: Color32 = Color32::from_rgb(255, 244, 214);
-pub(crate) const MAIN_MENU_ROW: f32 = 36.0;
 pub(crate) fn main_menu_style(style: &mut egui::Style) {
     let frame = menu_frame();
     style.visuals.window_fill = frame.fill;
@@ -453,10 +452,7 @@ fn row(
         let interactive = !matches!(kind, RowKind::Shortcut);
         let selected = matches!(kind, RowKind::Menu { selected: true });
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(
-                ui.available_width(),
-                if main_menu { MAIN_MENU_ROW } else { 32.0 },
-            ),
+            egui::vec2(ui.available_width(), CONTROL_HEIGHT),
             if interactive {
                 egui::Sense::click()
             } else {
@@ -503,10 +499,7 @@ fn row(
             rect.left_center() + egui::vec2(36.0, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            font(
-                ui.ctx(),
-                t.typography.ui_size + if main_menu { 1.0 } else { 0.0 },
-            ),
+            font(ui.ctx(), t.typography.ui_size),
             ink,
         );
         if let Some(text) = trailing {
@@ -545,7 +538,8 @@ pub(crate) fn icon_button(
     enabled: bool,
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(egui::Vec2::splat(CONTROL_HEIGHT), egui::Sense::hover());
         let response = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
         let rect = egui::Rect::from_center_size(
             rect.center(),
