@@ -142,19 +142,21 @@ impl Session {
             .elements()
             .get(id)
             .filter(|e| {
-                matches!(
-                    e.kind,
-                    lineto_doc::ElementKind::Shape { .. }
-                        | lineto_doc::ElementKind::Text { .. }
-                        | lineto_doc::ElementKind::Arrow {
-                            start: ArrowEndpoint::Free(_),
-                            ..
-                        }
-                        | lineto_doc::ElementKind::Arrow {
-                            end: ArrowEndpoint::Free(_),
-                            ..
-                        }
-                )
+                !e.locked
+                    && matches!(
+                        e.kind,
+                        lineto_doc::ElementKind::Shape { .. }
+                            | lineto_doc::ElementKind::Text { .. }
+                            | lineto_doc::ElementKind::Stroke { .. }
+                            | lineto_doc::ElementKind::Arrow {
+                                start: ArrowEndpoint::Free(_),
+                                ..
+                            }
+                            | lineto_doc::ElementKind::Arrow {
+                                end: ArrowEndpoint::Free(_),
+                                ..
+                            }
+                    )
             })
             .map(|_| Translation {
                 id,
@@ -228,6 +230,26 @@ impl Session {
             self.history.advance_revision();
         }
         match command {
+            Command::AddStroke { points, style } => {
+                let id = self.doc.alloc_id();
+                let name = self.doc.next_name("笔迹");
+                self.doc.add(Element {
+                    id,
+                    name,
+                    kind: ElementKind::Stroke { points },
+                    style,
+                    locked: false,
+                    z: 0,
+                });
+                self.selection.set(vec![id]);
+            }
+            Command::SetLocked { ids, locked } => {
+                for id in ids {
+                    if let Some(element) = self.doc.elements_mut().get_mut(id) {
+                        element.locked = locked;
+                    }
+                }
+            }
             Command::AddShape {
                 kind,
                 bounds,
@@ -244,6 +266,7 @@ impl Session {
                         text_runs: Vec::new(),
                     },
                     style: style.clone(),
+                    locked: false,
                     z: 0,
                 }
                 .type_name();
@@ -258,6 +281,7 @@ impl Session {
                         text_runs: Vec::new(),
                     },
                     style,
+                    locked: false,
                     z: 0,
                 };
                 self.doc.add(element);
@@ -280,6 +304,7 @@ impl Session {
                         text_runs,
                     },
                     style,
+                    locked: false,
                     z: 0,
                 });
                 self.selection.set(vec![id]);
@@ -340,7 +365,8 @@ impl Session {
             Command::Translate { ids, dx, dy } => {
                 let mut changed_arrows = Vec::new();
                 for id in ids {
-                    if let Some(element) = self.doc.elements_mut().get_mut(id) {
+                    if let Some(element) = self.doc.elements_mut().get_mut(id).filter(|e| !e.locked)
+                    {
                         match &mut element.kind {
                             lineto_doc::ElementKind::Shape { bounds, .. }
                             | lineto_doc::ElementKind::Text { bounds, .. } => {
@@ -356,6 +382,12 @@ impl Session {
                                     *start = next_start;
                                     *end = next_end;
                                     changed_arrows.push(id);
+                                }
+                            }
+                            ElementKind::Stroke { points } => {
+                                for point in points {
+                                    point.x += dx;
+                                    point.y += dy;
                                 }
                             }
                         }
@@ -405,6 +437,7 @@ impl Session {
         dy: f64,
         snap_threshold: f64,
     ) -> Result<(), &'static str> {
+        self.ensure_unlocked(shape_id)?;
         if !dx.is_finite() || !dy.is_finite() || !snap_threshold.is_finite() || snap_threshold < 0.0
         {
             return Err("invalid_parameters");
@@ -500,6 +533,7 @@ impl Session {
                 label: String::new(),
             },
             style,
+            locked: false,
             z: 0,
         });
         if select {
@@ -532,6 +566,7 @@ impl Session {
         mut start: ArrowEndpoint,
         end: ArrowEndpoint,
     ) -> Result<(Document, ElementId), &'static str> {
+        self.ensure_unlocked(id)?;
         let elements = self.doc.elements();
         let element = elements.get(id).ok_or("missing_target")?;
         let ElementKind::Arrow {
@@ -584,6 +619,7 @@ impl Session {
         end: ArrowEndpoint,
         style: lineto_doc::Style,
     ) -> Result<(Document, ElementId), &'static str> {
+        self.ensure_unlocked(existing_id)?;
         let current = self.doc.elements();
         let mut next = self.doc.clone();
         let Some(element) = next.elements_mut().get_mut(existing_id) else {
@@ -610,6 +646,7 @@ impl Session {
                 label: String::new(),
             },
             style,
+            locked: false,
             z: 0,
         });
         next.elements_mut().mark_shared_arrow_start(existing_id);
@@ -655,7 +692,28 @@ impl Session {
     /// 拒绝时返回固定原因码：同值、无目标、类型不符、几何/参数无效或非法箭头。
     fn classify(&self, command: &Command) -> Result<(), &'static str> {
         use lineto_doc::ElementKind;
+        if let Command::Resize { id, .. }
+        | Command::MoveLayer { id, .. }
+        | Command::SetStyle { id, .. }
+        | Command::SetText { id, .. }
+        | Command::EditText { id, .. } = command
+        {
+            self.ensure_unlocked(*id)?;
+        }
         match command {
+            Command::AddStroke { points, .. } => lineto_doc::valid_stroke_points(points)
+                .then_some(())
+                .ok_or("invalid_geometry"),
+            Command::SetLocked { ids, locked } => ids
+                .iter()
+                .any(|id| {
+                    self.doc
+                        .elements()
+                        .get(*id)
+                        .is_some_and(|e| e.locked != *locked)
+                })
+                .then_some(())
+                .ok_or("unchanged"),
             Command::AddShape { .. } => Ok(()),
             Command::AddText { bounds, text, .. } => {
                 if text.trim().is_empty() {
@@ -754,7 +812,7 @@ impl Session {
                 },
             },
             Command::Delete { ids } => {
-                if ids.iter().any(|id| self.doc.elements().get(*id).is_some()) {
+                if ids.iter().any(|id| self.doc.can_delete(*id)) {
                     Ok(())
                 } else {
                     Err("missing_target")
@@ -768,8 +826,15 @@ impl Session {
                     return Err("missing_target");
                 }
                 let mut found = false;
+                let mut changed = false;
                 for id in ids {
-                    match self.doc.elements().get(*id).map(|e| &e.kind) {
+                    match self
+                        .doc
+                        .elements()
+                        .get(*id)
+                        .filter(|e| !e.locked)
+                        .map(|e| &e.kind)
+                    {
                         Some(
                             ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. },
                         ) => {
@@ -779,7 +844,7 @@ impl Session {
                                 || bounds.max_x + dx != bounds.max_x
                                 || bounds.max_y + dy != bounds.max_y
                             {
-                                return Ok(());
+                                changed = true;
                             }
                         }
                         Some(ElementKind::Arrow { start, end, .. }) => {
@@ -787,13 +852,25 @@ impl Session {
                             if start.translated(*dx, *dy) != *start
                                 || end.translated(*dx, *dy) != *end
                             {
-                                return Ok(());
+                                changed = true;
+                            }
+                        }
+                        Some(ElementKind::Stroke { points }) => {
+                            found = true;
+                            for point in points {
+                                let moved = lineto_geom::Point::new(point.x + dx, point.y + dy);
+                                if !moved.x.is_finite() || !moved.y.is_finite() {
+                                    return Err("invalid_geometry");
+                                }
+                                changed |= moved != *point;
                             }
                         }
                         None => {}
                     }
                 }
-                if found {
+                if changed {
+                    Ok(())
+                } else if found {
                     Err("unchanged")
                 } else {
                     Err("missing_target")
@@ -803,6 +880,14 @@ impl Session {
             | Command::TranslateShapeAndSnap { .. }
             | Command::SetArrowEndpoints { .. }
             | Command::AddArrowWithSharedStart { .. } => Err("unsupported"),
+        }
+    }
+
+    fn ensure_unlocked(&self, id: ElementId) -> Result<(), &'static str> {
+        match self.doc.elements().get(id) {
+            Some(e) if e.locked => Err("locked"),
+            Some(_) => Ok(()),
+            None => Err("missing_target"),
         }
     }
 
@@ -874,6 +959,15 @@ impl Session {
                         return Err("invalid_geometry");
                     };
                     (*start, *end) = (a, b);
+                }
+                ElementKind::Stroke { points } => {
+                    for point in points.iter_mut() {
+                        point.x += dx;
+                        point.y += dy;
+                    }
+                    if !lineto_doc::valid_stroke_points(points) {
+                        return Err("invalid_geometry");
+                    }
                 }
             }
             element.name = next.next_name(element.type_name());

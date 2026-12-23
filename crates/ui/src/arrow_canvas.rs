@@ -20,6 +20,9 @@ impl CanvasView {
             Option<(ElementId, ArrowEndpoint)>,
         )>;
         for element in elements.iter_rev() {
+            if element.locked {
+                continue;
+            }
             let ElementKind::Arrow { start, end, .. } = element.kind else {
                 continue;
             };
@@ -77,6 +80,9 @@ impl CanvasView {
         let mut nearest_shared = None::<(f64, ElementId, ArrowEndpoint, Point)>;
         let mut nearest_bound = None::<(f64, ElementId, ArrowEndpoint, Point)>;
         for element in elements.iter_rev() {
+            if element.locked {
+                continue;
+            }
             let ElementKind::Arrow { start, end, .. } = element.kind else {
                 continue;
             };
@@ -201,7 +207,7 @@ impl CanvasView {
         pointer: Pos2,
     ) -> Option<arrow_edit::EndpointDraft> {
         let id = *session.selection().ids().first()?;
-        let e = session.doc().elements().get(id)?;
+        let e = session.doc().elements().get(id).filter(|e| !e.locked)?;
         let ElementKind::Arrow { start, end, .. } = e.kind else {
             return None;
         };
@@ -235,6 +241,7 @@ impl CanvasView {
             .ids()
             .first()
             .and_then(|id| elements.get(*id))
+            .filter(|e| !e.locked)
         else {
             return;
         };

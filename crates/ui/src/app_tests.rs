@@ -829,21 +829,7 @@ fn arrow_group_right_click_picks_head_style_and_property_panel_sets_line_style_a
     for _ in 0..3 {
         run(&mut app, vec![]).drop_without_applying_deltas();
     }
-    let mut out = run(&mut app, vec![]);
-    out.textures_delta.clear();
-    let arrow_slot = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::LineSegment { points, stroke }
-                if stroke.width == 1.5 && points[0].y < 60.0 =>
-            {
-                Some(points[0].lerp(points[1], 0.5))
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
-    out.drop_without_applying_deltas();
+    let arrow_slot = workspace_label(&ctx, &mut app, "A");
     click(&mut app, arrow_slot, egui::PointerButton::Secondary);
     let mut out = run(&mut app, vec![]);
     out.textures_delta.clear();
@@ -1104,6 +1090,153 @@ pub(super) fn workspace_label(
     assert!(pos.is_some(), "未找到 {label}");
     pos.unwrap_or(egui::pos2(-100.0, -100.0))
 }
+
+#[test]
+fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::error::Error>> {
+    use egui::{Event, Key, Modifiers, PointerButton, pos2};
+    use lineto_doc::ElementKind;
+    use lineto_engine::Command;
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let frame = |app: &mut LineToIoApp, events| {
+        workspace_frame_at_size(&ctx, app, egui::vec2(640.0, 400.0), events)
+    };
+    let key = |app: &mut LineToIoApp, key| {
+        frame(
+            app,
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec(),
+        )
+        .drop_without_applying_deltas();
+    };
+    let gesture = |app: &mut LineToIoApp, from, to| {
+        for (pos, pressed) in [(from, true), (to, false)] {
+            frame(
+                app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    key(&mut app, Key::P);
+    assert_eq!(app.toolbar.active, Tool::Pen);
+    for _ in 0..2 {
+        frame(&mut app, vec![]).drop_without_applying_deltas();
+    }
+
+    let mut output = frame(&mut app, vec![]);
+    output.textures_delta.clear();
+    let bounds = app.canvas.controls.tools;
+    assert!(app.canvas.controls.menu.right() < bounds.left() && bounds.right() < 640.0);
+    assert!((bounds.center().x - 320.0).abs() < 1.0);
+    for label in ["P", "E"] {
+        let mark = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .ok_or("工具快捷键角标未绘制")?;
+        assert!(
+            bounds.contains_rect(mark) && mark.top() >= bounds.center().y + 8.0,
+            "角标 {label}：{mark:?}，工具栏：{bounds:?}"
+        );
+    }
+    let coarse = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == "粗" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .ok_or("画笔属性未显示笔宽")?;
+    output.drop_without_applying_deltas();
+    gesture(&mut app, coarse, coarse);
+    assert_eq!(
+        app.style_editor.tool_draft().map(|s| s.stroke_width),
+        Some(3.0)
+    );
+
+    for y in [220.0, 250.0] {
+        gesture(&mut app, pos2(360.0, y), pos2(520.0, y));
+        assert_eq!(app.toolbar.active, Tool::Pen);
+    }
+    let dot = pos2(440.0, 280.0);
+    gesture(&mut app, dot, dot);
+    let ids: Vec<_> = app.session.doc().elements().iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 3);
+    for (id, expected_len) in ids.iter().zip([2, 2, 1]) {
+        let stroke = app.session.doc().elements().get(*id).ok_or("笔迹丢失")?;
+        assert!(
+            matches!(&stroke.kind, ElementKind::Stroke { points } if points.len() == expected_len)
+        );
+        assert_eq!(stroke.style.stroke_width, 3.0);
+    }
+
+    key(&mut app, Key::V);
+    gesture(&mut app, dot, dot);
+    let locked = ids[2];
+    assert_eq!(app.session.selection().ids(), &[locked]);
+    let lock_button = pos2(bounds.left() + 24.0, bounds.center().y);
+    gesture(&mut app, lock_button, lock_button);
+    assert!(app.selection_is_locked());
+    let original = app.session.doc().elements().get(locked).cloned();
+    let locked_version = app.session.doc_version();
+    gesture(&mut app, dot, pos2(490.0, 320.0));
+    app.session.execute(Command::SetStyle {
+        id: locked,
+        style: Default::default(),
+    });
+    app.session.execute(Command::Delete { ids: vec![locked] });
+    assert_eq!(app.session.doc_version(), locked_version);
+    assert_eq!(app.session.doc().elements().get(locked), original.as_ref());
+
+    key(&mut app, Key::E);
+    assert_eq!(app.toolbar.active, Tool::Eraser);
+    gesture(&mut app, pos2(440.0, 185.0), pos2(440.0, 310.0));
+    assert_eq!(app.session.doc().elements().iter().count(), 1);
+    assert_eq!(app.session.doc().elements().get(locked), original.as_ref());
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().iter().count(), 3);
+
+    let path = app_temp_save_path("locked-ink");
+    lineto_io::save(&path, app.session.doc())?;
+    assert!(std::fs::read_to_string(&path)?.contains("\"version\": 4"));
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    assert_eq!(reopened.elements().get(locked), original.as_ref());
+    app.session.load(reopened);
+    key(&mut app, Key::V);
+    gesture(&mut app, dot, dot);
+    assert!(app.selection_is_locked());
+    frame(&mut app, vec![]).drop_without_applying_deltas();
+    gesture(&mut app, lock_button, lock_button);
+    assert!(!app.selection_is_locked());
+    app.session.execute(Command::Delete { ids: vec![locked] });
+    assert!(app.session.doc().elements().get(locked).is_none());
+    Ok(())
+}
+
 #[test]
 fn layer_buttons_move_the_selected_object_and_survive_reopen()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1259,21 +1392,7 @@ fn clicking_tools_updates_sidebar_immediately_and_main_menu_is_separate() {
     for _ in 0..3 {
         workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     }
-    let mut out = workspace_frame(&ctx, &mut app, vec![]);
-    out.textures_delta.clear();
-    let arrow = out
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::LineSegment { points, stroke }
-                if stroke.width == 1.5 && points[0].y < 60.0 =>
-            {
-                Some(points[0].lerp(points[1], 0.5))
-            }
-            _ => None,
-        })
-        .unwrap_or(egui::pos2(-100.0, -100.0));
-    out.drop_without_applying_deltas();
+    let arrow = workspace_label(&ctx, &mut app, "A");
     workspace_click(&ctx, &mut app, arrow);
     assert_eq!(app.toolbar.active, Tool::Connect);
     workspace_label(&ctx, &mut app, "新建箭头");

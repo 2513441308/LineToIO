@@ -10,6 +10,7 @@ pub(super) enum Action {
     Undo,
     Redo,
     Delete,
+    ToggleLock,
     ZoomIn,
     ZoomOut,
     ResetView,
@@ -60,7 +61,7 @@ impl Action {
         self.shortcut().map(|shortcut| shortcut.text)
     }
 
-    fn display_shortcut(self, keys: &ToolKeys, tools: &[Tool; 6]) -> Option<&'static str> {
+    fn display_shortcut(self, keys: &ToolKeys, tools: &[Tool]) -> Option<&'static str> {
         match self {
             Self::Tool(tool) if tools.contains(&tool) => tool.shortcut_text(keys),
             _ => self.shortcut_text(),
@@ -158,6 +159,27 @@ const ENTRIES: &[Entry] = &[
         keywords: "text",
     },
     Entry {
+        action: Action::Tool(Tool::Pen),
+        label: "画笔工具",
+        icon: Icon::Pen,
+        group: "绘图",
+        keywords: "pen freehand brush",
+    },
+    Entry {
+        action: Action::Tool(Tool::Eraser),
+        label: "橡皮工具",
+        icon: Icon::Eraser,
+        group: "绘图",
+        keywords: "eraser",
+    },
+    Entry {
+        action: Action::ToggleLock,
+        label: "锁定或解锁所选对象",
+        icon: Icon::Lock(true),
+        group: "编辑",
+        keywords: "lock unlock",
+    },
+    Entry {
         action: Action::New,
         label: "新建画布",
         icon: Icon::File,
@@ -248,7 +270,15 @@ impl Action {
             Self::Commands | Self::Help => true,
             Self::Undo => !editing && session.history().can_undo(),
             Self::Redo => !editing && session.history().can_redo(),
-            Self::Delete => !editing && !session.selection().ids().is_empty(),
+            Self::Delete => {
+                !editing
+                    && session
+                        .selection()
+                        .ids()
+                        .iter()
+                        .any(|id| session.doc().can_delete(*id))
+            }
+            Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }
@@ -312,7 +342,7 @@ impl WorkspaceDialogs {
         editing: bool,
         settings: &mut SettingsEditor,
         tool_keys: &ToolKeys,
-        tools: &[Tool; 6],
+        tools: &[Tool; 8],
     ) -> Option<Action> {
         let dialog = self.active?;
         let mut composing_this_frame = self.composing;
@@ -425,6 +455,16 @@ impl WorkspaceDialogs {
                                     Icon::Text,
                                     "原位文字",
                                     Tool::Text.shortcut_text(tool_keys).unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Pen,
+                                    "画笔",
+                                    Tool::Pen.shortcut_text(tool_keys).unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Eraser,
+                                    "橡皮",
+                                    Tool::Eraser.shortcut_text(tool_keys).unwrap_or(""),
                                 ),
                                 (Icon::Font, "完成文字", "Ctrl+Enter"),
                                 (Icon::Close, "取消草稿", "Escape"),

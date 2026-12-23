@@ -16,8 +16,9 @@ mod store;
 
 pub use document::Document;
 pub use element::{
-    ArrowEndpoint, ArrowHead, Element, ElementKind, FontFamily, FontWeight, ShapeKind, StrokeStyle,
-    Style, TextAlign, TextRun, TextStyle, VerticalAlign,
+    ArrowEndpoint, ArrowHead, Element, ElementKind, FontFamily, FontWeight, MAX_STROKE_POINTS,
+    ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle, VerticalAlign,
+    valid_stroke_points,
 };
 pub use id::{ElementId, IdGen};
 pub use store::ElementStore;

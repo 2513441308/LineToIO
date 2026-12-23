@@ -532,6 +532,29 @@ impl LineToIoApp {
                             self.pending_document_change.is_none()
                                 && !self.canvas.text_editor.is_open(),
                             |ui| {
+                                let locked = self.selection_is_locked();
+                                let lock = ui.add_enabled_ui(
+                                    self.toolbar.is_select()
+                                        && Action::ToggleLock.enabled(&self.session, false),
+                                    |ui| {
+                                        tool_button(
+                                            ui,
+                                            &theme,
+                                            ToolbarIcon::Lock(locked),
+                                            if locked {
+                                                "解锁所选对象"
+                                            } else {
+                                                "锁定所选对象"
+                                            },
+                                            locked,
+                                            None,
+                                        )
+                                    },
+                                );
+                                if lock.inner.clicked() {
+                                    self.execute_action(ctx, Action::ToggleLock);
+                                }
+                                ui.separator();
                                 if tool_button(
                                     ui,
                                     &theme,
@@ -602,6 +625,23 @@ impl LineToIoApp {
                                 {
                                     self.toolbar.active = Tool::Text;
                                 }
+                                for (tool, icon, label) in [
+                                    (Tool::Pen, ToolbarIcon::Pen, "画笔"),
+                                    (Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
+                                ] {
+                                    if tool_button(
+                                        ui,
+                                        &theme,
+                                        icon,
+                                        label,
+                                        self.toolbar.active == tool,
+                                        tool.shortcut_text(&self.preferences.tool_keys),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.execute_action(ctx, Action::Tool(tool));
+                                    }
+                                }
                             },
                         );
                     });
@@ -640,6 +680,18 @@ impl LineToIoApp {
         menu.response.rect
     }
 
+    fn selection_is_locked(&self) -> bool {
+        let ids = self.session.selection().ids();
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                self.session
+                    .doc()
+                    .elements()
+                    .get(*id)
+                    .is_some_and(|e| e.locked)
+            })
+    }
+
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
         if self.pending_document_change.is_some()
             || !action.enabled(&self.session, self.canvas.text_editor.is_open())
@@ -669,6 +721,10 @@ impl LineToIoApp {
             Action::Redo => self.session.redo(),
             Action::Delete => self.session.execute(lineto_engine::Command::Delete {
                 ids: self.session.selection().ids().to_vec(),
+            }),
+            Action::ToggleLock => self.session.execute(lineto_engine::Command::SetLocked {
+                ids: self.session.selection().ids().to_vec(),
+                locked: !self.selection_is_locked(),
             }),
             Action::ZoomIn => self.canvas.nudge_zoom(1.25),
             Action::ZoomOut => self.canvas.nudge_zoom(0.8),
@@ -913,9 +969,9 @@ fn tool_button(
     shortcut: Option<&str>,
 ) -> Response {
     let size = TOOL_BUTTON_SIZE;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (button_rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let scale = crate::ui_style::motion_scale(ui, &response, response.is_pointer_button_down_on());
-    let rect = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
+    let rect = egui::Rect::from_center_size(button_rect.center(), button_rect.size() * scale);
 
     let fill = if active {
         color32(theme.palette.brand_light)
@@ -939,11 +995,11 @@ fn tool_button(
     icon.paint(painter, rect.center(), color);
     if let Some(key) = shortcut {
         painter.text(
-            rect.right_bottom() - Vec2::new(3.0, 1.0),
+            button_rect.right_bottom() - Vec2::new(2.0, 1.0),
             egui::Align2::RIGHT_BOTTOM,
             key,
-            crate::ui_style::font(ui.ctx(), theme.typography.ui_small),
-            color32(theme.palette.text_muted).gamma_multiply(0.72),
+            crate::ui_style::font(ui.ctx(), theme.typography.ui_small * 0.75),
+            color32(theme.palette.text_muted).gamma_multiply(0.52),
         );
     }
     let tip = shortcut.map_or_else(|| tip.to_owned(), |key| format!("{tip} ({key})"));
@@ -1426,7 +1482,7 @@ impl LineToIoApp {
         if !editing
             && (self.canvas.blank_clicked
                 || (self.canvas.confirm_tool_style_on_blank
-                    && matches!(property_tool, Tool::Place(_) | Tool::Connect)
+                    && matches!(property_tool, Tool::Place(_) | Tool::Connect | Tool::Pen)
                     && self.session.doc_version() != before_canvas))
         {
             self.style_editor

@@ -54,7 +54,7 @@ impl StyleEditor {
         self.open = self.target.is_some()
             || matches!(
                 context.kind(),
-                Some(PropertyKind::Shape | PropertyKind::Arrow)
+                Some(PropertyKind::Shape | PropertyKind::Arrow | PropertyKind::Stroke)
             );
     }
     pub fn refresh_tool_preset(&mut self) {

@@ -249,6 +249,10 @@ pub struct ToolKeys {
     pub polygon: char,
     pub arrow: char,
     pub text: char,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pen: Option<char>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eraser: Option<char>,
 }
 
 impl Default for ToolKeys {
@@ -260,32 +264,62 @@ impl Default for ToolKeys {
             polygon: 'D',
             arrow: 'A',
             text: 'T',
+            pen: None,
+            eraser: None,
         }
     }
 }
 
 impl ToolKeys {
-    pub fn fields_mut(&mut self) -> [&mut char; 6] {
+    fn original_keys(&self) -> [char; 6] {
         [
-            &mut self.select,
-            &mut self.rectangle,
-            &mut self.circle,
-            &mut self.polygon,
-            &mut self.arrow,
-            &mut self.text,
-        ]
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        let mut used = std::collections::HashSet::new();
-        for key in [
             self.select,
             self.rectangle,
             self.circle,
             self.polygon,
             self.arrow,
             self.text,
-        ] {
+        ]
+    }
+
+    pub fn ink_keys(&self) -> [char; 2] {
+        let used = self.original_keys();
+        let available = |preferred, other| {
+            std::iter::once(preferred)
+                .chain('A'..='Z')
+                .find(|key| !used.contains(key) && Some(*key) != other)
+                .unwrap_or(preferred)
+        };
+        let pen = self.pen.unwrap_or_else(|| available('P', self.eraser));
+        let eraser = self.eraser.unwrap_or_else(|| available('E', Some(pen)));
+        [pen, eraser]
+    }
+
+    pub fn keys(&self) -> [char; 8] {
+        let [select, rectangle, circle, polygon, arrow, text] = self.original_keys();
+        let [pen, eraser] = self.ink_keys();
+        [select, rectangle, circle, polygon, arrow, text, pen, eraser]
+    }
+
+    pub fn set_keys(
+        &mut self,
+        [select, rectangle, circle, polygon, arrow, text, pen, eraser]: [char; 8],
+    ) {
+        *self = Self {
+            select,
+            rectangle,
+            circle,
+            polygon,
+            arrow,
+            text,
+            pen: Some(pen),
+            eraser: Some(eraser),
+        };
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut used = std::collections::HashSet::new();
+        for key in self.keys() {
             if !key.is_ascii_uppercase() && !key.is_ascii_digit() {
                 return Err("工具快捷键必须是一个英文字母（A–Z）或数字（0–9）。".into());
             }

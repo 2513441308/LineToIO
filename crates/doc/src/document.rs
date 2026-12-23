@@ -41,6 +41,9 @@ impl Document {
 
     /// 删除元素，同时删除引用它的箭头（避免悬空引用）。
     pub fn delete(&mut self, id: ElementId) {
+        if !self.can_delete(id) {
+            return;
+        }
         self.elements.remove(id);
         let orphaned: Vec<ElementId> = self
             .elements
@@ -57,6 +60,18 @@ impl Document {
         for arrow in orphaned {
             self.elements.remove(arrow);
         }
+    }
+
+    pub fn can_delete(&self, id: ElementId) -> bool {
+        self.elements.get(id).is_some_and(|e| {
+            !e.locked
+                && (!e.is_shape()
+                    || !self.elements.iter().any(|arrow| {
+                        arrow.locked
+                            && matches!(&arrow.kind, crate::ElementKind::Arrow { start, end, .. }
+                        if start.binding() == Some(id) || end.binding() == Some(id))
+                    }))
+        })
     }
 
     /// 当前是否为空文档。

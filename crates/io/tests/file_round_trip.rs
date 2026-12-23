@@ -21,6 +21,7 @@ fn save_then_open_restores_the_same_document() {
             text_runs: Vec::new(),
         },
         style: Style::default(),
+        locked: false,
         z: 0,
     });
     let other = doc.alloc_id();
@@ -34,6 +35,7 @@ fn save_then_open_restores_the_same_document() {
             text_runs: Vec::new(),
         },
         style: Style::default(),
+        locked: false,
         z: 1,
     });
     let arrow = doc.alloc_id();
@@ -46,6 +48,7 @@ fn save_then_open_restores_the_same_document() {
             label: String::new(),
         },
         style: Style::default(),
+        locked: false,
         z: 2,
     });
 
@@ -145,11 +148,19 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     assert_eq!(parsed.arrows, Preferences::default().arrows);
     let mut parsed = parsed;
     parsed.tool_keys.arrow = '3';
+    parsed.tool_keys.pen = Some('G');
+    parsed.tool_keys.eraser = Some('8');
     parsed.shortcuts.colors.clear();
     parsed.shortcuts.stroke_widths.clear();
     parsed.shortcuts.font_sizes.clear();
     store.save(&parsed, false)?;
     assert_eq!(SettingsFile::open(path.clone()).load()?, parsed);
+    let legacy = Preferences::parse("[tool_keys]\narrow = \"P\"\ntext = \"E\"")?;
+    assert_eq!((legacy.tool_keys.arrow, legacy.tool_keys.text), ('P', 'E'));
+    assert_eq!(legacy.tool_keys.pen, None);
+    assert_eq!(legacy.tool_keys.eraser, None);
+    let distinct: std::collections::HashSet<_> = legacy.tool_keys.keys().into_iter().collect();
+    assert_eq!(distinct.len(), 8);
 
     let broken = "[canvas]\ngrid_spacing = nan";
     std::fs::write(&path, broken)?;

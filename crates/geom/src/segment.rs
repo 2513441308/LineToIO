@@ -30,4 +30,22 @@ impl Segment {
     pub fn bounds(self) -> Rect {
         Rect::from_points(self.start, self.end)
     }
+
+    pub fn distance_to_segment(self, other: Self) -> f64 {
+        let side = |segment: Self, point: Point| {
+            (segment.end.x - segment.start.x) * (point.y - segment.start.y)
+                - (segment.end.y - segment.start.y) * (point.x - segment.start.x)
+        };
+        let straddles = |a, b| (a <= 0.0 && b >= 0.0) || (b <= 0.0 && a >= 0.0);
+        if self.bounds().intersects(other.bounds())
+            && straddles(side(self, other.start), side(self, other.end))
+            && straddles(side(other, self.start), side(other, self.end))
+        {
+            return 0.0;
+        }
+        self.distance_to_point(other.start)
+            .min(self.distance_to_point(other.end))
+            .min(other.distance_to_point(self.start))
+            .min(other.distance_to_point(self.end))
+    }
 }

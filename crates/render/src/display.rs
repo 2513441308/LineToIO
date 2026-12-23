@@ -54,6 +54,13 @@ pub struct ArrowDisplay {
 /// 单条绘制指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
+    Stroke {
+        id: lineto_doc::ElementId,
+        points: Vec<Point>,
+        bounds: Rect,
+        style: Style,
+        selected: bool,
+    },
     Shape(ShapeDisplay),
     Arrow(ArrowDisplay),
     Text {
@@ -85,6 +92,15 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
     for element in doc.elements().iter() {
         let selected = selection.contains(&element.id);
         match &element.kind {
+            ElementKind::Stroke { points } => {
+                items.push(DisplayItem::Stroke {
+                    id: element.id,
+                    points: points.clone(),
+                    bounds: element.bounds(),
+                    style: element.style.clone(),
+                    selected,
+                });
+            }
             ElementKind::Shape {
                 kind,
                 bounds,
@@ -156,6 +172,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 0,
         });
         let display = build(&d, &[id]);

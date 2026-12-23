@@ -81,7 +81,13 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
                 .iter()
                 .any(|run| matches!(run.style.font_family, Some(FontFamily::Installed(_))))
     });
-    out.push_str(if has_installed_font {
+    let has_new_elements = doc
+        .elements()
+        .iter()
+        .any(|e| e.locked || matches!(e.kind, ElementKind::Stroke { .. }));
+    out.push_str(if has_new_elements {
+        "4"
+    } else if has_installed_font {
         "3"
     } else if has_fixed {
         "2"
@@ -110,10 +116,30 @@ fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
     write_string(out, &element.name);
     out.push_str(",\"z\":");
     out.push_str(&element.z.to_string());
+    if element.locked {
+        out.push_str(",\"locked\":true");
+    }
     out.push_str(",\"style\":");
     write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
+        ElementKind::Stroke { points } => {
+            if !lineto_doc::valid_stroke_points(points) {
+                return Err(invalid("笔迹点无效"));
+            }
+            out.push_str("{\"stroke\":[");
+            for (index, point) in points.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                write_f64(out, point.x)?;
+                out.push(',');
+                write_f64(out, point.y)?;
+                out.push(']');
+            }
+            out.push_str("]}");
+        }
         ElementKind::Shape {
             kind,
             bounds,
@@ -505,7 +531,39 @@ fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("元素缺少 kind"))?;
 
-    let kind = if let Some(shape) = kind_obj.get("shape") {
+    let locked = match obj.get("locked") {
+        None => false,
+        Some(Value::Bool(locked)) if version >= 4 => *locked,
+        _ => return Err(invalid("locked 必须是版本 4 的布尔值")),
+    };
+    let kind = if let Some(stroke) = kind_obj.get("stroke") {
+        if version < 4 {
+            return Err(invalid("笔迹需要版本 4 或更高"));
+        }
+        let points = stroke
+            .as_array()
+            .filter(|points| points.len() <= lineto_doc::MAX_STROKE_POINTS)
+            .ok_or_else(|| invalid("笔迹的点列表无效或过长"))?;
+        let points = points
+            .iter()
+            .map(|point| {
+                let coords = point
+                    .as_array()
+                    .ok_or_else(|| invalid("笔迹点必须包含两个坐标"))?;
+                match coords.as_slice() {
+                    [x, y] => match (x.as_number(), y.as_number()) {
+                        (Some(x), Some(y)) => Ok(Point::new(x, y)),
+                        _ => Err(invalid("笔迹点坐标无效")),
+                    },
+                    _ => Err(invalid("笔迹点必须包含两个坐标")),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !lineto_doc::valid_stroke_points(&points) {
+            return Err(invalid("笔迹点无效"));
+        }
+        ElementKind::Stroke { points }
+    } else if let Some(shape) = kind_obj.get("shape") {
         let s = shape
             .as_object()
             .ok_or_else(|| invalid("shape 必须是对象"))?;
@@ -559,6 +617,7 @@ fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
             .to_owned(),
         kind,
         style,
+        locked,
         z,
     })
 }
@@ -1097,6 +1156,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 3,
         });
         doc
@@ -1135,6 +1195,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 0,
         });
         doc.add(Element {
@@ -1147,6 +1208,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 1,
         });
         let arrow_id = doc.alloc_id();
@@ -1159,6 +1221,7 @@ mod tests {
                 label: String::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 2,
         });
         let text = to_string(&doc).expect("写出");
@@ -1235,6 +1298,7 @@ mod tests {
                 vertical_align: VerticalAlign::Bottom,
                 ..Style::default()
             },
+            locked: false,
             z: 0,
         };
         doc.add(element.clone());
@@ -1270,6 +1334,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 0,
         });
         let text = to_string(&doc).expect("写出");
@@ -1334,6 +1399,7 @@ mod tests {
                 text_runs: Vec::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 0,
         });
         let back = from_str(&to_string(&doc).expect("写出")).expect("读回");

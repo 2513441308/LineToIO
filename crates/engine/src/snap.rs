@@ -97,7 +97,7 @@ pub(crate) fn plan_reverse_snap(
         return None;
     }
     let moved = doc.elements().get(moved_shape)?;
-    if !moved.is_shape() {
+    if !moved.is_shape() || moved.locked {
         return None;
     }
 
@@ -115,6 +115,7 @@ pub(crate) fn plan_reverse_snap(
     let arrows: Vec<(ElementId, ArrowEndpoint, ArrowEndpoint)> = doc
         .elements()
         .iter()
+        .filter(|element| !element.locked)
         .filter_map(|element| match &element.kind {
             ElementKind::Arrow { start, end, .. } => Some((element.id, *start, *end)),
             _ => None,

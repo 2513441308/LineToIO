@@ -9,6 +9,9 @@ pub(crate) enum ToolbarIcon {
     Shape(lineto_doc::ShapeKind),
     Arrow(lineto_doc::ArrowHead),
     Text,
+    Pen,
+    Eraser,
+    Lock(bool),
 }
 
 impl ToolbarIcon {
@@ -27,6 +30,9 @@ impl ToolbarIcon {
             Self::Shape(kind) => crate::shape_paint::paint_icon(painter, kind, center, color),
             Self::Arrow(head) => crate::shape_paint::paint_arrow_icon(painter, head, center, color),
             Self::Text => paint_text(painter, center, stroke, 1.0),
+            Self::Pen => Icon::Pen.paint(painter, center, color),
+            Self::Eraser => Icon::Eraser.paint(painter, center, color),
+            Self::Lock(locked) => Icon::Lock(locked).paint(painter, center, color),
         }
     }
 }
@@ -82,6 +88,9 @@ pub(crate) enum Icon {
     Circle,
     Diamond,
     Arrow,
+    Pen,
+    Eraser,
+    Lock(bool),
     Delete,
     File,
     Open,
@@ -100,6 +109,47 @@ impl Icon {
             ));
         };
         match self {
+            Self::Pen => {
+                path(&[
+                    (-8., 8.),
+                    (-6., 2.),
+                    (4.5, -8.5),
+                    (8.5, -4.5),
+                    (-2., 6.),
+                    (-8., 8.),
+                ]);
+                line((2., -6.), (6., -2.));
+                line((-6., 2.), (-2., 6.));
+            }
+            Self::Eraser => {
+                path(&[
+                    (-8., 2.),
+                    (2., -8.),
+                    (8.5, -1.5),
+                    (-0.5, 7.5),
+                    (-3., 7.5),
+                    (-8., 2.),
+                ]);
+                line((-4.5, -1.5), (2., 5.));
+                line((-0.5, 7.5), (8.5, 7.5));
+            }
+            Self::Lock(locked) => {
+                p.rect_stroke(
+                    egui::Rect::from_min_max(c + Vec2::new(-6.5, -1.5), c + Vec2::new(6.5, 8.)),
+                    2.,
+                    s,
+                    egui::StrokeKind::Middle,
+                );
+                path(&[
+                    (-4., -1.5),
+                    (-4., -5.5),
+                    (-2., -7.5),
+                    (2., -7.5),
+                    (4., -5.5),
+                    (4., if locked { -1.5 } else { -4. }),
+                ]);
+                line((0., 2.), (0., 4.5));
+            }
             Self::AlignText(align) => {
                 for (y, width) in [(-6., 14.), (-2., 9.), (2., 14.), (6., 9.)] {
                     let range = align.align_size_within_range(width, egui::Rangef::new(-7., 7.));

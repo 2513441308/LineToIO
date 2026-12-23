@@ -1,11 +1,19 @@
 //! 命令定义。
 
 use lineto_doc::{ArrowEndpoint, ElementId, ShapeKind, Style, TextRun};
-use lineto_geom::Rect;
+use lineto_geom::{Point, Rect};
 
 /// 一条可执行、可记录的命令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    AddStroke {
+        points: Vec<Point>,
+        style: Style,
+    },
+    SetLocked {
+        ids: Vec<ElementId>,
+        locked: bool,
+    },
     /// 在指定包围盒内新建形状。
     AddShape {
         kind: ShapeKind,
@@ -20,13 +28,25 @@ pub enum Command {
         style: Style,
     },
     /// 提交形状尺寸（拖动预览不写入文档）。
-    Resize { id: ElementId, bounds: Rect },
+    Resize {
+        id: ElementId,
+        bounds: Rect,
+    },
     /// 按从底到顶的绘制顺序移动对象。
-    MoveLayer { id: ElementId, to: usize },
+    MoveLayer {
+        id: ElementId,
+        to: usize,
+    },
     /// 修改指定元素的完整样式。
-    SetStyle { id: ElementId, style: Style },
+    SetStyle {
+        id: ElementId,
+        style: Style,
+    },
     /// 修改形状文字。
-    SetText { id: ElementId, text: String },
+    SetText {
+        id: ElementId,
+        text: String,
+    },
     /// 原位编辑文字与整对象文字样式，确认时只记一次历史。
     EditText {
         id: ElementId,
@@ -60,7 +80,9 @@ pub enum Command {
         end: ArrowEndpoint,
     },
     /// 删除元素（连带引用它的箭头）。
-    Delete { ids: Vec<ElementId> },
+    Delete {
+        ids: Vec<ElementId>,
+    },
     /// 把元素整体平移。
     Translate {
         ids: Vec<ElementId>,
@@ -91,6 +113,8 @@ impl Command {
     /// 稳定的命令标识，用于日志的 `command` 字段；不包含任何参数值。
     pub fn name(&self) -> &'static str {
         match self {
+            Command::AddStroke { .. } => "add_stroke",
+            Command::SetLocked { .. } => "set_locked",
             Command::AddShape { .. } => "add_shape",
             Command::AddText { .. } => "add_text",
             Command::Resize { .. } => "resize",

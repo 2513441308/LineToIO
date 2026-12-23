@@ -6,10 +6,11 @@ use lineto_doc::{
     ArrowEndpoint, ArrowHead, Document, ElementId, ElementKind, ShapeKind, StrokeStyle, Style,
 };
 use lineto_engine::{Command, Session};
-use lineto_geom::{Point, Rect};
+use lineto_geom::{Point, Rect, Segment};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
+use std::collections::HashSet;
 
 use crate::toolbar::{Tool, Toolbar};
 #[path = "arrow_canvas.rs"]
@@ -73,6 +74,7 @@ pub struct CanvasView {
     resizing: Option<resize::ResizeDraft>,
     document_generation: u64,
     placement: Option<placement::Placement>,
+    ink: Option<InkGesture>,
     cancel_placement_until_release: bool,
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
@@ -125,6 +127,87 @@ impl Marquee {
     }
 }
 
+#[derive(Debug)]
+enum InkGesture {
+    Pen {
+        points: Vec<Point>,
+        style: Style,
+    },
+    Eraser {
+        last: Point,
+        hits: HashSet<ElementId>,
+    },
+}
+
+impl InkGesture {
+    fn tool(&self) -> Tool {
+        match self {
+            Self::Pen { .. } => Tool::Pen,
+            Self::Eraser { .. } => Tool::Eraser,
+        }
+    }
+
+    fn update(&mut self, point: Point, session: &Session, zoom: f64) {
+        match self {
+            Self::Pen { points, .. } => {
+                if points.last() != Some(&point) {
+                    if points.len() >= lineto_doc::MAX_STROKE_POINTS {
+                        let mut index = 0;
+                        points.retain(|_| {
+                            index += 1;
+                            index % 2 == 1
+                        });
+                    }
+                    points.push(point);
+                }
+            }
+            Self::Eraser { last, hits } => {
+                let sweep = Segment::new(*last, point);
+                *last = point;
+                for element in session.doc().elements().iter().filter(|e| !e.locked) {
+                    if let ElementKind::Stroke { points } = &element.kind
+                        && !hits.contains(&element.id)
+                        && stroke_hit(
+                            points,
+                            sweep,
+                            8.0 / zoom + f64::from(element.style.stroke_width) * 0.5,
+                        )
+                    {
+                        hits.insert(element.id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(self, session: &mut Session) {
+        match self {
+            Self::Pen { points, style } => session.execute(Command::AddStroke { points, style }),
+            Self::Eraser { hits, .. } if !hits.is_empty() => {
+                let ids = session
+                    .doc()
+                    .elements()
+                    .iter()
+                    .filter(|e| hits.contains(&e.id))
+                    .map(|e| e.id)
+                    .collect();
+                session.execute(Command::Delete { ids });
+            }
+            Self::Eraser { .. } => {}
+        }
+    }
+}
+
+fn stroke_hit(points: &[Point], sweep: Segment, radius: f64) -> bool {
+    match points {
+        [] => false,
+        [point] => sweep.distance_to_point(*point) <= radius,
+        _ => points
+            .windows(2)
+            .any(|pair| sweep.distance_to_segment(Segment::new(pair[0], pair[1])) <= radius),
+    }
+}
+
 impl Default for CanvasView {
     fn default() -> Self {
         CanvasView::new()
@@ -155,6 +238,7 @@ impl CanvasView {
             resizing: None,
             document_generation: 0,
             placement: None,
+            ink: None,
             cancel_placement_until_release: false,
             text_editor: Default::default(),
             text_input_blocked: false,
@@ -262,6 +346,7 @@ impl CanvasView {
         self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
+        self.ink = None;
         self.placement_moved = false;
         self.dragging = None;
         self.marquee = None;
@@ -404,9 +489,10 @@ impl CanvasView {
         let origin = viewport.min;
         self.viewport_size = (viewport.width() as f64, viewport.height() as f64);
         // 浮动控件只占自己的实际矩形。手势归属由按下点决定，不能从按钮拖出后补建形状。
+        let controls = self.controls;
         let on_canvas = |p| {
             viewport.contains(p)
-                && !self.controls.contains(p)
+                && !controls.contains(p)
                 && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
         };
         let (pointer, press) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
@@ -580,6 +666,24 @@ impl CanvasView {
                 log_arrow_end(op, "connect", "cancelled", Some("tool_changed"));
             }
         }
+        if self
+            .ink
+            .as_ref()
+            .is_some_and(|ink| ink.tool() != toolbar.active)
+        {
+            self.ink = None;
+            self.cancel_placement_until_release |= primary_down;
+        }
+        if !interrupted
+            && !self.panning
+            && !self.cancel_placement_until_release
+            && matches!(toolbar.active, Tool::Pen | Tool::Eraser)
+        {
+            if top_layer_owns_pointer {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            repaint |= self.update_ink(ui, session, toolbar.active, origin, on_canvas);
+        }
 
         let release_pointer = pointer_pos.or(self.last_pointer);
         if !interrupted
@@ -640,6 +744,15 @@ impl CanvasView {
                             self.arrow_edit = Some(draft);
                         } else {
                             match self.hit_test(session, start_x, start_y) {
+                                Some(id)
+                                    if session
+                                        .doc()
+                                        .elements()
+                                        .get(id)
+                                        .is_some_and(|e| e.locked) =>
+                                {
+                                    session.selection_mut().set(vec![id]);
+                                }
                                 Some(id) => {
                                     if let Some(element) =
                                         session.doc().elements().get(id).filter(|e| e.is_shape())
@@ -711,7 +824,7 @@ impl CanvasView {
                                 Some(placement::Placement::new(kind, start_x, start_y));
                         }
                     }
-                    Tool::Place(_) | Tool::Text | Tool::Connect => {}
+                    Tool::Place(_) | Tool::Text | Tool::Connect | Tool::Pen | Tool::Eraser => {}
                 }
             }
 
@@ -910,7 +1023,7 @@ impl CanvasView {
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
                     }
-                    Tool::Connect => {}
+                    Tool::Connect | Tool::Pen | Tool::Eraser => {}
                 }
             }
         }
@@ -926,7 +1039,10 @@ impl CanvasView {
             if self
                 .hit_test(session, x, y)
                 .and_then(|id| session.doc().elements().get(id))
-                .is_some_and(|e| !e.is_arrow())
+                .is_some_and(|e| {
+                    !e.locked
+                        && matches!(e.kind, ElementKind::Shape { .. } | ElementKind::Text { .. })
+                })
             {
                 self.begin_text(session, x, y);
             }
@@ -961,6 +1077,9 @@ impl CanvasView {
                 .and_then(|draft| draft.shared_doc.as_ref())
         });
         self.draw_elements(&painter, origin, session, arrow_doc);
+        if let Some(InkGesture::Pen { points, style }) = &self.ink {
+            self.paint_stroke(&painter, origin, points, style, 1.0);
+        }
         if let Some(draft) = &self.placement {
             crate::shape_paint::paint(
                 &painter,
@@ -1005,6 +1124,62 @@ impl CanvasView {
     pub(crate) fn has_creation_preview(&self) -> bool {
         self.placement.is_some()
     }
+
+    fn update_ink(
+        &mut self,
+        ui: &egui::Ui,
+        session: &mut Session,
+        tool: Tool,
+        origin: Pos2,
+        on_canvas: impl Fn(Pos2) -> bool,
+    ) -> bool {
+        let mut redraw = false;
+        // 判断画布命中会再次查询 egui 上下文，先释放输入锁。
+        let events = ui.input(|input| input.events.clone());
+        for event in events {
+            let (position, pressed) = match event {
+                egui::Event::PointerMoved(pos) => (pos, None),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } => (pos, Some(pressed)),
+                egui::Event::PointerGone => {
+                    redraw |= self.ink.take().is_some();
+                    continue;
+                }
+                _ => continue,
+            };
+            let local = position - origin;
+            let (x, y) = self.to_doc(f64::from(local.x), f64::from(local.y));
+            let point = Point::new(x, y);
+            if pressed == Some(true) && on_canvas(position) {
+                session.selection_mut().clear();
+                self.ink = Some(if tool == Tool::Pen {
+                    InkGesture::Pen {
+                        points: vec![point],
+                        style: self.new_style.clone(),
+                    }
+                } else {
+                    InkGesture::Eraser {
+                        last: point,
+                        hits: HashSet::new(),
+                    }
+                });
+            }
+            if let Some(ink) = &mut self.ink {
+                ink.update(point, session, self.zoom);
+                redraw = true;
+            }
+            if pressed == Some(false)
+                && let Some(ink) = self.ink.take()
+            {
+                ink.finish(session);
+            }
+        }
+        redraw
+    }
     fn show_text_editor(&mut self, ctx: &egui::Context, session: &mut Session, origin: Pos2) {
         if let Some(bounds) = self.text_editor.bounds() {
             self.text_editor.show_at(
@@ -1023,6 +1198,7 @@ impl CanvasView {
         let hit = self.hit_test(session, x, y);
         let existing = hit
             .and_then(|id| session.doc().elements().get(id))
+            .filter(|e| !e.locked)
             .and_then(|e| match &e.kind {
                 ElementKind::Shape {
                     bounds,
@@ -1181,7 +1357,9 @@ impl CanvasView {
         pointer: Pos2,
     ) -> Option<(ElementId, ShapeKind, Rect, (i8, i8))> {
         let id = *session.selection().ids().first()?;
-        let ElementKind::Shape { kind, bounds, .. } = session.doc().elements().get(id)?.kind else {
+        let ElementKind::Shape { kind, bounds, .. } =
+            session.doc().elements().get(id).filter(|e| !e.locked)?.kind
+        else {
             return None;
         };
         resize::hit(self.screen_rect(origin, bounds), pointer).map(|h| (id, kind, bounds, h))
@@ -1212,7 +1390,7 @@ impl CanvasView {
             .ids()
             .first()
             .and_then(|id| session.doc().elements().get(*id))
-            .filter(|e| e.is_shape())
+            .filter(|e| e.is_shape() && !e.locked)
         else {
             return;
         };
@@ -1242,6 +1420,16 @@ impl CanvasView {
         let elements = session.doc().elements();
         for element in elements.iter_rev() {
             match &element.kind {
+                ElementKind::Stroke { points } => {
+                    let point = Point::new(x, y);
+                    if stroke_hit(
+                        points,
+                        Segment::new(point, point),
+                        4.0 / self.zoom + f64::from(element.style.stroke_width) * 0.5,
+                    ) {
+                        return Some(element.id);
+                    }
+                }
                 ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
                     if bounds.contains(lineto_geom::Point::new(x, y)) {
                         return Some(element.id);
@@ -1395,6 +1583,7 @@ impl CanvasView {
             || self.shape_drag.is_some()
             || self.text_editor.is_open();
         let preview = other_preview
+            || self.ink.is_some()
             || arrow_doc.is_some()
             || self.arrow_edit.is_some()
             || self.arrow_body.is_some();
@@ -1440,6 +1629,29 @@ impl CanvasView {
 
         for item in &display.items {
             match item {
+                DisplayItem::Stroke {
+                    id,
+                    points,
+                    bounds,
+                    style,
+                    selected,
+                } => {
+                    if *selected {
+                        painter.rect_stroke(
+                            self.screen_rect(origin, *bounds).expand(4.0),
+                            0.0,
+                            Stroke::new(1.0, accent),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    let opacity = if matches!(&self.ink, Some(InkGesture::Eraser { hits, .. }) if hits.contains(id))
+                    {
+                        0.25
+                    } else {
+                        1.0
+                    };
+                    self.paint_stroke(painter, origin, points, style, opacity);
+                }
                 DisplayItem::Shape(shape) => {
                     let rect = self.screen_rect(origin, shape.bounds);
                     let fill = color32(shape.style.fill);
@@ -1512,6 +1724,34 @@ impl CanvasView {
                         arrow.selected.then_some(accent.gamma_multiply(0.25)),
                     );
                 }
+            }
+        }
+    }
+
+    fn paint_stroke(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        points: &[Point],
+        style: &Style,
+        opacity: f32,
+    ) {
+        let width = (style.stroke_width * self.zoom as f32).max(1.0);
+        let color = color32(style.stroke).gamma_multiply(opacity);
+        let screen = |p: &Point| {
+            let (x, y) = self.to_screen(p.x, p.y);
+            origin + egui::vec2(x as f32, y as f32)
+        };
+        match points {
+            [] => {}
+            [point] => {
+                painter.circle_filled(screen(point), width / 2.0, color);
+            }
+            _ => {
+                painter.add(egui::Shape::line(
+                    points.iter().map(screen).collect(),
+                    Stroke::new(width, color),
+                ));
             }
         }
     }

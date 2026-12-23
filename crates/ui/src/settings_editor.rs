@@ -32,7 +32,7 @@ pub(super) struct SettingsEditor {
     common_fonts: String,
     customize_fonts: bool,
     reset_invalid: bool,
-    tool_key_fields: [String; 6],
+    tool_key_fields: [String; 8],
 }
 
 impl SettingsEditor {
@@ -51,7 +51,7 @@ impl SettingsEditor {
         self.reset_invalid = false;
     }
 
-    fn replace_draft(&mut self, mut preferences: Preferences) {
+    fn replace_draft(&mut self, preferences: Preferences) {
         self.font_name = preferences.text.font.clone().unwrap_or_default();
         self.customize_fonts = preferences.system_fonts.is_some();
         self.common_fonts = preferences
@@ -59,10 +59,7 @@ impl SettingsEditor {
             .as_deref()
             .unwrap_or_default()
             .join("\n");
-        self.tool_key_fields = preferences
-            .tool_keys
-            .fields_mut()
-            .map(|key| key.to_string());
+        self.tool_key_fields = preferences.tool_keys.keys().map(|key| key.to_string());
         self.draft = preferences;
     }
 
@@ -104,13 +101,13 @@ impl SettingsEditor {
 
     fn save(&mut self) -> bool {
         let mut keys = ToolKeys::default();
-        for (field, key) in self.tool_key_fields.iter().zip(keys.fields_mut()) {
+        keys.set_keys(self.tool_key_fields.each_ref().map(|field| {
             let mut chars = field.trim().chars();
-            *key = chars
+            chars
                 .next()
                 .filter(|_| chars.next().is_none())
-                .map_or(' ', |key| key.to_ascii_uppercase());
-        }
+                .map_or(' ', |key| key.to_ascii_uppercase())
+        }));
         if let Err(error) = keys.validate() {
             self.feedback = Some(Err(error));
             self.page = Page::ToolKeys;
@@ -389,9 +386,18 @@ impl SettingsEditor {
                     Page::ToolKeys => {
                         ui_style::section(ui, "工具切换");
                         ui.label(egui::RichText::new("每个工具使用不同的单个字母或数字。").small());
-                        for (label, key) in ["选择", "矩形", "圆形", "多边形", "箭头", "文字"]
-                            .into_iter()
-                            .zip(&mut self.tool_key_fields)
+                        for (label, key) in [
+                            "选择",
+                            "矩形",
+                            "圆形",
+                            "多边形",
+                            "箭头",
+                            "文字",
+                            "画笔",
+                            "橡皮",
+                        ]
+                        .into_iter()
+                        .zip(&mut self.tool_key_fields)
                         {
                             row(ui, label, |ui| {
                                 ui.add_sized(

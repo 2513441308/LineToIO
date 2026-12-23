@@ -8,6 +8,7 @@ pub(super) enum PropertyKind {
     Shape,
     Arrow,
     Text,
+    Stroke,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum PropertyContext {
@@ -16,6 +17,7 @@ pub(super) enum PropertyContext {
     NewShape(ShapeKind),
     NewArrow,
     NewText,
+    NewStroke,
     Object(ElementId, PropertyKind),
 }
 impl PropertyContext {
@@ -24,11 +26,14 @@ impl PropertyContext {
             Tool::Place(kind) => Self::NewShape(kind),
             Tool::Connect => Self::NewArrow,
             Tool::Text => Self::NewText,
+            Tool::Pen => Self::NewStroke,
+            Tool::Eraser => Self::None,
             Tool::Select => session
                 .selection()
                 .ids()
                 .first()
                 .and_then(|id| session.doc().elements().get(*id))
+                .filter(|e| !e.locked)
                 .map_or(Self::None, |e| {
                     Self::Object(
                         e.id,
@@ -36,6 +41,7 @@ impl PropertyContext {
                             ElementKind::Shape { .. } => PropertyKind::Shape,
                             ElementKind::Arrow { .. } => PropertyKind::Arrow,
                             ElementKind::Text { .. } => PropertyKind::Text,
+                            ElementKind::Stroke { .. } => PropertyKind::Stroke,
                         },
                     )
                 }),
@@ -54,6 +60,7 @@ impl PropertyContext {
             Self::NewShape(_) => Some(PropertyKind::Shape),
             Self::NewArrow => Some(PropertyKind::Arrow),
             Self::NewText => Some(PropertyKind::Text),
+            Self::NewStroke => Some(PropertyKind::Stroke),
             Self::Object(_, kind) => Some(kind),
         }
     }
@@ -63,12 +70,14 @@ impl PropertyContext {
             Self::NewShape(kind) => format!("新建{}", crate::toolbar::shape_label(kind)),
             Self::NewArrow => "新建箭头".into(),
             Self::NewText => "新建文字".into(),
+            Self::NewStroke => "画笔".into(),
             Self::Object(id, kind) => format!(
                 "{} #{}",
                 match kind {
                     PropertyKind::Shape => "图形",
                     PropertyKind::Arrow => "箭头",
                     PropertyKind::Text => "文字",
+                    PropertyKind::Stroke => "笔迹",
                 },
                 id.0
             ),

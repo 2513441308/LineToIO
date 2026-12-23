@@ -6,6 +6,14 @@ use lineto_geom::{Point, Rect};
 
 use crate::ElementId;
 
+pub const MAX_STROKE_POINTS: usize = 8192;
+
+pub fn valid_stroke_points(points: &[Point]) -> bool {
+    !points.is_empty()
+        && points.len() <= MAX_STROKE_POINTS
+        && points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+}
+
 /// 形状种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeKind {
@@ -212,6 +220,9 @@ impl ArrowEndpoint {
 /// 一套端点模型同时覆盖自由、单端绑定与双端绑定箭头。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementKind {
+    Stroke {
+        points: Vec<Point>,
+    },
     Shape {
         kind: ShapeKind,
         bounds: Rect,
@@ -234,14 +245,14 @@ impl ElementKind {
     pub fn text_runs(&self) -> &[TextRun] {
         match self {
             Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => text_runs,
-            Self::Arrow { .. } => &[],
+            Self::Arrow { .. } | Self::Stroke { .. } => &[],
         }
     }
 
     pub fn text_runs_mut(&mut self) -> Option<&mut Vec<TextRun>> {
         match self {
             Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => Some(text_runs),
-            Self::Arrow { .. } => None,
+            Self::Arrow { .. } | Self::Stroke { .. } => None,
         }
     }
 }
@@ -254,6 +265,7 @@ pub struct Element {
     pub name: String,
     pub kind: ElementKind,
     pub style: Style,
+    pub locked: bool,
     /// 绘制顺序，越大越靠前。
     pub z: u32,
 }
@@ -271,6 +283,7 @@ impl Element {
             },
             ElementKind::Text { .. } => "文字",
             ElementKind::Arrow { .. } => "箭头",
+            ElementKind::Stroke { .. } => "笔迹",
         }
     }
 
@@ -286,6 +299,11 @@ impl Element {
     pub fn bounds(&self) -> Rect {
         match &self.kind {
             ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => *bounds,
+            ElementKind::Stroke { points } => points
+                .iter()
+                .map(|&p| Rect::from_points(p, p))
+                .reduce(Rect::union)
+                .unwrap_or_default(),
             ElementKind::Arrow { start, end, .. } => {
                 let point = |e: &ArrowEndpoint| match e {
                     ArrowEndpoint::Free(p) => *p,

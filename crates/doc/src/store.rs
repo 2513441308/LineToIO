@@ -200,6 +200,7 @@ mod tests {
                         text_runs: Vec::new(),
                     },
                     style: Style::default(),
+                    locked: false,
                     z: 0,
                 });
             }
@@ -213,6 +214,7 @@ mod tests {
                     label: String::new(),
                 },
                 style: Style::default(),
+                locked: false,
                 z: 0,
             });
             assert_eq!(
@@ -259,6 +261,7 @@ mod tests {
                     text_runs: Vec::new(),
                 },
                 style: Style::default(),
+                locked: false,
                 z: 0,
             });
         }
@@ -319,6 +322,7 @@ mod tests {
                     text_runs: Vec::new(),
                 },
                 style: Style::default(),
+                locked: false,
                 z: 0,
             });
             id
@@ -341,6 +345,7 @@ mod tests {
                     label: String::new(),
                 },
                 style: Style::default(),
+                locked: false,
                 z: 0,
             });
             doc.elements_mut().mark_shared_arrow_start(id);
@@ -363,6 +368,7 @@ mod tests {
                 label: String::new(),
             },
             style: Style::default(),
+            locked: false,
             z: 0,
         });
         assert!(!doc.elements().arrow_start_is_shared(arrows[1]));

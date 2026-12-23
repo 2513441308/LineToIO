@@ -15,6 +15,8 @@ pub enum Tool {
     Text,
     /// 拉连线。
     Connect,
+    Pen,
+    Eraser,
 }
 
 impl Tool {
@@ -28,6 +30,8 @@ impl Tool {
             Self::Place(ShapeKind::Diamond) => keys.polygon,
             Self::Connect => keys.arrow,
             Self::Text => keys.text,
+            Self::Pen => keys.ink_keys()[0],
+            Self::Eraser => keys.ink_keys()[1],
         };
         egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
     }
@@ -48,6 +52,8 @@ impl Tool {
             Tool::Place(ShapeKind::Ellipse) => "place_ellipse",
             Tool::Text => "text",
             Tool::Connect => "connect",
+            Tool::Pen => "pen",
+            Tool::Eraser => "eraser",
         }
     }
 }
@@ -135,7 +141,7 @@ impl Default for ShapeVariants {
 }
 
 impl ShapeVariants {
-    pub(crate) fn tools(&self) -> [Tool; 6] {
+    pub(crate) fn tools(&self) -> [Tool; 8] {
         let [rect, circle, polygon] = ShapeGroup::ALL.map(|group| Tool::Place(self.get(group)));
         [
             Tool::Select,
@@ -144,6 +150,8 @@ impl ShapeVariants {
             polygon,
             Tool::Connect,
             Tool::Text,
+            Tool::Pen,
+            Tool::Eraser,
         ]
     }
 
@@ -162,6 +170,7 @@ pub(crate) struct ToolStyles {
     shapes: [lineto_doc::Style; 6],
     arrow: lineto_doc::Style,
     text: lineto_doc::Style,
+    pen: lineto_doc::Style,
 }
 impl ToolStyles {
     pub fn from_preferences(prefs: &lineto_io::settings::Preferences) -> Self {
@@ -169,6 +178,7 @@ impl ToolStyles {
             shapes: std::array::from_fn(|_| prefs.shape_style()),
             arrow: prefs.arrow_style(),
             text: prefs.text_style(),
+            pen: lineto_doc::Style::default(),
         }
     }
 
@@ -203,7 +213,8 @@ impl ToolStyles {
             Tool::Place(kind) => self.shapes[Self::shape_index(kind)].clone(),
             Tool::Connect => self.arrow.clone(),
             Tool::Text => self.text.clone(),
-            Tool::Select => lineto_doc::Style::default(),
+            Tool::Pen => self.pen.clone(),
+            Tool::Select | Tool::Eraser => lineto_doc::Style::default(),
         }
     }
     pub fn set(&mut self, tool: Tool, style: lineto_doc::Style) {
@@ -211,7 +222,8 @@ impl ToolStyles {
             Tool::Place(kind) => self.shapes[Self::shape_index(kind)] = style,
             Tool::Connect => self.arrow = style,
             Tool::Text => self.text = style,
-            Tool::Select => {}
+            Tool::Pen => self.pen = style,
+            Tool::Select | Tool::Eraser => {}
         }
     }
 }
