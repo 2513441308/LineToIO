@@ -3095,6 +3095,42 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
     );
 }
 
+#[test]
+fn history_shortcuts_restore_once_and_empty_redo_interrupts_drag() {
+    for (modifiers, key) in [
+        (egui::Modifiers::COMMAND, egui::Key::Y),
+        (
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        let id = app_shape_for_drag(&mut app);
+        app_shape_for_drag(&mut app);
+        app.session.undo();
+        app.session.undo();
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        workspace_frame(&ctx, &mut app, app_key(modifiers, key)).drop_without_applying_deltas();
+        assert_eq!(app.session.doc().elements().len(), 1);
+        assert!(app.session.doc().elements().get(id).is_some());
+        assert!(app.session.history().can_redo());
+
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app_shape_for_drag(&mut app);
+        let version = app.session.doc_version();
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        let end = egui::pos2(450.0, 182.0);
+        app_drag_shape_to(&ctx, &mut app, egui::pos2(370.0, 182.0), end);
+        workspace_frame(&ctx, &mut app, app_key(modifiers, key)).drop_without_applying_deltas();
+        assert!(!app.canvas.is_shape_dragging());
+        workspace_frame(&ctx, &mut app, vec![app_pointer_button(end, false)])
+            .drop_without_applying_deltas();
+        assert_eq!(app.session.doc_version(), version);
+    }
+}
+
 fn app_shape_for_drag(app: &mut LineToIoApp) -> lineto_doc::ElementId {
     app.session.execute(lineto_engine::Command::AddShape {
         kind: lineto_doc::ShapeKind::Rect,
