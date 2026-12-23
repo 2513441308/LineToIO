@@ -7,6 +7,13 @@ use std::path::PathBuf;
 
 use crate::FILE_EXTENSION;
 
+pub fn pick_image() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("插入图像")
+        .add_filter("PNG / JPEG", &["png", "jpg", "jpeg"])
+        .pick_file()
+}
+
 /// 弹出"打开"对话框。用户取消时返回 `None`。
 pub fn pick_open() -> Option<PathBuf> {
     rfd::FileDialog::new()

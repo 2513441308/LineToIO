@@ -12,6 +12,7 @@ mod arrow_route;
 mod document;
 mod element;
 mod id;
+mod raster;
 mod store;
 
 pub use document::Document;
@@ -21,6 +22,7 @@ pub use element::{
     TextStyle, VerticalAlign, valid_stroke_points,
 };
 pub use id::{ElementId, IdGen};
+pub use raster::{MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, RasterImage, valid_image_bounds};
 pub use store::ElementStore;
 
 mod outline;

@@ -54,6 +54,11 @@ pub struct ArrowDisplay {
 /// 单条绘制指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
+    Image {
+        bounds: Rect,
+        data: std::sync::Arc<lineto_doc::RasterImage>,
+        selected: bool,
+    },
     Stroke {
         id: lineto_doc::ElementId,
         points: Vec<Point>,
@@ -115,9 +120,9 @@ impl Scene {
                 let selected = match item {
                     DisplayItem::Shape(s) => &mut s.selected,
                     DisplayItem::Arrow(a) => &mut a.selected,
-                    DisplayItem::Stroke { selected, .. } | DisplayItem::Text { selected, .. } => {
-                        selected
-                    }
+                    DisplayItem::Image { selected, .. }
+                    | DisplayItem::Stroke { selected, .. }
+                    | DisplayItem::Text { selected, .. } => selected,
                 };
                 *selected = lookup
                     .as_ref()
@@ -133,6 +138,11 @@ impl Scene {
         for element in doc.elements().iter() {
             let selected = false;
             match &element.kind {
+                ElementKind::Image { bounds, data } => items.push(DisplayItem::Image {
+                    bounds: *bounds,
+                    data: data.clone(),
+                    selected,
+                }),
                 ElementKind::Stroke { points } => {
                     items.push(DisplayItem::Stroke {
                         id: element.id,

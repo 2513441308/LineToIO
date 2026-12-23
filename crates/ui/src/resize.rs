@@ -45,7 +45,7 @@ pub(super) fn cursor(h: (i8, i8)) -> CursorIcon {
 #[derive(Debug)]
 pub(super) struct ResizeDraft {
     pub id: ElementId,
-    pub kind: ShapeKind,
+    pub preserve_ratio: bool,
     pub original: Rect,
     pub bounds: Rect,
     pub handle: (i8, i8),
@@ -55,7 +55,7 @@ impl ResizeDraft {
     pub fn update(&mut self, x: f64, y: f64) {
         let (dx, dy) = (x - self.start.0, y - self.start.1);
         let original = self.original;
-        if self.kind != ShapeKind::Circle {
+        if !self.preserve_ratio {
             self.bounds = original.resized(self.handle, dx, dy, ShapeKind::MIN_INTERACTIVE_SIZE);
             return;
         }
@@ -69,14 +69,16 @@ impl ResizeDraft {
             self.bounds = original;
             return;
         }
-        // 角点按位移较大的轴决定直径，固定对角；边点固定对边中点。
-        let side = if v == 0 || (h != 0 && horizontal.abs() >= vertical.abs()) {
-            original.width() + horizontal
+        // 角点以位移较大的轴为准，固定对角；边点固定对边中点。
+        let width = original.width();
+        let height = original.height();
+        let scale = if v == 0 || (h != 0 && horizontal.abs() >= vertical.abs()) {
+            1.0 + horizontal / width
         } else {
-            original.height() + vertical
+            1.0 + vertical / height
         }
-        .max(ShapeKind::MIN_INTERACTIVE_SIZE);
-        let axis = |min, max, handle| match handle {
+        .max((ShapeKind::MIN_INTERACTIVE_SIZE / width.max(height)).min(1.0));
+        let axis = |min, max, side, handle| match handle {
             -1 => (max - side, max),
             1 => (min, min + side),
             _ => {
@@ -84,8 +86,8 @@ impl ResizeDraft {
                 (center - side * 0.5, center + side * 0.5)
             }
         };
-        let (left, right) = axis(original.min_x, original.max_x, h);
-        let (top, bottom) = axis(original.min_y, original.max_y, v);
+        let (left, right) = axis(original.min_x, original.max_x, width * scale, h);
+        let (top, bottom) = axis(original.min_y, original.max_y, height * scale, v);
         if [left, right, top, bottom].into_iter().all(f64::is_finite) {
             self.bounds = Rect::new(left, top, right, bottom);
         }

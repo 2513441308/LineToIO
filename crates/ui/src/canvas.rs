@@ -45,6 +45,25 @@ struct ConnectionPreview {
     shared_doc: Option<Document>,
 }
 
+#[derive(Default)]
+struct ImageTextures(
+    std::collections::HashMap<
+        usize,
+        (
+            std::sync::Weak<lineto_doc::RasterImage>,
+            egui::TextureHandle,
+        ),
+    >,
+);
+
+impl std::fmt::Debug for ImageTextures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageTextures")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
 /// 画布的可视状态与交互入口。
 #[derive(Debug)]
 pub struct CanvasView {
@@ -78,6 +97,8 @@ pub struct CanvasView {
     resizing: Option<resize::ResizeDraft>,
     document_generation: u64,
     placement: Option<placement::Placement>,
+    image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
+    image_textures: ImageTextures,
     ink: Option<InkGesture>,
     smart_pen: Option<smart_pen::Draft>,
     pub(crate) smart_pen_styles: [Style; 3],
@@ -267,6 +288,8 @@ impl CanvasView {
             resizing: None,
             document_generation: 0,
             placement: None,
+            image_placement: None,
+            image_textures: Default::default(),
             ink: None,
             smart_pen: None,
             smart_pen_styles: std::array::from_fn(|_| Style::default()),
@@ -345,7 +368,28 @@ impl CanvasView {
     /// 进行中的箭头手势在这里只记一次终态：`cancelled`；若实时平移已经改过
     /// 文档，则记 `aborted_kept_changes`，避免把已落盘到文档的修改误报为取消。
     pub(crate) fn cancel_drag_drafts(&mut self) {
+        self.image_placement = None;
         self.cancel_drag_drafts_with("user_action");
+    }
+
+    pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
+        self.image_placement = Some(data);
+        self.cancel_placement_until_release = true;
+    }
+
+    fn image_placement_bounds(&self, center: Point, data: &lineto_doc::RasterImage) -> Rect {
+        let [width, height] = data.size().map(f64::from);
+        let scale = (self.viewport_size.0 * 0.55 / width)
+            .min(self.viewport_size.1 * 0.55 / height)
+            .min(self.zoom);
+        let half_width = width * scale / (2.0 * self.zoom);
+        let half_height = height * scale / (2.0 * self.zoom);
+        Rect::new(
+            center.x - half_width,
+            center.y - half_height,
+            center.x + half_width,
+            center.y + half_height,
+        )
     }
 
     fn cancel_drag_drafts_with(&mut self, reason: &'static str) {
@@ -388,7 +432,7 @@ impl CanvasView {
     }
 
     fn interrupt_gesture(&mut self, session: &mut Session, held: bool) {
-        self.cancel_drag_drafts();
+        self.cancel_drag_drafts_with("user_action");
         self.cancel_placement_until_release = held;
         session.end_translation();
     }
@@ -646,6 +690,9 @@ impl CanvasView {
         let want_pan = middle_down || (space_down && primary_down);
         let focused = ui.input(|i| i.focused);
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escape {
+            self.image_placement = None;
+        }
         let interrupted = want_pan || !focused || escape;
         if interrupted {
             if escape && focused && toolbar.active == Tool::SmartPen && !self.has_smart_pen_draft()
@@ -714,7 +761,24 @@ impl CanvasView {
             }
         }
 
-        let release_pointer = pointer_pos.or(self.last_pointer);
+        if self.image_placement.is_some()
+            && !interrupted
+            && !self.suppress_click
+            && !self.cancel_placement_until_release
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pointer) = pointer_pos.filter(|&pos| on_canvas(pos))
+            && let Some(data) = self.image_placement.take()
+        {
+            let local = pointer - origin;
+            let (x, y) = self.to_doc(f64::from(local.x), f64::from(local.y));
+            let bounds = self.image_placement_bounds(Point::new(x, y), &data);
+            commit_gesture(session, Command::AddImage { bounds, data });
+            self.suppress_click = true;
+            repaint = true;
+        }
+        let release_pointer = pointer_pos
+            .or(self.last_pointer)
+            .filter(|_| self.image_placement.is_none());
         if !interrupted
             && !self.panning
             && let Some(pointer) = release_pointer
@@ -754,12 +818,12 @@ impl CanvasView {
                 let (start_x, start_y) = self.to_doc(f64::from(press.x), f64::from(press.y));
                 match toolbar.active {
                     Tool::Select => {
-                        if let Some((id, kind, bounds, handle)) =
+                        if let Some((id, preserve_ratio, bounds, handle)) =
                             self.resize_hit(session, origin, origin + press)
                         {
                             self.resizing = Some(resize::ResizeDraft {
                                 id,
-                                kind,
+                                preserve_ratio,
                                 original: bounds,
                                 bounds,
                                 handle,
@@ -1124,6 +1188,23 @@ impl CanvasView {
         if let Some(draft) = &self.smart_pen {
             draft.paint(&painter, self, origin);
         }
+        if !interrupted
+            && !self.panning
+            && let Some(data) = self.image_placement.clone()
+            && let Some(pointer) = pointer_hover.filter(|&pos| on_canvas(pos))
+        {
+            let local = pointer - origin;
+            let (x, y) = self.to_doc(f64::from(local.x), f64::from(local.y));
+            let bounds = self.image_placement_bounds(Point::new(x, y), &data);
+            self.paint_image(
+                &painter,
+                origin,
+                bounds,
+                &data,
+                Color32::WHITE.gamma_multiply(0.65),
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         if let Some(draft) = &self.placement {
             crate::shape_paint::paint(
                 &painter,
@@ -1147,7 +1228,7 @@ impl CanvasView {
             );
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, accent), StrokeKind::Inside);
         }
-        if matches!(toolbar.active, Tool::Select) {
+        if matches!(toolbar.active, Tool::Select) && self.image_placement.is_none() {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
             self.draw_arrow_handles(&painter, origin, session, edited_arrow.as_ref());
         }
@@ -1445,14 +1526,16 @@ impl CanvasView {
         session: &Session,
         origin: Pos2,
         pointer: Pos2,
-    ) -> Option<(ElementId, ShapeKind, Rect, (i8, i8))> {
+    ) -> Option<(ElementId, bool, Rect, (i8, i8))> {
         let id = *session.selection().ids().first()?;
-        let ElementKind::Shape { kind, bounds, .. } =
-            session.doc().elements().get(id).filter(|e| !e.locked)?.kind
-        else {
-            return None;
+        let element = session.doc().elements().get(id).filter(|e| !e.locked)?;
+        let (bounds, preserve_ratio) = match element.kind {
+            ElementKind::Shape { kind, bounds, .. } => (bounds, kind == ShapeKind::Circle),
+            ElementKind::Image { bounds, .. } => (bounds, true),
+            _ => return None,
         };
-        resize::hit(self.screen_rect(origin, bounds), pointer).map(|h| (id, kind, bounds, h))
+        resize::hit(self.screen_rect(origin, bounds), pointer)
+            .map(|h| (id, preserve_ratio, bounds, h))
     }
 
     /// 正在编辑的形状当前可见 bounds：形状拖动预览优先于缩放草稿与正式文档。
@@ -1480,7 +1563,7 @@ impl CanvasView {
             .ids()
             .first()
             .and_then(|id| session.doc().elements().get(*id))
-            .filter(|e| e.is_shape() && !e.locked)
+            .filter(|e| !e.locked && (e.is_shape() || matches!(e.kind, ElementKind::Image { .. })))
         else {
             return;
         };
@@ -1521,7 +1604,9 @@ impl CanvasView {
                         return Some(element.id);
                     }
                 }
-                ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
+                ElementKind::Shape { bounds, .. }
+                | ElementKind::Text { bounds, .. }
+                | ElementKind::Image { bounds, .. } => {
                     if bounds.contains(lineto_geom::Point::new(x, y)) {
                         return Some(element.id);
                     }
@@ -1669,6 +1754,9 @@ impl CanvasView {
         session: &Session,
         arrow_doc: Option<&Document>,
     ) {
+        self.image_textures
+            .0
+            .retain(|_, (data, _)| data.strong_count() != 0);
         let (display, preview) = self.screen_display(session, arrow_doc);
         self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
         self.paint_display(painter, origin, &display);
@@ -1705,7 +1793,8 @@ impl CanvasView {
             }
             if let Some(draft) = &self.resizing
                 && let Some(e) = preview.elements_mut().get_mut(draft.id)
-                && let ElementKind::Shape { bounds, .. } = &mut e.kind
+                && let ElementKind::Shape { bounds, .. } | ElementKind::Image { bounds, .. } =
+                    &mut e.kind
             {
                 *bounds = draft.bounds;
             }
@@ -1730,7 +1819,7 @@ impl CanvasView {
     }
 
     fn paint_display(
-        &self,
+        &mut self,
         painter: &egui::Painter,
         origin: Pos2,
         display: &lineto_render::Display,
@@ -1739,6 +1828,21 @@ impl CanvasView {
 
         for item in &display.items {
             match item {
+                DisplayItem::Image {
+                    bounds,
+                    data,
+                    selected,
+                } => {
+                    self.paint_image(painter, origin, *bounds, data, Color32::WHITE);
+                    if *selected {
+                        painter.rect_stroke(
+                            self.screen_rect(origin, *bounds),
+                            0.0,
+                            Stroke::new(1.0, accent),
+                            StrokeKind::Outside,
+                        );
+                    }
+                }
                 DisplayItem::Stroke {
                     id,
                     points,
@@ -1836,6 +1940,52 @@ impl CanvasView {
                 }
             }
         }
+    }
+
+    fn paint_image(
+        &mut self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        bounds: Rect,
+        data: &std::sync::Arc<lineto_doc::RasterImage>,
+        tint: Color32,
+    ) {
+        let rect = self.screen_rect(origin, bounds);
+        if !painter.clip_rect().intersects(rect) {
+            return;
+        }
+        let key = std::sync::Arc::as_ptr(data) as usize;
+        let (_, texture) = self.image_textures.0.entry(key).or_insert_with(|| {
+            let [width, height] = data.size().map(|side| side as usize);
+            let limit = painter.ctx().input(|input| input.max_texture_side).max(1);
+            let shrink = width.max(height).div_ceil(limit).max(1);
+            let size = [width.div_ceil(shrink), height.div_ceil(shrink)];
+            let image = if shrink == 1 {
+                egui::ColorImage::from_rgba_unmultiplied(size, data.rgba())
+            } else {
+                let mut pixels = Vec::with_capacity(size[0] * size[1]);
+                for y in (0..height).step_by(shrink) {
+                    for x in (0..width).step_by(shrink) {
+                        let i = (y * width + x) * 4;
+                        let p = &data.rgba()[i..i + 4];
+                        pixels.push(Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]));
+                    }
+                }
+                egui::ColorImage::new(size, pixels)
+            };
+            (
+                std::sync::Arc::downgrade(data),
+                painter
+                    .ctx()
+                    .load_texture("canvas image", image, egui::TextureOptions::LINEAR),
+            )
+        });
+        painter.image(
+            texture.id(),
+            rect,
+            ERect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
     }
 
     fn paint_stroke(

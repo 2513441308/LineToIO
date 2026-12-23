@@ -90,7 +90,20 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         .elements()
         .iter()
         .any(|e| e.style.brush != BrushStyle::default());
-    out.push_str(if has_brush_style {
+    let mut images = Vec::new();
+    let mut image_ids = std::collections::HashMap::new();
+    for element in doc.elements().iter() {
+        if let ElementKind::Image { data, .. } = &element.kind {
+            image_ids.entry(data.source()).or_insert_with(|| {
+                images.push(data.source());
+                images.len() - 1
+            });
+        }
+    }
+    let has_images = !images.is_empty();
+    out.push_str(if has_images {
+        "6"
+    } else if has_brush_style {
         "5"
     } else if has_new_elements {
         "4"
@@ -101,13 +114,23 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
     } else {
         "1"
     });
+    if has_images {
+        out.push_str(",\n  \"images\": [");
+        for (index, source) in images.into_iter().enumerate() {
+            if index != 0 {
+                out.push(',');
+            }
+            write_string(&mut out, source);
+        }
+        out.push(']');
+    }
     out.push_str(",\n  \"elements\": [");
     for (i, element) in doc.elements().iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str("\n    ");
-        write_element(&mut out, element)?;
+        write_element(&mut out, element, &image_ids)?;
     }
     if !doc.elements().is_empty() {
         out.push_str("\n  ");
@@ -116,7 +139,11 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
     Ok(out)
 }
 
-fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
+fn write_element(
+    out: &mut String,
+    element: &Element,
+    image_ids: &std::collections::HashMap<&str, usize>,
+) -> Result<(), Error> {
     out.push_str("{\"id\":");
     out.push_str(&element.id.0.to_string());
     out.push_str(",\"name\":");
@@ -130,6 +157,16 @@ fn write_element(out: &mut String, element: &Element) -> Result<(), Error> {
     write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
+        ElementKind::Image { bounds, data } => {
+            if !lineto_doc::valid_image_bounds(*bounds, data) {
+                return Err(invalid("图像边界或长宽比无效"));
+            }
+            out.push_str("{\"image\":{\"bounds\":");
+            write_rect(out, *bounds)?;
+            out.push_str(",\"resource\":");
+            out.push_str(&image_ids[data.source()].to_string());
+            out.push_str("}}");
+        }
         ElementKind::Stroke { points } => {
             if !lineto_doc::valid_stroke_points(points) {
                 return Err(invalid("笔迹点无效"));
@@ -501,10 +538,21 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
         .and_then(Value::as_array)
         .ok_or_else(|| fail(FailureKind::Structure, invalid("缺少 elements 数组")))?;
 
+    let images = match root.get("images") {
+        Some(Value::Array(images)) if version >= 6 => images.as_slice(),
+        Some(_) => {
+            return Err(fail(
+                FailureKind::Structure,
+                invalid("图像资源需要版本 6 的 images 数组"),
+            ));
+        }
+        None => &[],
+    };
+    let mut image_cache = std::collections::HashMap::new();
     let mut doc = Document::new();
     for item in elements {
-        let element =
-            read_element(version, item).map_err(|error| fail(FailureKind::Element, error))?;
+        let element = read_element(version, item, images, &mut image_cache)
+            .map_err(|error| fail(FailureKind::Element, error))?;
         if doc.elements().get(element.id).is_some() {
             return Err(fail(
                 FailureKind::Element,
@@ -535,7 +583,12 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
     Ok(doc)
 }
 
-fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
+fn read_element<'a>(
+    version: u32,
+    value: &Value,
+    images: &'a [Value],
+    image_cache: &mut std::collections::HashMap<&'a str, std::sync::Arc<lineto_doc::RasterImage>>,
+) -> Result<Element, Error> {
     let obj = value.as_object().ok_or_else(|| invalid("元素必须是对象"))?;
     let id = get_unsigned(obj, "id")?;
     let z = if obj.contains_key("z") {
@@ -558,7 +611,33 @@ fn read_element(version: u32, value: &Value) -> Result<Element, Error> {
         Some(Value::Bool(locked)) if version >= 4 => *locked,
         _ => return Err(invalid("locked 必须是版本 4 的布尔值")),
     };
-    let kind = if let Some(stroke) = kind_obj.get("stroke") {
+    let kind = if let Some(image) = kind_obj.get("image") {
+        if version < 6 {
+            return Err(invalid("图像需要版本 6 或更高"));
+        }
+        let obj = image
+            .as_object()
+            .ok_or_else(|| invalid("image 必须是对象"))?;
+        let bounds = read_rect(
+            obj.get("bounds")
+                .ok_or_else(|| invalid("image 缺少 bounds"))?,
+        )?;
+        let resource: usize = get_unsigned(obj, "resource")?;
+        let source = images
+            .get(resource)
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("找不到图像资源"))?;
+        let data = match image_cache.entry(source) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry
+                .insert(crate::raster::from_source(source).map_err(|error| invalid(&error))?)
+                .clone(),
+        };
+        if !lineto_doc::valid_image_bounds(bounds, &data) {
+            return Err(invalid("图像边界或长宽比无效"));
+        }
+        ElementKind::Image { bounds, data }
+    } else if let Some(stroke) = kind_obj.get("stroke") {
         if version < 4 {
             return Err(invalid("笔迹需要版本 4 或更高"));
         }
@@ -1234,6 +1313,64 @@ mod tests {
             z: 3,
         });
         doc
+    }
+
+    #[test]
+    fn image_resources_round_trip_portrait_jpeg_and_landscape_png()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Cursor;
+        let mut doc = Document::new();
+        for (width, height, format) in [
+            (120, 60, image::ImageFormat::Png),
+            (60, 120, image::ImageFormat::Jpeg),
+        ] {
+            let raster = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                width,
+                height,
+                image::Rgb([21, 120, 205]),
+            ));
+            let mut encoded = Cursor::new(Vec::new());
+            raster.write_to(&mut encoded, format)?;
+            let path =
+                std::env::temp_dir().join(format!("lineto-image-{}-{width}", std::process::id()));
+            std::fs::write(&path, encoded.get_ref())?;
+            let data = crate::raster::open(&path)?;
+            assert_eq!(data.size(), [width, height]);
+            std::fs::remove_file(path)?;
+            for x in [20.0, 180.0] {
+                let id = doc.alloc_id();
+                doc.add(Element {
+                    id,
+                    name: "图像".into(),
+                    kind: ElementKind::Image {
+                        bounds: Rect::new(x, 0.0, x + f64::from(width), f64::from(height)),
+                        data: data.clone(),
+                    },
+                    style: Style::default(),
+                    locked: false,
+                    z: 0,
+                });
+            }
+        }
+        let serialized = to_string(&doc)?;
+        assert_eq!(serialized.matches("data:image/").count(), 2);
+        let round_trip = from_str(&serialized)?;
+        assert_eq!(doc.elements().len(), round_trip.elements().len());
+        for (original, reopened) in doc.elements().iter().zip(round_trip.elements().iter()) {
+            assert_eq!(original, reopened);
+        }
+        let mut decoded = round_trip
+            .elements()
+            .iter()
+            .filter_map(|element| match &element.kind {
+                ElementKind::Image { data, .. } => Some(data),
+                _ => None,
+            });
+        let first = decoded.next().ok_or("缺少第一份资源")?;
+        let copy = decoded.next().ok_or("缺少重复引用")?;
+        assert!(std::sync::Arc::ptr_eq(first, copy));
+        assert!(from_str(&serialized.replacen("\"resource\":0", "\"resource\":99", 1)).is_err());
+        Ok(())
     }
 
     #[test]

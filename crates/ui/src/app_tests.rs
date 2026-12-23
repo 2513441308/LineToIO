@@ -1,6 +1,155 @@
 use super::*;
 
 #[test]
+fn insert_image_places_one_object_and_reopens_without_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::ElementKind;
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let save = app_temp_save_path("insert-image");
+    let source = save.with_extension("png");
+    let moved_source = save.with_extension("moved");
+    std::fs::write(&source, include_bytes!("../../../assets/icon.png"))?;
+    let count = app.session.doc().elements().len();
+    let before = app.session.doc_version();
+    let point = egui::pos2(600.0, 360.0);
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+
+    app.insert_image_from_path(&ctx, &source);
+    let frame = workspace_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(point)]);
+    assert!(frame.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())
+    }));
+    frame.drop_without_applying_deltas();
+    assert_eq!(app.session.doc_version(), before);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    )
+    .drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, point);
+    assert_eq!(app.session.doc_version(), before);
+
+    let corrupt = save.with_extension("bad.png");
+    std::fs::write(&corrupt, b"\x89PNG\r\n\x1a\ntruncated")?;
+    app.insert_image_from_path(&ctx, &corrupt);
+    assert!(
+        app.file_notice
+            .as_ref()
+            .is_some_and(|notice| notice.0.contains("无法解码"))
+    );
+    workspace_click(&ctx, &mut app, point);
+    assert_eq!(app.session.doc_version(), before);
+    std::fs::remove_file(corrupt)?;
+
+    let oversized = save.with_extension("large.png");
+    std::fs::File::create(&oversized)?.set_len(lineto_doc::MAX_IMAGE_BYTES as u64 + 1)?;
+    app.insert_image_from_path(&ctx, &oversized);
+    assert!(
+        app.file_notice
+            .as_ref()
+            .is_some_and(|notice| notice.0.contains("16 MiB"))
+    );
+    workspace_click(&ctx, &mut app, point);
+    assert_eq!(app.session.doc_version(), before);
+    std::fs::remove_file(oversized)?;
+
+    app.insert_image_from_path(&ctx, &source);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, point);
+    assert_eq!(app.session.doc().elements().len(), count + 1);
+    let id = app.session.selection().ids()[0];
+    let element = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("缺少插入的图像")?
+        .clone();
+    let ElementKind::Image { bounds, data } = &element.kind else {
+        return Err("插入对象不是图像".into());
+    };
+    assert!(lineto_doc::valid_image_bounds(*bounds, data));
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().len(), count);
+    app.session.redo();
+    assert_eq!(app.session.doc().elements().get(id), Some(&element));
+
+    let drag = |app: &mut LineToIoApp, start: egui::Pos2, end: egui::Pos2| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ] {
+            workspace_frame(&ctx, app, events).drop_without_applying_deltas();
+        }
+    };
+    let moved = point + egui::vec2(40.0, 20.0);
+    drag(&mut app, point, moved);
+    let moved_bounds = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("拖动后缺少图像")?
+        .bounds();
+    assert!((moved_bounds.center().x - bounds.center().x - 40.0).abs() < 0.001);
+    assert!((moved_bounds.center().y - bounds.center().y - 20.0).abs() < 0.001);
+    workspace_click(&ctx, &mut app, moved);
+    let corner = moved
+        + egui::vec2(
+            moved_bounds.width() as f32 / 2.0,
+            moved_bounds.height() as f32 / 2.0,
+        );
+    drag(&mut app, corner, corner + egui::vec2(50.0, 20.0));
+    let resized = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("缩放后缺少图像")?
+        .clone();
+    assert!(resized.bounds().width() > moved_bounds.width());
+    assert!(lineto_doc::valid_image_bounds(resized.bounds(), data));
+    app.session.undo();
+    assert_eq!(
+        app.session.doc().elements().get(id).map(|e| e.bounds()),
+        Some(moved_bounds)
+    );
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().get(id), Some(&element));
+    app.session.redo();
+    app.session.redo();
+    assert_eq!(app.session.doc().elements().get(id), Some(&resized));
+
+    if moved_source.exists() {
+        std::fs::remove_file(&moved_source)?;
+    }
+    std::fs::rename(&source, &moved_source)?;
+    assert!(app.save_with_picker(&ctx, true, |_, _| Some(save.clone())));
+    let reopened = lineto_io::open(&save)?;
+    assert_eq!(reopened.elements().get(id), Some(&resized));
+    std::fs::remove_file(moved_source)?;
+    std::fs::remove_file(save)?;
+    Ok(())
+}
+
+#[test]
 fn diamond_without_window_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::{ArrowEndpoint, ElementKind, Style};
     use lineto_engine::Command;

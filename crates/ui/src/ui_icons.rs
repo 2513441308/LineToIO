@@ -96,6 +96,7 @@ pub(crate) enum Icon {
     Delete,
     File,
     Open,
+    Image,
     Save,
 }
 impl Icon {
@@ -299,6 +300,11 @@ impl Icon {
                     (-1.0, -0.5),
                     (-2.5, 6.5),
                 ]);
+            }
+            Self::Image => {
+                path(&[(-7., -5.5), (7., -5.5), (7., 5.5), (-7., 5.5), (-7., -5.5)]);
+                path(&[(-7., 4.), (-2.5, -0.5), (1., 3.), (4., 0.), (7., 3.)]);
+                p.circle_filled(c + Vec2::new(3.5, -2.8), 1.0, color);
             }
             Self::Save => {
                 path(&[

@@ -21,6 +21,7 @@ pub(super) enum Action {
     Open,
     Save,
     SaveAs,
+    InsertImage,
 }
 #[derive(Clone, Copy)]
 struct Shortcut {
@@ -264,6 +265,13 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "save as 另存为 导出",
     },
     HISTORY[0].entry,
+    Entry {
+        action: Action::InsertImage,
+        label: "插入图像",
+        icon: Icon::Image,
+        group: "文件",
+        keywords: "图片 照片 image PNG JPEG",
+    },
     HISTORY[1].entry,
     Entry {
         action: Action::Delete,
@@ -323,6 +331,7 @@ impl Action {
                         .any(|id| session.doc().can_delete(*id))
             }
             Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
+            Self::InsertImage => cfg!(windows) && !editing,
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }

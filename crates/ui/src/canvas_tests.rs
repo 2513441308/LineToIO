@@ -2941,7 +2941,7 @@ fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
     s.selection_mut().set(vec![a]);
     v.resizing = Some(resize::ResizeDraft {
         id: a,
-        kind: ShapeKind::Ellipse,
+        preserve_ratio: false,
         original: Rect::new(100.0, 100.0, 244.0, 204.0),
         bounds: Rect::new(100.0, 100.0, 244.0, 300.0),
         handle: (0, 1),

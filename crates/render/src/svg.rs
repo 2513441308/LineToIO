@@ -91,6 +91,23 @@ impl Scene {
         let mut out = String::new();
         for item in &display.items {
             let s = match item {
+                DisplayItem::Image { bounds, data, .. } => {
+                    let source = data
+                        .source()
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('<', "&lt;");
+                    writeln!(
+                        out,
+                        r#"<image x="{}" y="{}" width="{}" height="{}" href="{}"/>"#,
+                        bounds.min_x,
+                        bounds.min_y,
+                        bounds.width(),
+                        bounds.height(),
+                        source
+                    )?;
+                    continue;
+                }
                 DisplayItem::Shape(v) => &v.style,
                 DisplayItem::Arrow(v) => &v.style,
                 DisplayItem::Text { style, .. } | DisplayItem::Stroke { style, .. } => style,
@@ -99,6 +116,7 @@ impl Scene {
             pad = pad.max(f64::from(w));
             let stroke = format!(r#"{} stroke-width="{w}""#, color("stroke", s.stroke));
             match item {
+                DisplayItem::Image { .. } => unreachable!("image already emitted"),
                 DisplayItem::Shape(v) => {
                     let b = v.bounds;
                     let c = b.center();

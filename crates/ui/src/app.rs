@@ -288,6 +288,33 @@ impl LineToIoApp {
         self.request_document_change(ctx, op, DocumentChange::Open(path));
     }
 
+    #[cfg(any(windows, test))]
+    fn insert_image_from_path(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match lineto_io::raster::open(path) {
+            Ok(mut data) => {
+                if let Some(existing) =
+                    self.session
+                        .doc()
+                        .elements()
+                        .iter()
+                        .find_map(|element| match &element.kind {
+                            lineto_doc::ElementKind::Image { data: existing, .. }
+                                if existing.source() == data.source() =>
+                            {
+                                Some(existing.clone())
+                            }
+                            _ => None,
+                        })
+                {
+                    data = existing;
+                }
+                self.toolbar.active = Tool::Select;
+                self.canvas.begin_image_placement(data);
+            }
+            Err(error) => self.notify(ctx.input(|i| i.time), &error),
+        }
+    }
+
     fn new_document(&mut self, ctx: &egui::Context) {
         self.request_document_change(ctx, lineto_log::next_op(), DocumentChange::New);
     }
@@ -754,6 +781,13 @@ impl LineToIoApp {
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
+            Action::InsertImage =>
+            {
+                #[cfg(windows)]
+                if let Some(path) = lineto_io::dialog::pick_image() {
+                    self.insert_image_from_path(ctx, &path);
+                }
+            }
             Action::Save => {
                 self.save(ctx, false);
             }

@@ -45,6 +45,7 @@ impl PropertyContext {
                             ElementKind::Arrow { .. } => PropertyKind::Arrow,
                             ElementKind::Text { .. } => PropertyKind::Text,
                             ElementKind::Stroke { .. } => PropertyKind::Stroke,
+                            ElementKind::Image { .. } => return Self::None,
                         },
                     )
                 }),

@@ -148,6 +148,7 @@ impl Session {
                         lineto_doc::ElementKind::Shape { .. }
                             | lineto_doc::ElementKind::Text { .. }
                             | lineto_doc::ElementKind::Stroke { .. }
+                            | lineto_doc::ElementKind::Image { .. }
                             | lineto_doc::ElementKind::Arrow {
                                 start: ArrowEndpoint::Free(_),
                                 ..
@@ -230,6 +231,19 @@ impl Session {
             self.history.advance_revision();
         }
         match command {
+            Command::AddImage { bounds, data } => {
+                let id = self.doc.alloc_id();
+                let name = self.doc.next_name("图像");
+                self.doc.add(Element {
+                    id,
+                    name,
+                    kind: ElementKind::Image { bounds, data },
+                    style: lineto_doc::Style::default(),
+                    locked: false,
+                    z: 0,
+                });
+                self.selection.set(vec![id]);
+            }
             Command::AddStroke { points, style } => {
                 let id = self.doc.alloc_id();
                 let name = self.doc.next_name("笔迹");
@@ -313,6 +327,9 @@ impl Session {
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Shape {
                         bounds: existing, ..
+                    }
+                    | ElementKind::Image {
+                        bounds: existing, ..
                     } = &mut element.kind
                 {
                     *existing = bounds;
@@ -369,7 +386,8 @@ impl Session {
                     {
                         match &mut element.kind {
                             lineto_doc::ElementKind::Shape { bounds, .. }
-                            | lineto_doc::ElementKind::Text { bounds, .. } => {
+                            | lineto_doc::ElementKind::Text { bounds, .. }
+                            | ElementKind::Image { bounds, .. } => {
                                 bounds.min_x += dx;
                                 bounds.max_x += dx;
                                 bounds.min_y += dy;
@@ -722,6 +740,9 @@ impl Session {
                 .then_some(())
                 .ok_or("unchanged"),
             Command::AddShape { .. } => Ok(()),
+            Command::AddImage { bounds, data } => lineto_doc::valid_image_bounds(*bounds, data)
+                .then_some(())
+                .ok_or("invalid_geometry"),
             Command::AddText { bounds, text, .. } => {
                 if text.trim().is_empty() {
                     return Err("empty_text");
@@ -737,6 +758,21 @@ impl Session {
                 Ok(())
             }
             Command::Resize { id, bounds } => {
+                if let Some(ElementKind::Image { bounds: old, data }) = self
+                    .doc
+                    .elements()
+                    .get(*id)
+                    .filter(|element| !element.locked)
+                    .map(|element| &element.kind)
+                {
+                    return if old == bounds {
+                        Err("unchanged")
+                    } else {
+                        lineto_doc::valid_image_bounds(*bounds, data)
+                            .then_some(())
+                            .ok_or("invalid_geometry")
+                    };
+                }
                 if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
                     .iter()
                     .all(|v| v.is_finite())
@@ -855,6 +891,14 @@ impl Session {
                                 changed = true;
                             }
                         }
+                        Some(ElementKind::Image { bounds, data }) => {
+                            found = true;
+                            let next = offset_rect(*bounds, *dx, *dy);
+                            if !lineto_doc::valid_image_bounds(next, data) {
+                                return Err("invalid_geometry");
+                            }
+                            changed |= next != *bounds;
+                        }
                         Some(ElementKind::Arrow { start, end, .. }) => {
                             found = true;
                             if start.translated(*dx, *dy) != *start
@@ -953,6 +997,12 @@ impl Session {
         for mut element in elements {
             element.id = remap[&element.id];
             match &mut element.kind {
+                ElementKind::Image { bounds, data } => {
+                    *bounds = offset_rect(*bounds, dx, dy);
+                    if !lineto_doc::valid_image_bounds(*bounds, data) {
+                        return Err("invalid_geometry");
+                    }
+                }
                 ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
                     *bounds = offset_rect(*bounds, dx, dy);
                     if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
