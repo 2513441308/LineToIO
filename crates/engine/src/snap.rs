@@ -323,7 +323,9 @@ fn validate_candidate_binding(
     target_shape_id: ElementId,
 ) -> Option<()> {
     let (old_start, old_end) = arrow_endpoints(doc_before, arrow_id)?;
-    let (old_p, old_q) = doc_before.elements().arrow_points(old_start, old_end)?;
+    let (old_p, old_q) = doc_before
+        .elements()
+        .arrow_points_for(arrow_id, old_start, old_end)?;
     if ![old_p.x, old_p.y, old_q.x, old_q.y]
         .into_iter()
         .all(f64::is_finite)
@@ -341,10 +343,12 @@ fn validate_candidate_binding(
 
     let candidate_doc = bind_endpoint_clone(doc_before, arrow_id, side, target_shape_id)?;
     let (new_start, new_end) = arrow_endpoints(&candidate_doc, arrow_id)?;
-    if !candidate_doc.elements().valid_arrow(new_start, new_end) {
-        return None;
-    }
-    let (new_p, new_q) = candidate_doc.elements().arrow_points(new_start, new_end)?;
+    candidate_doc
+        .elements()
+        .arrow_route_for(arrow_id, new_start, new_end)?;
+    let (new_p, new_q) = candidate_doc
+        .elements()
+        .arrow_points_for(arrow_id, new_start, new_end)?;
     if ![new_p.x, new_p.y, new_q.x, new_q.y]
         .into_iter()
         .all(f64::is_finite)
@@ -433,10 +437,14 @@ fn validate_arrow_complete(doc: &Document, arrow_id: ElementId) -> bool {
     let Some((start, end)) = arrow_endpoints(doc, arrow_id) else {
         return false;
     };
-    if !doc.elements().valid_arrow(start, end) {
+    if doc
+        .elements()
+        .arrow_route_for(arrow_id, start, end)
+        .is_none()
+    {
         return false;
     }
-    let Some((p, q)) = doc.elements().arrow_points(start, end) else {
+    let Some((p, q)) = doc.elements().arrow_points_for(arrow_id, start, end) else {
         return false;
     };
     if ![p.x, p.y, q.x, q.y].into_iter().all(f64::is_finite) {

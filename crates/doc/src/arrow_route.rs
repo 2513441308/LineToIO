@@ -96,10 +96,29 @@ impl Obstacle {
 impl ElementStore {
     /// 计算可见线路。重叠图形完全盖住端点时没有合法路径，保留文档绑定但不画穿线。
     pub fn arrow_route(&self, start: ArrowEndpoint, end: ArrowEndpoint) -> Option<Vec<Point>> {
+        self.arrow_route_impl(start, end, None)
+    }
+
+    /// 按箭头 ElementId 计算可见线路；共享起点身份只由该箭头登记决定。
+    pub fn arrow_route_for(
+        &self,
+        arrow_id: crate::ElementId,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+    ) -> Option<Vec<Point>> {
+        self.arrow_route_impl(start, end, Some(arrow_id))
+    }
+
+    fn arrow_route_impl(
+        &self,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+        arrow_id: Option<crate::ElementId>,
+    ) -> Option<Vec<Point>> {
         if !self.valid_arrow_structure(start, end) {
             return None;
         }
-        let (a, b) = self.arrow_points(start, end)?;
+        let (a, b) = self.arrow_points_impl(start, end, arrow_id)?;
         if !crate::arrow::visible_length(a, b) {
             return None;
         }
@@ -133,8 +152,12 @@ impl ElementStore {
         }
         // 混合绑定先尽量保留固定点。若直连被自身图形挡住，允许本次显示
         // 改从相向轮廓出入。保存的固定方向不变，移回后仍能恢复原落点。
-        if let (ArrowEndpoint::Bound(from), ArrowEndpoint::Fixed { target: to, .. })
-        | (ArrowEndpoint::Fixed { target: from, .. }, ArrowEndpoint::Bound(to)) = (start, end)
+        // 共享起点已经按整个组动态算在同一落点，不能被相向轮廓改成分裂的起点。
+        let preserve_shared_fixed = self.route_start_is_shared(start, end, arrow_id);
+        if !preserve_shared_fixed
+            && let (ArrowEndpoint::Bound(from), ArrowEndpoint::Fixed { target: to, .. })
+            | (ArrowEndpoint::Fixed { target: from, .. }, ArrowEndpoint::Bound(to)) =
+                (start, end)
         {
             if let (Some(source), Some(target)) = (source, target)
                 && let Some((p, q)) = source

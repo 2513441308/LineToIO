@@ -200,6 +200,18 @@ impl Session {
             self.log_command(name, before, outcome);
             return;
         }
+        if let Command::AddArrowWithSharedStart {
+            existing_id,
+            start,
+            end,
+            style,
+        } = &command
+        {
+            let outcome =
+                self.execute_add_arrow_with_shared_start(*existing_id, *start, *end, style.clone());
+            self.log_command(name, before, outcome);
+            return;
+        }
         if let Err(reason) = self.classify(&command) {
             self.log_command(name, before, Err(reason));
             return;
@@ -321,12 +333,14 @@ impl Session {
             ),
             Command::AddArrow { start, end, style } => self.add_arrow(start, end, style, true),
             Command::SetArrowEndpoints { id, start, end } => {
+                let split_start = self.split_shared_arrow_start(id, start);
+                self.doc.elements_mut().clear_shared_arrow_start(id);
                 if let Some(element) = self.doc.elements_mut().get_mut(id)
                     && let lineto_doc::ElementKind::Arrow {
                         start: a, end: b, ..
                     } = &mut element.kind
                 {
-                    *a = start;
+                    *a = split_start;
                     *b = end;
                 }
             }
@@ -337,6 +351,7 @@ impl Session {
                 self.selection.clear();
             }
             Command::Translate { ids, dx, dy } => {
+                let mut changed_arrows = Vec::new();
                 for id in ids {
                     if let Some(element) = self.doc.elements_mut().get_mut(id) {
                         match &mut element.kind {
@@ -348,14 +363,24 @@ impl Session {
                                 bounds.max_y += dy;
                             }
                             lineto_doc::ElementKind::Arrow { start, end, .. } => {
-                                *start = start.translated(dx, dy);
-                                *end = end.translated(dx, dy);
+                                let next_start = start.translated(dx, dy);
+                                let next_end = end.translated(dx, dy);
+                                if next_start != *start || next_end != *end {
+                                    *start = next_start;
+                                    *end = next_end;
+                                    changed_arrows.push(id);
+                                }
                             }
                         }
                     }
                 }
+                for id in changed_arrows {
+                    self.doc.elements_mut().clear_shared_arrow_start(id);
+                }
             }
-            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => {}
+            Command::Paste { .. }
+            | Command::TranslateShapeAndSnap { .. }
+            | Command::AddArrowWithSharedStart { .. } => {}
         }
         // 命令实际应用后再记录，保证事件时间顺序与文档变更一致。
         self.last_command_op = current_op();
@@ -494,6 +519,100 @@ impl Session {
         }
     }
 
+    /// 主动编辑共享组箭头时保留拆分瞬间的可见起点，再转为普通固定方向独立计算。
+    fn split_shared_arrow_start(
+        &self,
+        id: ElementId,
+        requested_start: ArrowEndpoint,
+    ) -> ArrowEndpoint {
+        if !self.doc.elements().arrow_start_is_shared(id) {
+            return requested_start;
+        }
+        let Some((old_start, old_end)) =
+            self.doc
+                .elements()
+                .get(id)
+                .and_then(|element| match &element.kind {
+                    lineto_doc::ElementKind::Arrow { start, end, .. } => Some((*start, *end)),
+                    _ => None,
+                })
+        else {
+            return requested_start;
+        };
+        if requested_start != old_start {
+            return requested_start;
+        }
+        let ArrowEndpoint::Fixed { target, .. } = requested_start else {
+            return requested_start;
+        };
+        let Some((current_start, _)) = self.doc.elements().arrow_points_for(id, old_start, old_end)
+        else {
+            return requested_start;
+        };
+        self.doc
+            .elements()
+            .fixed_endpoint_at(target, current_start)
+            .unwrap_or(requested_start)
+    }
+
+    fn execute_add_arrow_with_shared_start(
+        &mut self,
+        existing_id: ElementId,
+        start: ArrowEndpoint,
+        end: ArrowEndpoint,
+        style: lineto_doc::Style,
+    ) -> Result<(), &'static str> {
+        let Some(existing_end) =
+            self.doc
+                .elements()
+                .get(existing_id)
+                .and_then(|element| match &element.kind {
+                    lineto_doc::ElementKind::Arrow { end, .. } => Some(*end),
+                    _ => None,
+                })
+        else {
+            return Err("missing_target");
+        };
+        let mut next = self.doc.clone();
+        let Some(element) = next.elements_mut().get_mut(existing_id) else {
+            return Err("missing_target");
+        };
+        let lineto_doc::ElementKind::Arrow {
+            start: existing_start,
+            ..
+        } = &mut element.kind
+        else {
+            return Err("missing_target");
+        };
+        *existing_start = start;
+        let id = next.alloc_id();
+        let name = next.next_name("箭头");
+        next.add(lineto_doc::Element {
+            id,
+            name,
+            kind: lineto_doc::ElementKind::Arrow {
+                start,
+                end,
+                label: String::new(),
+            },
+            style,
+            z: 0,
+        });
+        next.elements_mut().mark_shared_arrow_start(existing_id);
+        next.elements_mut().mark_shared_arrow_start(id);
+        if next
+            .elements()
+            .arrow_route_for(existing_id, start, existing_end)
+            .is_none()
+            || next.elements().arrow_route_for(id, start, end).is_none()
+        {
+            return Err("invalid_arrow");
+        }
+        self.history.record(std::mem::replace(&mut self.doc, next));
+        self.selection.set(vec![id]);
+        Ok(())
+    }
+
     /// 只有真正改变文档的命令才能消耗历史、使重做失效。
     /// 拒绝时返回固定原因码：同值、无目标、类型不符、几何/参数无效或非法箭头。
     fn classify(&self, command: &Command) -> Result<(), &'static str> {
@@ -550,7 +669,12 @@ impl Session {
                 .then_some(())
                 .ok_or("invalid_arrow"),
             Command::SetArrowEndpoints { id, start, end } => {
-                if !self.doc.elements().valid_arrow(*start, *end) {
+                if self
+                    .doc
+                    .elements()
+                    .arrow_route_for(*id, *start, *end)
+                    .is_none()
+                {
                     return Err("invalid_arrow");
                 }
                 match self.doc.elements().get(*id).map(|e| &e.kind) {
@@ -655,7 +779,9 @@ impl Session {
                     Err("missing_target")
                 }
             }
-            Command::Paste { .. } | Command::TranslateShapeAndSnap { .. } => Err("unsupported"),
+            Command::Paste { .. }
+            | Command::TranslateShapeAndSnap { .. }
+            | Command::AddArrowWithSharedStart { .. } => Err("unsupported"),
         }
     }
 
@@ -671,7 +797,7 @@ impl Session {
                         endpoint.binding().is_some_and(|id| !ids.contains(&id))
                     };
                     if external(*start) || external(*end) {
-                        let route = store.arrow_route(*start, *end)?;
+                        let route = store.arrow_route_for(*id, *start, *end)?;
                         if external(*start) {
                             *start = ArrowEndpoint::Free(*route.first()?);
                         }
@@ -832,6 +958,50 @@ mod tests {
             style: Style::default(),
         });
         session.selection().ids()[0]
+    }
+
+    fn add_rect(session: &mut Session, bounds: Rect) -> ElementId {
+        session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds,
+            style: Style::default(),
+        });
+        session.selection().ids()[0]
+    }
+
+    /// 创建共享起点的两根箭头，返回源形状、两个目标形状和两根箭头。
+    fn shared_group(
+        session: &mut Session,
+    ) -> (ElementId, ElementId, ElementId, ElementId, ElementId) {
+        let source = add_rect(session, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let right = add_rect(session, Rect::new(450.0, 0.0, 550.0, 100.0));
+        let top = add_rect(session, Rect::new(50.0, -200.0, 150.0, -100.0));
+        let fixed = ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(1.0, 0.0),
+        };
+        session.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(source),
+            end: ArrowEndpoint::Bound(right),
+            style: Style::default(),
+        });
+        let first = session.selection().ids()[0];
+        session.execute(Command::AddArrowWithSharedStart {
+            existing_id: first,
+            start: fixed,
+            end: ArrowEndpoint::Bound(top),
+            style: Style::default(),
+        });
+        let second = session.selection().ids()[0];
+        (source, right, top, first, second)
+    }
+
+    fn arrow_route_points(session: &Session, id: ElementId) -> Option<Vec<Point>> {
+        let element = session.doc().elements().get(id)?;
+        let ElementKind::Arrow { start, end, .. } = &element.kind else {
+            return None;
+        };
+        session.doc().elements().arrow_route_for(id, *start, *end)
     }
 
     #[test]
@@ -1536,6 +1706,381 @@ mod tests {
         session.redo();
         assert!(
             matches!(session.doc().elements().get(arrow).map(|e|&e.kind),Some(ElementKind::Arrow{end,..}) if *end==detached)
+        );
+    }
+
+    #[test]
+    fn shared_start_membership_and_routes_follow_undo_redo_and_source_move() {
+        let mut session = Session::new();
+        let (source, _right, _top, first, second) = shared_group(&mut session);
+        let route_start = |session: &Session, id: ElementId| {
+            arrow_route_points(session, id)
+                .and_then(|route| route.first().copied())
+                .unwrap_or(Point::new(f64::NAN, f64::NAN))
+        };
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        let initial = route_start(&session, first);
+        assert_eq!(route_start(&session, second), initial);
+        assert_eq!(initial, Point::new(150.0, 0.0));
+
+        // Undo 撤销第二根共享箭头时，共享关系必须与元素同时消失。
+        session.undo();
+        assert!(session.doc().elements().get(second).is_none());
+        assert!(!session.doc().elements().arrow_start_is_shared(first));
+        assert!(!session.doc().elements().arrow_start_is_shared(second));
+
+        // Redo 恢复元素及运行时共享成员关系，重新共同计算。
+        session.redo();
+        assert!(session.doc().elements().get(second).is_some());
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert_eq!(route_start(&session, first), initial);
+        assert_eq!(route_start(&session, second), initial);
+
+        session.execute(Command::Translate {
+            ids: vec![source],
+            dx: 40.0,
+            dy: 20.0,
+        });
+        let moved_first = route_start(&session, first);
+        let moved_second = route_start(&session, second);
+        assert_eq!(moved_first, moved_second);
+        assert_ne!(moved_first, initial);
+        assert!(moved_first.x.is_finite() && moved_first.y.is_finite());
+        let bounds = session
+            .doc()
+            .elements()
+            .get(source)
+            .map(|element| element.bounds())
+            .expect("源形状存在");
+        assert!((moved_first.y - bounds.min_y).abs() <= 1e-9);
+
+        // 移动源形状的 Undo/Redo 也必须保持同一个共享组。
+        session.undo();
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert_eq!(route_start(&session, first), initial);
+        session.redo();
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert_eq!(route_start(&session, first), moved_first);
+        assert_eq!(route_start(&session, second), moved_first);
+    }
+
+    #[test]
+    fn deleting_shared_arrows_and_source_shape_cleans_membership_with_undo_redo() {
+        let mut session = Session::new();
+        let (_source, _right, _top, first, second) = shared_group(&mut session);
+        session.execute(Command::Delete { ids: vec![first] });
+        assert!(session.doc().elements().get(first).is_none());
+        assert!(!session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert!(arrow_route_points(&session, second).is_some());
+
+        session.undo();
+        assert!(session.doc().elements().get(first).is_some());
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        session.redo();
+        assert!(session.doc().elements().get(first).is_none());
+        assert!(!session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+
+        session.execute(Command::Delete { ids: vec![second] });
+        assert!(session.doc().elements().get(second).is_none());
+        assert!(!session.doc().elements().arrow_start_is_shared(first));
+        assert!(!session.doc().elements().arrow_start_is_shared(second));
+        session.undo();
+        assert!(session.doc().elements().get(second).is_some());
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        session.redo();
+        assert!(session.doc().elements().get(second).is_none());
+        assert!(!session.doc().elements().arrow_start_is_shared(second));
+
+        let mut source_deleted = Session::new();
+        let (source, _right, _top, first, second) = shared_group(&mut source_deleted);
+        source_deleted.execute(Command::Delete { ids: vec![source] });
+        assert!(source_deleted.doc().elements().get(source).is_none());
+        assert!(source_deleted.doc().elements().get(first).is_none());
+        assert!(source_deleted.doc().elements().get(second).is_none());
+        assert!(!source_deleted.doc().elements().arrow_start_is_shared(first));
+        assert!(
+            !source_deleted
+                .doc()
+                .elements()
+                .arrow_start_is_shared(second)
+        );
+        assert!(source_deleted.doc().elements().iter().all(|e| e.is_shape()));
+        assert!(
+            source_deleted
+                .doc()
+                .elements()
+                .bounds()
+                .is_some_and(|bounds| bounds.min_x.is_finite() && bounds.max_x.is_finite())
+        );
+
+        source_deleted.undo();
+        assert!(source_deleted.doc().elements().get(source).is_some());
+        assert!(source_deleted.doc().elements().get(first).is_some());
+        assert!(source_deleted.doc().elements().get(second).is_some());
+        assert!(source_deleted.doc().elements().arrow_start_is_shared(first));
+        assert!(
+            source_deleted
+                .doc()
+                .elements()
+                .arrow_start_is_shared(second)
+        );
+        let restored = arrow_route_points(&source_deleted, first).expect("撤销后应有路线");
+        let restored_second = arrow_route_points(&source_deleted, second).expect("撤销后应有路线");
+        assert_eq!(restored[0], restored_second[0]);
+        assert_eq!(restored[0], Point::new(150.0, 0.0));
+        source_deleted.redo();
+        assert!(source_deleted.doc().elements().get(source).is_none());
+        assert!(source_deleted.doc().elements().get(first).is_none());
+        assert!(source_deleted.doc().elements().get(second).is_none());
+        assert!(!source_deleted.doc().elements().arrow_start_is_shared(first));
+        assert!(
+            !source_deleted
+                .doc()
+                .elements()
+                .arrow_start_is_shared(second)
+        );
+    }
+
+    #[test]
+    fn active_split_membership_supports_undo_redo_for_endpoints_and_translate() {
+        let mut session = Session::new();
+        let (_source, _right, _top, first, second) = shared_group(&mut session);
+        let shared_point = Point::new(150.0, 0.0);
+        let (stored_start, _) = match &session.doc().elements().get(second).expect("箭头存在").kind
+        {
+            ElementKind::Arrow { start, end, .. } => (*start, *end),
+            _ => panic!("应为箭头"),
+        };
+        session.execute(Command::SetArrowEndpoints {
+            id: second,
+            start: stored_start,
+            end: ArrowEndpoint::Free(Point::new(320.0, 80.0)),
+        });
+        assert!(!session.doc().elements().arrow_start_is_shared(second));
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        let split_route = arrow_route_points(&session, second).expect("拆分箭头应有路线");
+        assert!((split_route[0].x - shared_point.x).abs() <= 1e-9);
+        assert!((split_route[0].y - shared_point.y).abs() <= 1e-9);
+        let remaining_route = arrow_route_points(&session, first).expect("剩余箭头应有路线");
+        assert_eq!(remaining_route[0], Point::new(200.0, 50.0));
+
+        session.undo();
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert!(matches!(
+            arrow_route_points(&session, second).map(|route| route[0]),
+            Some(point) if (point.x - shared_point.x).abs() <= 1e-9
+                && (point.y - shared_point.y).abs() <= 1e-9
+        ));
+        session.redo();
+        assert!(!session.doc().elements().arrow_start_is_shared(second));
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        let redone = arrow_route_points(&session, second).expect("重做后拆分箭头应有路线");
+        assert!((redone[0].x - shared_point.x).abs() <= 1e-9);
+        assert!((redone[0].y - shared_point.y).abs() <= 1e-9);
+
+        let mut translated = Session::new();
+        let source = add_rect(&mut translated, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let fixed = ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(0.0, 1.0),
+        };
+        translated.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(source),
+            end: ArrowEndpoint::Free(Point::new(300.0, 50.0)),
+            style: Style::default(),
+        });
+        let first = translated.selection().ids()[0];
+        translated.execute(Command::AddArrowWithSharedStart {
+            existing_id: first,
+            start: fixed,
+            end: ArrowEndpoint::Free(Point::new(100.0, -150.0)),
+            style: Style::default(),
+        });
+        let second = translated.selection().ids()[0];
+        let initial = arrow_route_points(&translated, first)
+            .and_then(|route| route.first().copied())
+            .expect("初始共享起点");
+        assert_eq!(initial, Point::new(150.0, 0.0));
+        assert!(translated.doc().elements().arrow_start_is_shared(second));
+
+        translated.execute(Command::Translate {
+            ids: vec![second],
+            dx: 30.0,
+            dy: 0.0,
+        });
+        assert!(!translated.doc().elements().arrow_start_is_shared(second));
+        assert!(translated.doc().elements().arrow_start_is_shared(first));
+        let translated_route =
+            arrow_route_points(&translated, second).expect("平移拆分箭头应有路线");
+        assert_eq!(translated_route[0], Point::new(100.0, 100.0));
+        assert_eq!(
+            arrow_route_points(&translated, first).expect("剩余箭头应有路线")[0],
+            Point::new(200.0, 50.0)
+        );
+
+        translated.undo();
+        assert!(translated.doc().elements().arrow_start_is_shared(first));
+        assert!(translated.doc().elements().arrow_start_is_shared(second));
+        assert_eq!(
+            arrow_route_points(&translated, first).expect("撤销后路线")[0],
+            initial
+        );
+        assert_eq!(
+            arrow_route_points(&translated, second).expect("撤销后路线")[0],
+            initial
+        );
+        translated.redo();
+        assert!(!translated.doc().elements().arrow_start_is_shared(second));
+        assert!(translated.doc().elements().arrow_start_is_shared(first));
+        assert_eq!(
+            arrow_route_points(&translated, second).expect("重做后路线")[0],
+            Point::new(100.0, 100.0)
+        );
+        assert_eq!(
+            arrow_route_points(&translated, first).expect("重做后路线")[0],
+            Point::new(200.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn copy_paste_does_not_pollute_shared_membership_or_original_group() {
+        let mut session = Session::new();
+        let (source, right, top, first, second) = shared_group(&mut session);
+        let initial = arrow_route_points(&session, first).expect("初始路线")[0];
+        assert_eq!(initial, Point::new(150.0, 0.0));
+
+        let single = session.copy_elements(&[second]).expect("复制单根箭头");
+        assert_eq!(single.len(), 1);
+        match &single[0].kind {
+            ElementKind::Arrow { start, end, .. } => {
+                assert!(matches!(start, ArrowEndpoint::Free(_)));
+                assert!(matches!(end, ArrowEndpoint::Free(_)));
+            }
+            _ => panic!("应复制出箭头"),
+        }
+        session.execute(Command::Paste {
+            elements: single,
+            dx: 50.0,
+            dy: 30.0,
+        });
+        let pasted_single = session.selection().ids()[0];
+        assert!(
+            !session
+                .doc()
+                .elements()
+                .arrow_start_is_shared(pasted_single)
+        );
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        assert!(arrow_route_points(&session, pasted_single).is_some());
+
+        let full: Vec<ElementId> = vec![source, right, top, first, second];
+        let snapshot = session.copy_elements(&full).expect("复制完整共享组");
+        session.execute(Command::Paste {
+            elements: snapshot,
+            dx: 400.0,
+            dy: 300.0,
+        });
+        let new_ids = session.selection().ids().to_vec();
+        assert_eq!(new_ids.len(), full.len());
+        let new_arrows: Vec<ElementId> = new_ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    session.doc().elements().get(*id).map(|e| &e.kind),
+                    Some(ElementKind::Arrow { .. })
+                )
+            })
+            .collect();
+        assert_eq!(new_arrows.len(), 2);
+        for id in &new_arrows {
+            assert!(!session.doc().elements().arrow_start_is_shared(*id));
+            match &session.doc().elements().get(*id).expect("新箭头存在").kind {
+                ElementKind::Arrow {
+                    start:
+                        ArrowEndpoint::Fixed {
+                            target: new_target, ..
+                        },
+                    ..
+                } => assert!(new_ids.contains(new_target)),
+                _ => panic!("完整组复制应重映射 Fixed 目标"),
+            }
+        }
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+        let new_start_before = arrow_route_points(&session, new_arrows[0]).expect("新箭头路线")[0];
+        session.execute(Command::Translate {
+            ids: vec![source],
+            dx: 40.0,
+            dy: 20.0,
+        });
+        assert_eq!(
+            arrow_route_points(&session, new_arrows[0]).expect("新箭头路线")[0],
+            new_start_before,
+            "新粘贴箭头不能加入旧共享组"
+        );
+        let moved_old = arrow_route_points(&session, first).expect("旧箭头路线")[0];
+        assert_eq!(
+            arrow_route_points(&session, second).expect("旧箭头路线")[0],
+            moved_old
+        );
+        assert_ne!(moved_old, initial);
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert!(session.doc().elements().arrow_start_is_shared(second));
+    }
+
+    #[test]
+    fn document_clone_preserves_shared_metadata_independently() {
+        let mut session = Session::new();
+        let (source, _right, _top, first, second) = shared_group(&mut session);
+        let initial = arrow_route_points(&session, first).expect("原文档路线")[0];
+        let mut cloned = session.doc().clone();
+        assert!(cloned.elements().arrow_start_is_shared(first));
+        assert!(cloned.elements().arrow_start_is_shared(second));
+        let (start, end) = match &cloned.elements().get(first).expect("克隆箭头").kind {
+            ElementKind::Arrow { start, end, .. } => (*start, *end),
+            _ => panic!("应为箭头"),
+        };
+        assert_eq!(
+            cloned.elements().arrow_route(start, end).expect("克隆路线")[0],
+            initial
+        );
+        if let Some(element) = cloned.elements_mut().get_mut(source)
+            && let ElementKind::Shape { bounds, .. } = &mut element.kind
+        {
+            *bounds = Rect::new(40.0, 20.0, 240.0, 120.0);
+        }
+        let (start, end) = match &cloned.elements().get(first).expect("克隆箭头").kind {
+            ElementKind::Arrow { start, end, .. } => (*start, *end),
+            _ => panic!("应为箭头"),
+        };
+        let moved = cloned.elements().arrow_route(start, end).expect("克隆路线")[0];
+        assert_ne!(moved, initial);
+        assert!(cloned.elements().arrow_start_is_shared(first));
+        assert_eq!(
+            arrow_route_points(&session, first).expect("原文档不变")[0],
+            initial
+        );
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+
+        cloned.delete(source);
+        assert!(!cloned.elements().arrow_start_is_shared(first));
+        assert!(!cloned.elements().arrow_start_is_shared(second));
+        assert!(cloned.elements().get(first).is_none());
+        assert!(session.doc().elements().get(first).is_some());
+        assert!(session.doc().elements().arrow_start_is_shared(first));
+        assert_eq!(
+            arrow_route_points(&session, first).expect("原文档仍共享")[0],
+            initial
         );
     }
 }

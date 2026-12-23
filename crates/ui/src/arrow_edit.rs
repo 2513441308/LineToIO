@@ -18,7 +18,7 @@ impl BodyDraft {
         let ElementKind::Arrow { start, end, .. } = elements.get(id)?.kind else {
             return None;
         };
-        let route = elements.arrow_route(start, end)?;
+        let route = elements.arrow_route_for(id, start, end)?;
         Some(Self {
             id,
             op: 0,
@@ -37,7 +37,7 @@ impl BodyDraft {
         let (start, end) = (ArrowEndpoint::Free(moved.0), ArrowEndpoint::Free(moved.1));
         self.endpoints = (moved != self.visible
             && self.is_current(elements)
-            && elements.valid_arrow(start, end))
+            && elements.arrow_route_for(self.id, start, end).is_some())
         .then_some((start, end));
     }
 

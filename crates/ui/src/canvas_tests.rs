@@ -9,6 +9,70 @@ fn add_shape(session: &mut Session, kind: ShapeKind, x: f64) -> ElementId {
     session.selection().ids()[0]
 }
 
+fn point_close_for_test(actual: Point, expected: Point) -> bool {
+    (actual.x - expected.x).abs() <= 1e-6 && (actual.y - expected.y).abs() <= 1e-6
+}
+
+fn assert_point_close(actual: Point, expected: Point, label: &str) {
+    assert!(
+        point_close_for_test(actual, expected),
+        "{label}: actual={actual:?} expected={expected:?}"
+    );
+}
+
+fn assert_rect_outline_point(point: Point, bounds: Rect, label: &str) {
+    assert!(
+        point.x.is_finite() && point.y.is_finite(),
+        "{label}: 坐标必须有限 {point:?}"
+    );
+    let eps = 1e-6;
+    assert!(
+        point.x >= bounds.min_x - eps
+            && point.x <= bounds.max_x + eps
+            && point.y >= bounds.min_y - eps
+            && point.y <= bounds.max_y + eps,
+        "{label}: 起点不在矩形范围内 {point:?} {bounds:?}"
+    );
+    let on_edge = (point.x - bounds.min_x).abs() <= eps
+        || (point.x - bounds.max_x).abs() <= eps
+        || (point.y - bounds.min_y).abs() <= eps
+        || (point.y - bounds.max_y).abs() <= eps;
+    assert!(on_edge, "{label}: 起点不在矩形轮廓上 {point:?} {bounds:?}");
+}
+
+fn route_of(session: &Session, id: ElementId) -> Option<Vec<Point>> {
+    let (start, end) = arrow_endpoints(session, id);
+    session.doc().elements().arrow_route_for(id, start, end)
+}
+
+/// 独立测试预期：按源中心到各目标中心的单位方向平均后投影到源轮廓。
+fn shared_average_point(source: Rect, kind: ShapeKind, targets: &[Point]) -> Option<Point> {
+    let center = source.center();
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    for target in targets {
+        let dx = target.x - center.x;
+        let dy = target.y - center.y;
+        let length = dx.hypot(dy);
+        if !length.is_finite() || length <= 1e-9 {
+            return None;
+        }
+        sum_x += dx / length;
+        sum_y += dy / length;
+    }
+    let length = sum_x.hypot(sum_y);
+    if !length.is_finite() || length <= 1e-6 {
+        return None;
+    }
+    let point = lineto_doc::boundary_point(
+        kind,
+        source,
+        0.0,
+        Point::new(center.x + sum_x / length, center.y + sum_y / length),
+    );
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+
 fn shape_x(session: &Session, id: ElementId) -> f64 {
     session
         .doc()
@@ -867,7 +931,525 @@ fn fixed_diamond_endpoint_routes_outside_after_the_ellipse_moves_across_it()
 }
 
 #[test]
-fn new_arrows_share_a_visible_start_without_changing_the_existing_arrow() {
+fn gui_connect_from_same_source_shape_joins_shared_group_across_source_moves()
+-> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 500.0, 450.0, 600.0));
+    let left = add_shape_bounds(&mut session, Rect::new(200.0, 150.0, 280.0, 230.0));
+    let right = add_shape_bounds(&mut session, Rect::new(520.0, 150.0, 600.0, 230.0));
+    let drag = |view: &mut CanvasView,
+                session: &mut Session,
+                tool: Tool,
+                from: egui::Pos2,
+                to: egui::Pos2| {
+        frame(&ctx, view, session, tool, vec![]);
+        frame(
+            &ctx,
+            view,
+            session,
+            tool,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(
+            &ctx,
+            view,
+            session,
+            tool,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        frame(&ctx, view, session, tool, vec![button(to, false)]);
+    };
+    let source_center = egui::pos2(400.0, 550.0);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        source_center,
+        egui::pos2(240.0, 190.0),
+    );
+    let first = session.selection().ids()[0];
+    // 第二次仍从源矩形内部拖出，而不是精确点中第一根箭头的轮廓起点。
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        source_center,
+        egui::pos2(560.0, 190.0),
+    );
+    let second = session.selection().ids()[0];
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(session.doc().elements().arrow_start_is_shared(second));
+    let assert_display = |session: &Session, label: &str| -> Result<(), &'static str> {
+        let starts: Vec<Point> = lineto_render::build(session.doc(), &[])
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                DisplayItem::Arrow(arrow) => Some(arrow.start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 2, "{label}: 应显示两根箭头");
+        assert_eq!(
+            starts[0], starts[1],
+            "{label}: 两根箭头可见起点必须完全一致"
+        );
+        let source_bounds = shape_bounds(session, source);
+        assert_rect_outline_point(starts[0], source_bounds, label);
+        let expected = shared_average_point(
+            source_bounds,
+            ShapeKind::Rect,
+            &[
+                shape_bounds(session, left).center(),
+                shape_bounds(session, right).center(),
+            ],
+        )
+        .ok_or("目标方向应可求")?;
+        assert_point_close(starts[0], expected, label);
+        for id in [first, second] {
+            let route = route_of(session, id).ok_or("箭头应有有效路线")?;
+            assert!(
+                route.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+                "{label}: 路线不能含非有限坐标"
+            );
+        }
+        Ok(())
+    };
+    assert_display(&session, "初始源形状位于目标下方")?;
+    let initial_start = route_of(&session, first).ok_or("初始路线")?[0];
+
+    // 用真实画布拖动源形状，从目标群体下方移动到上方。
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        source_center,
+        egui::pos2(400.0, 90.0),
+    );
+    assert!(shape_bounds(&session, source).max_y < shape_bounds(&session, left).min_y);
+    assert_display(&session, "GUI 拖动后源形状位于目标上方")?;
+    let upper_start = route_of(&session, first).ok_or("上移后路线")?[0];
+    assert!(!point_close_for_test(upper_start, initial_start));
+
+    session.undo();
+    assert_display(&session, "Undo 后回到源形状下方")?;
+    assert_point_close(
+        route_of(&session, first).ok_or("撤销后路线")?[0],
+        initial_start,
+        "Undo 后恢复原共享起点",
+    );
+    session.redo();
+    assert_display(&session, "Redo 后回到源形状上方")?;
+    assert_point_close(
+        route_of(&session, first).ok_or("重做后路线")?[0],
+        upper_start,
+        "Redo 后恢复上方共享起点",
+    );
+    Ok(())
+}
+
+#[test]
+fn gui_connect_from_existing_shared_start_keeps_new_arrow_in_group() -> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 500.0, 450.0, 600.0));
+    let left = add_shape_bounds(&mut session, Rect::new(180.0, 150.0, 260.0, 230.0));
+    let right = add_shape_bounds(&mut session, Rect::new(520.0, 150.0, 600.0, 230.0));
+    let top = add_shape_bounds(&mut session, Rect::new(350.0, 260.0, 430.0, 330.0));
+    let drag = |view: &mut CanvasView, session: &mut Session, from: egui::Pos2, to: egui::Pos2| {
+        frame(&ctx, view, session, Tool::Connect, vec![]);
+        frame(
+            &ctx,
+            view,
+            session,
+            Tool::Connect,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(
+            &ctx,
+            view,
+            session,
+            Tool::Connect,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        frame(&ctx, view, session, Tool::Connect, vec![button(to, false)]);
+    };
+    // 第一根也通过真实 Canvas Connect 事件创建，而不是用 Command 构造共享数据。
+    drag(
+        &mut view,
+        &mut session,
+        egui::pos2(400.0, 550.0),
+        egui::pos2(220.0, 190.0),
+    );
+    let first = session.selection().ids()[0];
+    let first_start = route_of(&session, first).ok_or("首根箭头应有路线")?[0];
+    drag(
+        &mut view,
+        &mut session,
+        egui::pos2(first_start.x as f32, first_start.y as f32),
+        egui::pos2(560.0, 190.0),
+    );
+    let second = session.selection().ids()[0];
+    let shared_start = route_of(&session, second).ok_or("第二根箭头应有路线")?[0];
+    drag(
+        &mut view,
+        &mut session,
+        egui::pos2(shared_start.x as f32, shared_start.y as f32),
+        egui::pos2(390.0, 295.0),
+    );
+    let third = session.selection().ids()[0];
+    let elements = session.doc().elements();
+    for id in [first, second, third] {
+        assert!(
+            elements.arrow_start_is_shared(id),
+            "复用共享起点应保持成员身份"
+        );
+        assert_eq!(
+            arrow_endpoints(&session, id).0,
+            arrow_endpoints(&session, first).0
+        );
+    }
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: -540.0,
+    });
+    let starts: Vec<Point> = lineto_render::build(session.doc(), &[])
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            DisplayItem::Arrow(arrow) => Some(arrow.start),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(starts[0], starts[1]);
+    assert_eq!(starts[1], starts[2]);
+    let source_bounds = shape_bounds(&session, source);
+    assert_rect_outline_point(starts[0], source_bounds, "移动后共享起点轮廓");
+    let expected = shared_average_point(
+        source_bounds,
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, left).center(),
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, top).center(),
+        ],
+    )
+    .ok_or("三目标共享方向应可求")?;
+    assert_point_close(starts[0], expected, "三箭头共享起点");
+    Ok(())
+}
+
+#[test]
+fn shared_start_stays_coincident_across_source_and_target_direction_changes()
+-> Result<(), &'static str> {
+    let mut session = Session::new();
+    let original_source = Rect::new(350.0, 500.0, 450.0, 600.0);
+    let source = add_shape_bounds(&mut session, original_source);
+    let left = add_shape_bounds(&mut session, Rect::new(180.0, 150.0, 260.0, 230.0));
+    let right = add_shape_bounds(&mut session, Rect::new(540.0, 150.0, 620.0, 230.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(-1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(left),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    session.execute(Command::AddArrow {
+        start: fixed,
+        end: ArrowEndpoint::Bound(left),
+        style: Style::default(),
+    });
+    let ordinary = session.selection().ids()[0];
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(session.doc().elements().arrow_start_is_shared(second));
+    assert!(!session.doc().elements().arrow_start_is_shared(ordinary));
+    assert_eq!(
+        arrow_endpoints(&session, first),
+        arrow_endpoints(&session, ordinary)
+    );
+
+    let assert_state = |session: &Session, label: &str| -> Result<(), &'static str> {
+        let elements = session.doc().elements();
+        let source_bounds = shape_bounds(session, source);
+        let left_bounds = shape_bounds(session, left);
+        let right_bounds = shape_bounds(session, right);
+        let expected = shared_average_point(
+            source_bounds,
+            ShapeKind::Rect,
+            &[left_bounds.center(), right_bounds.center()],
+        )
+        .or_else(|| elements.fixed_endpoint_point(source, Point::new(-1.0, 0.0)))
+        .ok_or("共享方向应可求")?;
+        let first_route = route_of(session, first).ok_or("首根共享箭头应有路线")?;
+        let second_route = route_of(session, second).ok_or("第二根共享箭头应有路线")?;
+        let ordinary_route = route_of(session, ordinary).ok_or("普通 Fixed 箭头应有路线")?;
+        assert_eq!(
+            first_route[0], second_route[0],
+            "{label}: 同组共享起点必须完全相等"
+        );
+        assert_rect_outline_point(first_route[0], source_bounds, &format!("{label} 共享起点"));
+        for (route, target_bounds, route_label) in [
+            (&first_route, left_bounds, "首根"),
+            (&second_route, right_bounds, "第二根"),
+            (&ordinary_route, left_bounds, "普通 Fixed"),
+        ] {
+            assert!(
+                route.len() >= 2,
+                "{label} {route_label}: 路线至少包含两个点"
+            );
+            assert!(
+                route.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+                "{label} {route_label}: 路线不得包含 NaN 或 Infinity"
+            );
+            assert_rect_outline_point(
+                route[0],
+                source_bounds,
+                &format!("{label} {route_label} 源轮廓起点"),
+            );
+            assert_rect_outline_point(
+                *route.last().ok_or("路线终点缺失")?,
+                target_bounds,
+                &format!("{label} {route_label} 目标轮廓终点"),
+            );
+        }
+        assert_point_close(first_route[0], expected, &format!("{label} 共享起点"));
+        assert_point_close(second_route[0], expected, &format!("{label} 共享起点"));
+        let static_start = elements
+            .fixed_endpoint_point(source, Point::new(-1.0, 0.0))
+            .ok_or("普通固定方向应可解析")?;
+        let (first_start, first_end) = arrow_endpoints(session, first);
+        let (second_start, second_end) = arrow_endpoints(session, second);
+        let (ordinary_start, ordinary_end) = arrow_endpoints(session, ordinary);
+        let (ordinary_point, _) = elements
+            .arrow_points_for(ordinary, ordinary_start, ordinary_end)
+            .ok_or("普通 Fixed 端点应可解析")?;
+        assert_point_close(
+            ordinary_point,
+            static_start,
+            &format!("{label} 普通静态起点"),
+        );
+        if !point_close_for_test(expected, static_start) {
+            assert!(
+                !point_close_for_test(first_route[0], ordinary_point),
+                "{label}: 普通 Fixed 不得错误参与共享计算"
+            );
+        }
+        assert_eq!(first_start, second_start);
+        assert_eq!(first_start, ordinary_start);
+        assert_eq!(first_start.binding(), Some(source));
+        assert_eq!(first_end.binding(), Some(left));
+        assert_eq!(second_end.binding(), Some(right));
+        assert_eq!(ordinary_end.binding(), Some(left));
+        let display_starts: Vec<Point> = lineto_render::build(session.doc(), &[])
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                DisplayItem::Arrow(arrow) => Some(arrow.start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(display_starts.len(), 3, "{label}: 应显示三根箭头");
+        assert_eq!(
+            display_starts[0], display_starts[1],
+            "{label}: 渲染共享起点必须完全相等"
+        );
+        assert_eq!(
+            display_starts[0], first_route[0],
+            "{label}: 渲染起点应与路由起点一致"
+        );
+        assert_rect_outline_point(
+            display_starts[2],
+            source_bounds,
+            &format!("{label} 渲染普通 Fixed 起点"),
+        );
+        Ok(())
+    };
+
+    assert_state(&session, "初始源形状位于目标群体下方")?;
+    let initial_start = route_of(&session, first).ok_or("初始路线")?[0];
+
+    // 下方到上方，再回到下方。
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: -540.0,
+    });
+    assert_state(&session, "源形状位于目标群体上方")?;
+    let upper_start = route_of(&session, first).ok_or("上方路线")?[0];
+    assert!(!point_close_for_test(upper_start, initial_start));
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: 540.0,
+    });
+    assert_state(&session, "源形状回到目标群体下方")?;
+
+    // 左右移动，目标群体相对源形状方向改变。
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: -500.0,
+        dy: 0.0,
+    });
+    assert_state(&session, "源形状位于目标群体左下方")?;
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 1000.0,
+        dy: 0.0,
+    });
+    assert_state(&session, "源形状位于目标群体右下方")?;
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: -500.0,
+        dy: 0.0,
+    });
+
+    // 连续多次移动，逐状态检查最终几何始终一致。
+    let mut previous = (0.0, 0.0);
+    for step in 0..12 {
+        let angle = step as f64 * std::f64::consts::TAU / 12.0;
+        let desired = (80.0 * angle.cos(), 100.0 * angle.sin());
+        session.execute(Command::Translate {
+            ids: vec![source],
+            dx: desired.0 - previous.0,
+            dy: desired.1 - previous.1,
+        });
+        assert_state(&session, &format!("连续移动第 {step} 步"))?;
+        previous = desired;
+    }
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: -previous.0,
+        dy: -previous.1,
+    });
+    assert_state(&session, "连续移动恢复原位")?;
+
+    // 目标分别位于源形状左右两侧，平均方向退化时仍共用同一起点。
+    session.execute(Command::Resize {
+        id: left,
+        bounds: Rect::new(-300.0, 510.0, -220.0, 590.0),
+    });
+    session.execute(Command::Resize {
+        id: right,
+        bounds: Rect::new(880.0, 510.0, 960.0, 590.0),
+    });
+    assert_state(&session, "目标位于源形状左右两侧")?;
+
+    // 目标位于源形状同一侧且不对称。
+    session.execute(Command::Resize {
+        id: source,
+        bounds: original_source,
+    });
+    session.execute(Command::Resize {
+        id: left,
+        bounds: Rect::new(620.0, 120.0, 700.0, 180.0),
+    });
+    session.execute(Command::Resize {
+        id: right,
+        bounds: Rect::new(760.0, 260.0, 820.0, 320.0),
+    });
+    assert_state(&session, "目标同侧不对称")?;
+    let asymmetric_start = route_of(&session, first).ok_or("同侧路线")?[0];
+
+    // 移动其中一个目标后重新计算共享起点。
+    session.execute(Command::Resize {
+        id: right,
+        bounds: Rect::new(760.0, 420.0, 820.0, 480.0),
+    });
+    assert_state(&session, "移动目标后共享起点重算")?;
+    let moved_target_start = route_of(&session, first).ok_or("目标移动后路线")?[0];
+    assert!(!point_close_for_test(moved_target_start, asymmetric_start));
+    Ok(())
+}
+
+#[test]
+fn shared_start_flips_to_facing_side_when_source_reverses() -> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 240.0, 450.0, 340.0));
+    let left = add_shape_bounds(&mut session, Rect::new(180.0, 500.0, 260.0, 580.0));
+    let right = add_shape_bounds(&mut session, Rect::new(560.0, 500.0, 640.0, 580.0));
+    let original = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(-0.72, 1.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(left),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: original,
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    assert_eq!(arrow_endpoints(&session, first).0, original);
+    assert_eq!(arrow_endpoints(&session, second).0, original);
+    let targets = [
+        shape_bounds(&session, left).center(),
+        shape_bounds(&session, right).center(),
+    ];
+    let initial_expected =
+        shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+            .ok_or("初始共享方向应可求")?;
+    assert_point_close(
+        route_of(&session, first).ok_or("首根箭头应有路线")?[0],
+        initial_expected,
+        "初始共享起点",
+    );
+    assert_point_close(
+        route_of(&session, second).ok_or("第二根箭头应有路线")?[0],
+        initial_expected,
+        "初始共享起点应一致",
+    );
+
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: 400.0,
+    });
+    let source_bounds = shape_bounds(&session, source);
+    let expected = shared_average_point(source_bounds, ShapeKind::Rect, &targets)
+        .ok_or("反转后的共享方向应可求")?;
+    let static_old = session
+        .doc()
+        .elements()
+        .fixed_endpoint_point(source, Point::new(-0.72, 1.0))
+        .ok_or("原固定方向应可解析")?;
+    assert!(
+        expected.y < static_old.y,
+        "反转后共享起点应换到朝向目标的上侧：{expected:?} vs {static_old:?}"
+    );
+    for id in [first, second] {
+        let route = route_of(&session, id).ok_or("反转后仍应有可见路线")?;
+        assert_point_close(route[0], expected, "反转后的共享起点");
+        assert!(route.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+    assert_ne!(
+        route_of(&session, first).ok_or("首根箭头应有路线")?[0],
+        static_old,
+        "不能继续停留在创建时的旧固定方向"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_arrows_share_a_visible_start_and_move_together_with_source_shape() {
     let ctx = egui::Context::default();
     let mut view = CanvasView::new();
     let mut session = Session::new();
@@ -916,13 +1498,870 @@ fn new_arrows_share_a_visible_start_without_changing_the_existing_arrow() {
     );
     assert_eq!(
         arrow_endpoints(&session, first),
-        (ArrowEndpoint::Bound(source), ArrowEndpoint::Bound(right))
+        (shared, ArrowEndpoint::Bound(right))
     );
+    let targets = [
+        shape_bounds(&session, right).center(),
+        shape_bounds(&session, top).center(),
+    ];
+    let starts = |session: &Session| {
+        let elements = session.doc().elements();
+        let (first_start, _) = elements
+            .arrow_points(
+                arrow_endpoints(session, first).0,
+                arrow_endpoints(session, first).1,
+            )
+            .unwrap_or((Point::new(f64::NAN, f64::NAN), Point::ORIGIN));
+        let (second_start, _) = elements
+            .arrow_points(
+                arrow_endpoints(session, second).0,
+                arrow_endpoints(session, second).1,
+            )
+            .unwrap_or((Point::new(f64::NAN, f64::NAN), Point::ORIGIN));
+        (first_start, second_start)
+    };
+    let initial_expected =
+        shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+            .unwrap_or(Point::new(f64::NAN, f64::NAN));
+    let (first_start, second_start) = starts(&session);
+    assert_point_close(first_start, initial_expected, "初始共享起点");
+    assert_point_close(second_start, first_start, "两根箭头共享起点");
+
+    // 创建共享箭头应作为一次历史操作；撤销恢复旧箭头未固定起点，重做恢复共同固定。
+    session.undo();
+    assert!(matches!(
+        arrow_endpoints(&session, first).0,
+        ArrowEndpoint::Bound(id) if id == source
+    ));
+    assert!(session.doc().elements().get(second).is_none());
+    session.redo();
+    assert_eq!(arrow_endpoints(&session, first).0, shared);
+    assert_eq!(arrow_endpoints(&session, second).0, shared);
+
+    // 移动共享起点所在形状，两个起点按新几何与目标方向同步重算。
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 60.0,
+        dy: 40.0,
+    });
+    let translated_expected =
+        shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+            .unwrap_or(Point::new(f64::NAN, f64::NAN));
+    let (first_start, second_start) = starts(&session);
+    assert_point_close(first_start, translated_expected, "平移后的共享起点");
+    assert_point_close(second_start, first_start, "平移后仍共享");
+
+    // 缩放共享起点所在形状，两个起点投影到同一新轮廓点。
+    session.execute(Command::Resize {
+        id: source,
+        bounds: Rect::new(300.0, 200.0, 500.0, 400.0),
+    });
+    let resized_expected =
+        shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+            .unwrap_or(Point::new(f64::NAN, f64::NAN));
+    let (first_start, second_start) = starts(&session);
+    assert_point_close(first_start, resized_expected, "缩放后的共享起点");
+    assert_point_close(second_start, first_start, "缩放后仍共享");
+
+    // 主动编辑第二根箭头后只改变该箭头，不再与第一根共享起点。
+    session.execute(Command::SetArrowEndpoints {
+        id: second,
+        start: ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(-1.0, 0.0),
+        },
+        end: ArrowEndpoint::Free(Point::new(200.0, 300.0)),
+    });
+    assert_eq!(arrow_endpoints(&session, first).0, shared);
+    assert_eq!(
+        arrow_endpoints(&session, second).0,
+        ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(-1.0, 0.0),
+        }
+    );
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(!session.doc().elements().arrow_start_is_shared(second));
+
     session.execute(Command::Delete { ids: vec![first] });
     assert_eq!(
-        arrow_endpoints(&session, second),
-        (shared, ArrowEndpoint::Bound(top))
+        arrow_endpoints(&session, second).0,
+        ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(-1.0, 0.0),
+        }
     );
+}
+
+#[test]
+fn shared_start_uses_average_unit_direction_of_group_targets() -> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut session, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(session.doc().elements().arrow_start_is_shared(second));
+    let targets = [
+        shape_bounds(&session, right).center(),
+        shape_bounds(&session, top).center(),
+    ];
+    let expected = shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+        .ok_or("共享平均方向应可求")?;
+    assert_point_close(expected, Point::new(150.0, 0.0), "平均单位方向投影");
+    let first_route = route_of(&session, first).ok_or("首根箭头应有路线")?;
+    let second_route = route_of(&session, second).ok_or("第二根箭头应有路线")?;
+    assert_point_close(first_route[0], expected, "首根共享起点");
+    assert_point_close(second_route[0], expected, "第二根共享起点");
+    assert_eq!(first_route[0], second_route[0], "同组共享起点必须完全一致");
+    Ok(())
+}
+
+#[test]
+fn shared_start_follows_source_translate_and_resize_and_recomputes_direction()
+-> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut session, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    let targets = [
+        shape_bounds(&session, right).center(),
+        shape_bounds(&session, top).center(),
+    ];
+    let initial = shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+        .ok_or("初始方向应可求")?;
+
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 40.0,
+        dy: 20.0,
+    });
+    let translated =
+        shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+            .ok_or("平移后方向应可求")?;
+    assert!(
+        !point_close_for_test(translated, initial),
+        "平移后方向应变化"
+    );
+    for id in [first, second] {
+        let route = route_of(&session, id).ok_or("平移后应有路线")?;
+        assert_point_close(route[0], translated, "平移后的共享起点");
+    }
+
+    session.execute(Command::Resize {
+        id: source,
+        bounds: Rect::new(40.0, 20.0, 440.0, 320.0),
+    });
+    let resized = shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+        .ok_or("缩放后方向应可求")?;
+    assert!(
+        !point_close_for_test(resized, translated),
+        "缩放后方向应重算"
+    );
+    for id in [first, second] {
+        let route = route_of(&session, id).ok_or("缩放后应有路线")?;
+        assert_point_close(route[0], resized, "缩放后的共享起点");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_start_recomputes_when_any_target_moves() -> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut session, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+
+    session.execute(Command::Translate {
+        ids: vec![right],
+        dx: 0.0,
+        dy: 300.0,
+    });
+    let after_right_move = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, top).center(),
+        ],
+    )
+    .ok_or("移动右侧目标后方向应可求")?;
+    assert_point_close(
+        after_right_move,
+        Point::new(200.0, 0.0),
+        "右侧目标下移后的平均方向",
+    );
+    for id in [first, second] {
+        let route = route_of(&session, id).ok_or("目标移动后应有路线")?;
+        assert_point_close(route[0], after_right_move, "目标移动后的共享起点");
+    }
+
+    session.execute(Command::Translate {
+        ids: vec![top],
+        dx: 200.0,
+        dy: 150.0,
+    });
+    let after_top_move = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, top).center(),
+        ],
+    )
+    .ok_or("移动上方目标后方向应可求")?;
+    assert!(
+        !point_close_for_test(after_top_move, after_right_move),
+        "另一目标移动后方向也应重算"
+    );
+    for id in [first, second] {
+        let route = route_of(&session, id).ok_or("目标移动后应有路线")?;
+        assert_point_close(route[0], after_top_move, "第二目标移动后的共享起点");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_start_splits_after_active_endpoint_drag_and_remaining_group_stays_shared()
+-> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(200.0, 250.0, 400.0, 350.0));
+    let right = add_shape_bounds(&mut session, Rect::new(650.0, 250.0, 750.0, 350.0));
+    let top = add_shape_bounds(&mut session, Rect::new(250.0, 50.0, 350.0, 150.0));
+    let bottom = add_shape_bounds(&mut session, Rect::new(250.0, 450.0, 350.0, 550.0));
+    let shared = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: shared,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: shared,
+        end: ArrowEndpoint::Bound(bottom),
+        style: Style::default(),
+    });
+    let third = session.selection().ids()[0];
+    let targets = [
+        shape_bounds(&session, right).center(),
+        shape_bounds(&session, top).center(),
+        shape_bounds(&session, bottom).center(),
+    ];
+    let initial = shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+        .ok_or("初始方向应可求")?;
+    assert_point_close(initial, Point::new(400.0, 300.0), "三箭头共享起点");
+    for id in [first, second, third] {
+        assert_point_close(
+            route_of(&session, id).ok_or("共享箭头应有路线")?[0],
+            initial,
+            "初始三箭头共享起点",
+        );
+    }
+
+    let end_handle = *route_of(&session, second)
+        .ok_or("选中箭头应有路线")?
+        .last()
+        .ok_or("箭头应有终点")?;
+    let free_target = Point::new(520.0, 280.0);
+    let from = egui::pos2(end_handle.x as f32, end_handle.y as f32);
+    let to = egui::pos2(free_target.x as f32, free_target.y as f32);
+    session.selection_mut().set(vec![second]);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(to, false)],
+    );
+    assert!(!session.doc().elements().arrow_start_is_shared(second));
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(session.doc().elements().arrow_start_is_shared(third));
+    let (split_start, split_end) = arrow_endpoints(&session, second);
+    assert!(matches!(
+        split_start,
+        ArrowEndpoint::Fixed { target, .. } if target == source
+    ));
+    assert!(matches!(split_end, ArrowEndpoint::Free(_)));
+    let split_route = route_of(&session, second).ok_or("拆分箭头应有路线")?;
+    assert_point_close(split_route[0], initial, "拆分箭头保留原可见起点");
+
+    let remaining = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, bottom).center(),
+        ],
+    )
+    .ok_or("剩余共享组方向应可求")?;
+    assert_point_close(remaining, Point::new(350.0, 350.0), "剩余组新平均起点");
+    assert!(
+        !point_close_for_test(remaining, initial),
+        "移除拆分箭头后剩余平均方向应变化"
+    );
+    for id in [first, third] {
+        assert_point_close(
+            route_of(&session, id).ok_or("剩余箭头应有路线")?[0],
+            remaining,
+            "剩余共享组保持同一新起点",
+        );
+    }
+
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: 100.0,
+    });
+    let (split_start, _) = arrow_endpoints(&session, second);
+    let ArrowEndpoint::Fixed {
+        target, direction, ..
+    } = split_start
+    else {
+        return Err("拆分箭头应保持普通 Fixed 起点");
+    };
+    let static_expected = session
+        .doc()
+        .elements()
+        .fixed_endpoint_point(target, direction)
+        .ok_or("拆分箭头固定方向应可解析")?;
+    assert_point_close(
+        route_of(&session, second).ok_or("拆分箭头应有路线")?[0],
+        static_expected,
+        "拆分箭头独立计算固定方向",
+    );
+    let remaining_after_move = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, bottom).center(),
+        ],
+    )
+    .ok_or("平移后剩余组方向应可求")?;
+    assert!(
+        !point_close_for_test(remaining_after_move, static_expected),
+        "共享组与拆分箭头后续应各自计算"
+    );
+    for id in [first, third] {
+        assert_point_close(
+            route_of(&session, id).ok_or("剩余箭头应有路线")?[0],
+            remaining_after_move,
+            "剩余箭头继续共同计算",
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_start_render_preview_split_and_undo_redo_use_same_membership() -> Result<(), &'static str>
+{
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut session, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = session.selection().ids()[0];
+    let targets = [
+        shape_bounds(&session, right).center(),
+        shape_bounds(&session, top).center(),
+    ];
+    let initial = shared_average_point(shape_bounds(&session, source), ShapeKind::Rect, &targets)
+        .ok_or("初始共享方向应可求")?;
+    let displayed_starts = |doc: &lineto_doc::Document| -> Vec<Point> {
+        lineto_render::build(doc, &[])
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                lineto_render::DisplayItem::Arrow(arrow) => Some(arrow.start),
+                _ => None,
+            })
+            .collect()
+    };
+    let original = displayed_starts(session.doc());
+    assert_eq!(original.len(), 2);
+    assert_point_close(original[0], initial, "渲染首根共享起点");
+    assert_eq!(original[0], original[1]);
+
+    // UI 预览会克隆当前文档；克隆必须保留共享关系，并且修改克隆不能影响正式文档。
+    let mut preview = session.doc().clone();
+    if let Some(element) = preview.elements_mut().get_mut(source)
+        && let ElementKind::Shape { bounds, .. } = &mut element.kind
+    {
+        *bounds = Rect::new(40.0, 20.0, 240.0, 120.0);
+    }
+    assert!(preview.elements().arrow_start_is_shared(first));
+    assert!(preview.elements().arrow_start_is_shared(second));
+    let preview_expected = shared_average_point(
+        Rect::new(40.0, 20.0, 240.0, 120.0),
+        ShapeKind::Rect,
+        &targets,
+    )
+    .ok_or("预览方向应可求")?;
+    assert!(!point_close_for_test(preview_expected, initial));
+    let preview_starts = displayed_starts(&preview);
+    assert_eq!(preview_starts.len(), 2);
+    assert_point_close(preview_starts[0], preview_expected, "预览共享起点");
+    assert_point_close(preview_starts[1], preview_expected, "预览共享起点");
+    assert_eq!(displayed_starts(session.doc()), original);
+
+    let (stored_start, _) = arrow_endpoints(&session, second);
+    session.execute(Command::SetArrowEndpoints {
+        id: second,
+        start: stored_start,
+        end: ArrowEndpoint::Free(Point::new(320.0, 80.0)),
+    });
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(!session.doc().elements().arrow_start_is_shared(second));
+    let split_display = displayed_starts(session.doc());
+    assert_eq!(split_display.len(), 2);
+    assert_point_close(
+        split_display[0],
+        Point::new(200.0, 50.0),
+        "剩余箭头渲染起点",
+    );
+    assert_point_close(split_display[1], initial, "拆分箭头保持原可见起点");
+
+    session.undo();
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(session.doc().elements().arrow_start_is_shared(second));
+    let restored = displayed_starts(session.doc());
+    assert_point_close(restored[0], initial, "撤销恢复共享渲染起点");
+    assert_point_close(restored[1], initial, "撤销恢复共享渲染起点");
+
+    session.redo();
+    assert!(session.doc().elements().arrow_start_is_shared(first));
+    assert!(!session.doc().elements().arrow_start_is_shared(second));
+    let redone = displayed_starts(session.doc());
+    assert_point_close(redone[0], Point::new(200.0, 50.0), "重做拆分后剩余箭头渲染");
+    assert_point_close(redone[1], initial, "重做拆分后拆分箭头渲染");
+    Ok(())
+}
+
+#[test]
+fn ordinary_fixed_arrows_keep_static_direction_and_are_not_grouped_by_value()
+-> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let lower = add_shape_bounds(&mut session, Rect::new(450.0, 300.0, 550.0, 400.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    let mut arrows = Vec::new();
+    for end in [ArrowEndpoint::Bound(right), ArrowEndpoint::Bound(lower)] {
+        session.execute(Command::AddArrow {
+            start: fixed,
+            end,
+            style: Style::default(),
+        });
+        arrows.push(session.selection().ids()[0]);
+    }
+    for &id in &arrows {
+        assert!(!session.doc().elements().arrow_start_is_shared(id));
+    }
+    let static_initial = session
+        .doc()
+        .elements()
+        .fixed_endpoint_point(source, Point::new(1.0, 0.0))
+        .ok_or("固定方向应可解析")?;
+    assert_point_close(static_initial, Point::new(200.0, 50.0), "普通固定起点");
+    session.execute(Command::Translate {
+        ids: vec![right],
+        dx: 0.0,
+        dy: 100.0,
+    });
+    for &id in &arrows {
+        let route = route_of(&session, id).ok_or("普通固定箭头应有路线")?;
+        assert_point_close(route[0], static_initial, "目标移动不改变普通 Fixed");
+    }
+    session.execute(Command::Translate {
+        ids: vec![source],
+        dx: 0.0,
+        dy: 100.0,
+    });
+    let static_moved = session
+        .doc()
+        .elements()
+        .fixed_endpoint_point(source, Point::new(1.0, 0.0))
+        .ok_or("移动后固定方向应可解析")?;
+    for &id in &arrows {
+        let route = route_of(&session, id).ok_or("普通固定箭头应有路线")?;
+        assert_point_close(route[0], static_moved, "普通 Fixed 只随形状几何变化");
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_fixed_with_same_endpoints_as_shared_arrow_stays_static() -> Result<(), &'static str> {
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut session, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut session, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let shared_member = session.selection().ids()[0];
+    session.execute(Command::AddArrowWithSharedStart {
+        existing_id: shared_member,
+        start: fixed,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let shared_other = session.selection().ids()[0];
+    session.execute(Command::AddArrow {
+        start: fixed,
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let ordinary = session.selection().ids()[0];
+
+    assert_eq!(
+        arrow_endpoints(&session, shared_member),
+        arrow_endpoints(&session, ordinary),
+        "普通 Fixed 箭头必须与共享箭头拥有完全相同的端点"
+    );
+    let elements = session.doc().elements();
+    assert!(elements.arrow_start_is_shared(shared_member));
+    assert!(elements.arrow_start_is_shared(shared_other));
+    assert!(!elements.arrow_start_is_shared(ordinary));
+
+    let initial_average = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, top).center(),
+        ],
+    )
+    .ok_or("初始共享方向应可求")?;
+    let static_start = elements
+        .fixed_endpoint_point(source, Point::new(1.0, 0.0))
+        .ok_or("普通固定方向应可解析")?;
+    assert!(!point_close_for_test(initial_average, static_start));
+    assert_point_close(
+        route_of(&session, shared_member).ok_or("共享箭头应有路线")?[0],
+        initial_average,
+        "共享箭头动态起点",
+    );
+    assert_point_close(
+        route_of(&session, shared_other).ok_or("另一共享箭头应有路线")?[0],
+        initial_average,
+        "共享组动态起点",
+    );
+    assert_point_close(
+        route_of(&session, ordinary).ok_or("普通 Fixed 箭头应有路线")?[0],
+        static_start,
+        "普通 Fixed 箭头初始静态起点",
+    );
+
+    let displayed_starts = |doc: &lineto_doc::Document| -> Vec<Point> {
+        lineto_render::build(doc, &[])
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                lineto_render::DisplayItem::Arrow(arrow) => Some(arrow.start),
+                _ => None,
+            })
+            .collect()
+    };
+    let initial_display = displayed_starts(session.doc());
+    assert_eq!(initial_display.len(), 3);
+    assert_point_close(initial_display[0], initial_average, "渲染共享起点");
+    assert_point_close(initial_display[1], initial_average, "渲染共享起点");
+    assert_point_close(initial_display[2], static_start, "渲染普通 Fixed 起点");
+
+    session.execute(Command::Translate {
+        ids: vec![right],
+        dx: 0.0,
+        dy: 300.0,
+    });
+    let moved_average = shared_average_point(
+        shape_bounds(&session, source),
+        ShapeKind::Rect,
+        &[
+            shape_bounds(&session, right).center(),
+            shape_bounds(&session, top).center(),
+        ],
+    )
+    .ok_or("移动共享目标后方向应可求")?;
+    assert!(!point_close_for_test(moved_average, initial_average));
+    assert_point_close(
+        route_of(&session, shared_member).ok_or("移动后共享箭头应有路线")?[0],
+        moved_average,
+        "移动后共享箭头动态起点",
+    );
+    assert_point_close(
+        route_of(&session, shared_other).ok_or("移动后另一共享箭头应有路线")?[0],
+        moved_average,
+        "移动后共享组动态起点",
+    );
+    assert_point_close(
+        route_of(&session, ordinary).ok_or("移动后普通 Fixed 箭头应有路线")?[0],
+        static_start,
+        "移动共享目标后普通 Fixed 起点保持不变",
+    );
+    let moved_display = displayed_starts(session.doc());
+    assert_eq!(moved_display.len(), 3);
+    assert_point_close(moved_display[0], moved_average, "移动后渲染共享起点");
+    assert_point_close(moved_display[1], moved_average, "移动后渲染共享起点");
+    assert_point_close(moved_display[2], static_start, "移动后渲染普通 Fixed 起点");
+    Ok(())
+}
+
+#[test]
+fn shared_start_degenerate_cases_stay_finite_and_valid() -> Result<(), &'static str> {
+    // 目标方向完全相反：退回保存的原固定方向。
+    let mut opposite = Session::new();
+    let source = add_shape_bounds(&mut opposite, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let fallback = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(0.0, 1.0),
+    };
+    opposite.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Free(Point::new(300.0, 50.0)),
+        style: Style::default(),
+    });
+    let first = opposite.selection().ids()[0];
+    opposite.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: fallback,
+        end: ArrowEndpoint::Free(Point::new(-100.0, 50.0)),
+        style: Style::default(),
+    });
+    let second = opposite.selection().ids()[0];
+    let fallback_point = opposite
+        .doc()
+        .elements()
+        .fixed_endpoint_point(source, Point::new(0.0, 1.0))
+        .ok_or("原固定方向应可解析")?;
+    for id in [first, second] {
+        let route = route_of(&opposite, id).ok_or("相反目标仍应可解析")?;
+        assert_point_close(route[0], fallback_point, "相反方向退回固定方向");
+        assert!(route.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        let (start, end) = arrow_endpoints(&opposite, id);
+        assert_ne!(start.binding(), end.binding(), "不能形成自连接箭头");
+    }
+
+    // 原固定方向本身无效且目标相反：退回首个有效方向。
+    let mut invalid_fixed = Session::new();
+    let source = add_shape_bounds(&mut invalid_fixed, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let zero_direction = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(0.0, 0.0),
+    };
+    invalid_fixed.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Free(Point::new(300.0, 50.0)),
+        style: Style::default(),
+    });
+    let first = invalid_fixed.selection().ids()[0];
+    invalid_fixed.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: zero_direction,
+        end: ArrowEndpoint::Free(Point::new(-100.0, 50.0)),
+        style: Style::default(),
+    });
+    let second = invalid_fixed.selection().ids()[0];
+    for id in [first, second] {
+        let route = route_of(&invalid_fixed, id).ok_or("首个有效方向应可解析")?;
+        assert_point_close(route[0], Point::new(200.0, 50.0), "退回首个有效方向");
+        assert!(route.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    // 某目标无效：跳过无效目标，其余有效目标仍共同算出有限起点。
+    let mut broken = Session::new();
+    let source = add_shape_bounds(&mut broken, Rect::new(0.0, 0.0, 200.0, 100.0));
+    let right = add_shape_bounds(&mut broken, Rect::new(450.0, 0.0, 550.0, 100.0));
+    let top = add_shape_bounds(&mut broken, Rect::new(50.0, -200.0, 150.0, -100.0));
+    let shared = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(0.0, 1.0),
+    };
+    broken.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let first = broken.selection().ids()[0];
+    broken.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: shared,
+        end: ArrowEndpoint::Bound(top),
+        style: Style::default(),
+    });
+    let second = broken.selection().ids()[0];
+    let mut document = broken.doc().clone();
+    if let Some(element) = document.elements_mut().get_mut(second)
+        && let ElementKind::Arrow { end, .. } = &mut element.kind
+    {
+        *end = ArrowEndpoint::Bound(ElementId(9999));
+    }
+    let (first_start, first_end) = arrow_endpoints(&broken, first);
+    let (second_start, _) = arrow_endpoints(&broken, second);
+    let (start_point, end_point) = document
+        .elements()
+        .arrow_points(first_start, first_end)
+        .ok_or("有效箭头应可解析")?;
+    assert_point_close(start_point, Point::new(200.0, 50.0), "跳过无效目标");
+    assert!(
+        start_point.x.is_finite()
+            && start_point.y.is_finite()
+            && end_point.x.is_finite()
+            && end_point.y.is_finite()
+    );
+    let dangling_end = ArrowEndpoint::Bound(ElementId(9999));
+    assert!(
+        document
+            .elements()
+            .arrow_route(second_start, dangling_end)
+            .is_none()
+    );
+    assert_ne!(first_start.binding(), first_end.binding());
+
+    // 极端长宽比：共享起点投影仍是有限坐标，不产生非法/自连接路线。
+    let mut extreme = Session::new();
+    extreme.execute(Command::AddShape {
+        kind: ShapeKind::Ellipse,
+        bounds: Rect::new(0.0, 0.0, 1_000_000.0, 1.0),
+        style: Style::default(),
+    });
+    let source = extreme.selection().ids()[0];
+    let shared = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(1.0, -0.5),
+    };
+    extreme.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Free(Point::new(2_000_000.0, 0.0)),
+        style: Style::default(),
+    });
+    let first = extreme.selection().ids()[0];
+    extreme.execute(Command::AddArrowWithSharedStart {
+        existing_id: first,
+        start: shared,
+        end: ArrowEndpoint::Free(Point::new(500_000.0, -1_000_000.0)),
+        style: Style::default(),
+    });
+    let second = extreme.selection().ids()[0];
+    for id in [first, second] {
+        let (start, end) = arrow_endpoints(&extreme, id);
+        let (p, q) = extreme
+            .doc()
+            .elements()
+            .arrow_points(start, end)
+            .ok_or("极端比例下应可解析")?;
+        assert!(p.x.is_finite() && p.y.is_finite() && q.x.is_finite() && q.y.is_finite());
+        assert_ne!(start.binding(), end.binding(), "极端比例不能形成自连接");
+        if let Some(route) = route_of(&extreme, id) {
+            assert!(
+                route
+                    .iter()
+                    .all(|point| point.x.is_finite() && point.y.is_finite())
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -2110,6 +3549,464 @@ fn shape_drag_escape_cancels_without_document_change() {
     assert_eq!(shape_x(&session, id), 100.0);
     session.undo();
     assert!(session.doc().is_empty());
+}
+
+/// 真实 Canvas 事件路径下的共享起点回归：同时核对运行时成员、端点解析、
+/// 路由起点、Render DisplayItem 起点以及 Canvas 屏幕绘制起点。
+fn assert_shared_arrows_coincident(
+    view: &CanvasView,
+    session: &Session,
+    ids: &[ElementId],
+    source: ElementId,
+    label: &str,
+) -> Result<(), String> {
+    let elements = session.doc().elements();
+    let flags: Vec<(ElementId, bool)> = ids
+        .iter()
+        .map(|id| (*id, elements.arrow_start_is_shared(*id)))
+        .collect();
+    let endpoints: Vec<_> = ids
+        .iter()
+        .map(|id| arrow_endpoints(session, *id).0)
+        .collect();
+    let point_starts: Vec<Point> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let (start, end) = arrow_endpoints(session, *id);
+            elements
+                .arrow_points_for(*id, start, end)
+                .map(|(point, _)| point)
+                .ok_or_else(|| format!("{label}: id={id:?} endpoints={endpoints:?} flags={flags:?} 端点解析失败 index={index}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let route_starts: Vec<Point> = ids
+        .iter()
+        .map(|id| {
+            let (start, end) = arrow_endpoints(session, *id);
+            elements
+                .arrow_route_for(*id, start, end)
+                .and_then(|route| route.first().copied())
+                .ok_or_else(|| {
+                    format!("{label}: id={id:?} endpoints={endpoints:?} flags={flags:?} 无有效路由")
+                })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let routes: Vec<Vec<Point>> = ids
+        .iter()
+        .map(|id| route_of(session, *id).unwrap_or_default())
+        .collect();
+    let display = lineto_render::build(session.doc(), session.selection().ids());
+    let rendered: Vec<(Point, Vec<Point>)> = display
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Arrow(arrow) => Some((arrow.start, arrow.route.clone())),
+            _ => None,
+        })
+        .collect();
+    let render_starts: Vec<Point> = rendered.iter().map(|(start, _)| *start).collect();
+    let screen_starts: Vec<(f64, f64)> = render_starts
+        .iter()
+        .map(|start| view.to_screen(start.x, start.y))
+        .collect();
+    let diagnostic = format!(
+        "{label}: ids={ids:?} endpoints={endpoints:?} flags={flags:?} points={point_starts:?} routes={route_starts:?} renders={render_starts:?} screens={screen_starts:?}"
+    );
+    assert!(
+        flags.iter().all(|(_, shared)| *shared),
+        "存在未登记共享成员 {diagnostic}"
+    );
+    assert!(
+        endpoints.iter().all(|endpoint| matches!(
+            endpoint,
+            ArrowEndpoint::Fixed { target, .. } if *target == source
+        )),
+        "共享成员起点必须固定指向源形状 {diagnostic}"
+    );
+    assert_eq!(
+        point_starts.len(),
+        ids.len(),
+        "缺少端点解析结果 {diagnostic}"
+    );
+    for point in &point_starts {
+        assert_eq!(
+            *point, point_starts[0],
+            "arrow_points_for 起点不一致 {diagnostic}"
+        );
+    }
+    assert_eq!(route_starts.len(), ids.len(), "缺少路由起点 {diagnostic}");
+    for point in &route_starts {
+        assert_eq!(
+            *point, route_starts[0],
+            "arrow_route_for 起点不一致 {diagnostic}"
+        );
+        assert_eq!(*point, point_starts[0], "路由起点偏离端点解析 {diagnostic}");
+    }
+    assert_eq!(
+        render_starts.len(),
+        ids.len(),
+        "Render DisplayItem 数量异常 {diagnostic}"
+    );
+    for (index, start) in render_starts.iter().enumerate() {
+        assert_eq!(
+            *start, route_starts[index],
+            "Render 起点偏离路由起点 {diagnostic}"
+        );
+        assert_eq!(
+            rendered[index].1, routes[index],
+            "Render 路由偏离 arrow_route_for {diagnostic}"
+        );
+        assert_eq!(*start, render_starts[0], "Render 起点不一致 {diagnostic}");
+    }
+    for screen in &screen_starts {
+        assert_eq!(
+            *screen, screen_starts[0],
+            "Canvas 屏幕绘制起点不一致 {diagnostic}"
+        );
+    }
+    for route in &routes {
+        assert!(
+            route.len() >= 2 && route.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+            "路由必须有效且坐标有限 {diagnostic}"
+        );
+    }
+    assert_rect_outline_point(
+        route_starts[0],
+        shape_bounds(session, source),
+        &format!("共享起点应落在源轮廓 {diagnostic}"),
+    );
+    Ok(())
+}
+
+#[test]
+fn gui_shared_start_invariant_survives_move_resize_selection_zoom_and_undo() -> Result<(), String> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 500.0, 450.0, 600.0));
+    let left = add_shape_bounds(&mut session, Rect::new(180.0, 150.0, 260.0, 230.0));
+    let right = add_shape_bounds(&mut session, Rect::new(540.0, 150.0, 620.0, 230.0));
+
+    let drag = |view: &mut CanvasView,
+                session: &mut Session,
+                tool: Tool,
+                from: egui::Pos2,
+                to: egui::Pos2| {
+        frame(&ctx, view, session, tool, vec![]);
+        frame(
+            &ctx,
+            view,
+            session,
+            tool,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(
+            &ctx,
+            view,
+            session,
+            tool,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        frame(&ctx, view, session, tool, vec![button(to, false)]);
+    };
+    let click = |view: &mut CanvasView, session: &mut Session, pos: egui::Pos2| {
+        frame(&ctx, view, session, Tool::Select, vec![]);
+        frame(
+            &ctx,
+            view,
+            session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        );
+        frame(&ctx, view, session, Tool::Select, vec![button(pos, false)]);
+    };
+    let shape_center = |session: &Session, id: ElementId| {
+        let bounds = shape_bounds(session, id);
+        let center = bounds.center();
+        egui::pos2(center.x as f32, center.y as f32)
+    };
+
+    // 真实 Connect 事件连续从同一源形状内部拖出两根箭头。
+    let source_center = shape_center(&session, source);
+    let left_center = shape_center(&session, left);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        source_center,
+        left_center,
+    );
+    let first = session.selection().ids()[0];
+    let source_center = shape_center(&session, source);
+    let right_center = shape_center(&session, right);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        source_center,
+        right_center,
+    );
+    let second = session.selection().ids()[0];
+    let ids = [first, second];
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "初始创建")?;
+
+    // Document 克隆（Canvas 预览和 History 携带共享成员）必须保留身份。
+    let cloned = session.doc().clone();
+    for id in ids {
+        assert!(
+            cloned.elements().arrow_start_is_shared(id),
+            "Document 克隆丢失共享身份 id={id:?}"
+        );
+    }
+
+    // 普通选择拖动源形状，并检查拖动过程中的中间帧。
+    let source_center = shape_center(&session, source);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        source_center,
+        egui::pos2(400.0, 70.0),
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "上移源形状")?;
+
+    // 连续移动到右下方。
+    let source_center = shape_center(&session, source);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        source_center,
+        egui::pos2(650.0, 420.0),
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "连续移动到右下")?;
+
+    // 用真实右下角手柄缩放源形状（改变宽高比）。
+    let before_resize = shape_bounds(&session, source);
+    let handle = egui::pos2(before_resize.max_x as f32, before_resize.max_y as f32);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        handle,
+        handle + egui::vec2(100.0, 70.0),
+    );
+    let after_resize = shape_bounds(&session, source);
+    assert!(
+        after_resize.width() > before_resize.width()
+            && after_resize.height() > before_resize.height(),
+        "真实缩放手柄应改变源形状尺寸 before={before_resize:?} after={after_resize:?}"
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "缩放源形状")?;
+
+    // 移动两个目标，改变目标群体相对方向。
+    let left_center = shape_center(&session, left);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        left_center,
+        egui::pos2(120.0, 500.0),
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "移动左目标")?;
+    let start_after_left = route_of(&session, first).ok_or("移动目标后应有路线")?[0];
+    let right_center = shape_center(&session, right);
+    drag(
+        &mut view,
+        &mut session,
+        Tool::Select,
+        right_center,
+        egui::pos2(600.0, 560.0),
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "移动右目标")?;
+    let start_after_right = route_of(&session, first).ok_or("移动右目标后应有路线")?[0];
+    assert!(
+        !point_close_for_test(start_after_right, start_after_left),
+        "移动目标后共享起点方向应随目标群体改变 left={start_after_left:?} right={start_after_right:?}"
+    );
+
+    // 切换选择对象、选择不同箭头、取消选择。
+    let source_center = shape_center(&session, source);
+    click(&mut view, &mut session, source_center);
+    assert_eq!(session.selection().ids(), &[source], "点击源形状应切换选择");
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "选择源形状")?;
+
+    let arrow_click_point =
+        |view: &CanvasView, session: &Session, id: ElementId| -> Result<egui::Pos2, &'static str> {
+            let route = route_of(session, id).ok_or("箭头应有路线")?;
+            let segment = route
+                .windows(2)
+                .max_by(|a, b| {
+                    let da = (a[1].x - a[0].x).hypot(a[1].y - a[0].y);
+                    let db = (b[1].x - b[0].x).hypot(b[1].y - b[0].y);
+                    da.total_cmp(&db)
+                })
+                .ok_or("路线至少应包含一段")?;
+            let mid = Point::new(
+                (segment[0].x + segment[1].x) / 2.0,
+                (segment[0].y + segment[1].y) / 2.0,
+            );
+            let (x, y) = view.to_screen(mid.x, mid.y);
+            Ok(egui::pos2(x as f32, y as f32))
+        };
+    let first_click = arrow_click_point(&view, &session, first)?;
+    click(&mut view, &mut session, first_click);
+    assert_eq!(
+        session.selection().ids(),
+        &[first],
+        "点击第一根箭头应切换选择"
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "选择第一根箭头")?;
+    let second_click = arrow_click_point(&view, &session, second)?;
+    click(&mut view, &mut session, second_click);
+    assert_eq!(
+        session.selection().ids(),
+        &[second],
+        "点击第二根箭头应切换选择"
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "选择第二根箭头")?;
+    click(&mut view, &mut session, egui::pos2(900.0, 650.0));
+    assert!(session.selection().ids().is_empty(), "点击空白应取消选择");
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "取消选择")?;
+
+    // 真实滚轮缩放画布后起点仍一致。
+    let zoom_before = view.zoom;
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(500.0, 350.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            },
+        ],
+    );
+    for _ in 0..30 {
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    }
+    assert!(
+        (view.zoom - zoom_before).abs() > 1e-3,
+        "滚轮应缩放画布 before={zoom_before} after={}",
+        view.zoom
+    );
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "滚轮缩放画布")?;
+
+    // Undo/Redo 连续操作后共享成员和起点保持一致。
+    for step in 0..3 {
+        session.undo();
+        assert_shared_arrows_coincident(
+            &view,
+            &session,
+            &ids,
+            source,
+            &format!("Undo 第 {} 步", step + 1),
+        )?;
+    }
+    for step in 0..3 {
+        session.redo();
+        assert_shared_arrows_coincident(
+            &view,
+            &session,
+            &ids,
+            source,
+            &format!("Redo 第 {} 步", step + 1),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn gui_shared_arrow_start_never_promotes_ordinary_fixed_arrows() -> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(350.0, 500.0, 450.0, 600.0));
+    let left = add_shape_bounds(&mut session, Rect::new(180.0, 150.0, 260.0, 230.0));
+    let _right = add_shape_bounds(&mut session, Rect::new(540.0, 150.0, 620.0, 230.0));
+    let fixed = ArrowEndpoint::Fixed {
+        target: source,
+        direction: Point::new(-1.0, 0.0),
+    };
+    session.execute(Command::AddArrow {
+        start: fixed,
+        end: ArrowEndpoint::Bound(left),
+        style: Style::default(),
+    });
+    let ordinary = session.selection().ids()[0];
+    assert!(
+        !session.doc().elements().arrow_start_is_shared(ordinary),
+        "普通 Fixed 箭头不应被登记为共享成员"
+    );
+    let fixed_start = route_of(&session, ordinary).ok_or("普通 Fixed 箭头应有路线")?[0];
+    let drag_from =
+        |view: &mut CanvasView, session: &mut Session, from: egui::Pos2, to: egui::Pos2| {
+            frame(&ctx, view, session, Tool::Connect, vec![]);
+            frame(
+                &ctx,
+                view,
+                session,
+                Tool::Connect,
+                vec![egui::Event::PointerMoved(from), button(from, true)],
+            );
+            frame(
+                &ctx,
+                view,
+                session,
+                Tool::Connect,
+                vec![egui::Event::PointerMoved(to)],
+            );
+            frame(&ctx, view, session, Tool::Connect, vec![button(to, false)]);
+        };
+    // 从源形状内部拖出第二根箭头：不能把普通 Fixed 箭头并入共享组。
+    drag_from(
+        &mut view,
+        &mut session,
+        egui::pos2(400.0, 550.0),
+        egui::pos2(580.0, 190.0),
+    );
+    let second = session.selection().ids()[0];
+    assert!(
+        !session.doc().elements().arrow_start_is_shared(ordinary),
+        "同源回退不得把普通 Fixed 箭头自动登记"
+    );
+    assert!(
+        !session.doc().elements().arrow_start_is_shared(second),
+        "仅存在普通 Fixed 时，新箭头不应被登记为共享成员"
+    );
+    assert_eq!(
+        arrow_endpoints(&session, ordinary).0,
+        fixed,
+        "普通 Fixed 端点不得被改写"
+    );
+    // 指针贴近普通 Fixed 起点拖出第三根：同样不能登记或改写普通 Fixed。
+    let before_second = arrow_endpoints(&session, ordinary);
+    drag_from(
+        &mut view,
+        &mut session,
+        egui::pos2(fixed_start.x as f32, fixed_start.y as f32),
+        egui::pos2(390.0, 180.0),
+    );
+    let third = session.selection().ids()[0];
+    assert!(
+        !session.doc().elements().arrow_start_is_shared(ordinary),
+        "近点复用不得把普通 Fixed 箭头自动登记"
+    );
+    assert!(
+        !session.doc().elements().arrow_start_is_shared(third),
+        "近点复用普通 Fixed 起点时新箭头不应被登记"
+    );
+    assert_eq!(
+        arrow_endpoints(&session, ordinary),
+        before_second,
+        "近点复用不得改变普通 Fixed 箭头端点"
+    );
+    Ok(())
 }
 
 #[test]
