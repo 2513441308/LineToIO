@@ -8,8 +8,10 @@ const SLIM_WIDTH: f32 = 144.0;
 const WIDE_WIDTH: f32 = 248.0;
 const ERASER_WIDTH: f32 = 166.0;
 const GRIP: f32 = 10.0;
-const SNAP_ENTER: f32 = 26.0;
-const SNAP_EXIT: f32 = 42.0;
+const SNAP_ENTER: f32 = 48.0;
+const SNAP_EXIT: f32 = 64.0;
+const SNAP_CARD_REACH: f32 = 48.0;
+const SNAP_MOVEMENT: f32 = 8.0;
 const CONTENT_GAP: f32 = 4.0;
 
 #[derive(Default)]
@@ -58,8 +60,10 @@ impl PanelKind {
 
 struct PanelDrag {
     offset: Vec2,
+    start: Pos2,
     origin: Pos2,
     snap: Option<BrushPanelPosition>,
+    measured_destination: Option<(Vec2, f32)>,
 }
 
 impl PropertyPanel {
@@ -83,6 +87,74 @@ impl PropertyPanel {
             self.change_layout(ctx);
         }
 
+        let id = kind.id();
+        let size = self.display_size(self.dock, available.size(), kind);
+        let (pointer, press, down, released) = ctx.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.press_origin(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+            )
+        });
+        if self.drag.is_none()
+            && down
+            && ctx.drag_started_id() == Some(id.with("move"))
+            && let Some(start) = press
+        {
+            let origin = self.resting_bounds(available, size, kind).min;
+            self.drag = Some(PanelDrag {
+                offset: start - origin,
+                start,
+                origin,
+                snap: None,
+                measured_destination: None,
+            });
+            super::close_property_popups(ctx);
+        }
+
+        let drag_captured = self.drag.is_some();
+        let mut preview = None;
+        if let Some(mut drag) = self.drag.take() {
+            if let Some(pointer) = pointer {
+                drag.origin = pointer - drag.offset;
+                let moving = Rect::from_min_size(drag.origin, size);
+                drag.snap = snap_edge(screen, available, pointer, moving, &drag);
+            }
+            if (down || released)
+                && let Some(dock) = drag.snap
+            {
+                let mut target_size = self.display_size(dock, available.size(), kind);
+                if (dock == Bottom) != (self.dock == Bottom) {
+                    let limit = self.size_limit(dock, available.size(), kind);
+                    let height = match drag.measured_destination {
+                        Some((key, height)) if key == limit => height,
+                        _ => {
+                            measure_destination(ctx, id, available, dock, limit, kind, &mut content)
+                        }
+                    };
+                    drag.measured_destination = Some((limit, height));
+                    self.measured_heights[self.slot(dock)] = Some(height);
+                    target_size.y = height.min(limit.y);
+                }
+                if down {
+                    preview = Some(dock_bounds(available, dock, target_size));
+                } else {
+                    if (dock == Bottom) != (self.dock == Bottom) {
+                        self.change_layout(ctx);
+                    }
+                    self.dock = dock;
+                    self.dock_centered = true;
+                    self.floating = None;
+                }
+            } else if released {
+                self.floating = Some(free_bounds(available, drag.origin, size).min);
+            }
+            if down {
+                self.drag = Some(drag);
+            }
+        }
+
         let bottom = self.dock == Bottom;
         let slot = self.slot(self.dock);
         let limit = self.size_limit(self.dock, available.size(), kind);
@@ -93,29 +165,24 @@ impl PropertyPanel {
         if inner.x < 96.0 || inner.y < 64.0 {
             self.drag = None;
             super::close_property_popups(ctx);
-            return (None, false);
+            return (None, drag_captured);
         }
 
-        let pointer = ctx.input(|i| i.pointer.interact_pos());
-        if let (Some(drag), Some(pointer)) = (&mut self.drag, pointer) {
-            drag.origin = pointer - drag.offset;
-            drag.snap = snap_edge(screen, available, pointer, drag.snap);
+        let free = self.drag.is_some() || self.floating.is_some();
+        let bounds = if let Some(drag) = &self.drag {
+            // 保留按下时的抓取位置，避免卡片碰到工作区边缘时先于鼠标停下。
+            let origin = drag
+                .origin
+                .max(screen.min - drag.offset)
+                .min(screen.max - drag.offset);
+            Rect::from_min_size(origin, size)
+        } else {
+            self.resting_bounds(available, size, kind)
+        };
+        if self.drag.is_none() {
+            inner.y = inner.y.min(available.bottom() - bounds.top() - margin);
         }
-        let free_origin = self.drag.as_ref().map(|drag| drag.origin).or(self.floating);
-        let centered = self.dock_centered || !matches!(kind, PanelKind::Standard { .. });
-        let bounds = free_origin.map_or_else(
-            || {
-                let bounds = dock_bounds(available, self.dock, size);
-                if centered {
-                    bounds
-                } else {
-                    bounds.translate(vec2(0.0, available.top() - bounds.top()))
-                }
-            },
-            |pos| free_bounds(available, pos, size),
-        );
-        inner.y = inner.y.min(available.bottom() - bounds.top() - margin);
-        let position = if free_origin.is_some() && !bottom {
+        let position = if free && !bottom {
             if screen.right() - bounds.right() >= bounds.left() - screen.left() {
                 Left
             } else {
@@ -133,13 +200,15 @@ impl PropertyPanel {
         let mut header_drag = None;
         let mut resize = None;
         let mut height = 0.0;
-        let id = kind.id();
         let card = egui::Area::new(id)
             .order(egui::Order::Middle)
             .fixed_pos(bounds.min)
             .constrain(false)
             .movable(false)
             .show(ctx, |ui| {
+                if let Some(target) = preview {
+                    paint_snap_preview(ui, available, target);
+                }
                 let card = ui_style::Card::new()
                     .padding(padding)
                     .width(inner.x)
@@ -200,13 +269,8 @@ impl PropertyPanel {
                         }
                     });
                     ui.spacing_mut().interact_size.y = interact_height;
-                    let scroll = if bottom {
-                        egui::ScrollArea::both()
-                    } else {
-                        egui::ScrollArea::vertical()
-                    };
                     let scroll_bounds = ui.available_rect_before_wrap();
-                    let scroll = scroll
+                    let scroll = egui::ScrollArea::vertical()
                         .id_salt(("properties_scroll", &scroll_id, self.layout_revision))
                         .auto_shrink([false, true])
                         .max_width(inner.x)
@@ -215,22 +279,11 @@ impl PropertyPanel {
                         .min_scrolled_height(0.0)
                         .animated(false)
                         .show(ui, |ui| {
-                            if !bottom {
-                                ui.set_width(
-                                    (inner.x - ui_style::scroll_bar_width(ctx) - 1.0).max(1.0),
-                                );
-                            }
-                            content(ui, bottom, placement);
+                            show_content(ui, inner.x, bottom, |ui| content(ui, bottom, placement));
                         });
-                    let horizontal_bar = if bottom && scroll.content_size.x > inner.x + 0.5 {
-                        ui_style::scroll_bar_width(ctx)
-                    } else {
-                        0.0
-                    };
                     height = header.response.rect.height()
                         + ui.spacing().item_spacing.y
                         + scroll.content_size.y
-                        + horizontal_bar
                         + margin;
                     (
                         header.response.rect,
@@ -241,15 +294,7 @@ impl PropertyPanel {
                 });
                 let rect = card.response.rect;
                 record_card_layout(ctx, geometry, rect, card.inner);
-                resize = resize_grips(
-                    ui,
-                    rect,
-                    if free_origin.is_some() {
-                        Left
-                    } else {
-                        self.dock
-                    },
-                );
+                resize = resize_grips(ui, rect, if free { Left } else { self.dock });
                 rect
             });
 
@@ -257,56 +302,13 @@ impl PropertyPanel {
             self.measured_heights[slot] = Some(height);
             ctx.request_repaint();
         }
-        let mut captured = false;
-        if let Some(header) = header_drag {
-            captured |= header.is_pointer_button_down_on() || header.drag_stopped();
-            if header.drag_started()
-                && let Some(pointer) = pointer
-            {
-                let offset = pointer - header.total_drag_delta().unwrap_or_default() - bounds.min;
-                self.drag = Some(PanelDrag {
-                    offset,
-                    origin: pointer - offset,
-                    snap: snap_edge(screen, available, pointer, None),
-                });
-                super::close_property_popups(ctx);
-            }
-        }
-        if let Some(drag) = &self.drag {
-            captured = true;
-            if !ctx.input(|i| i.pointer.primary_down()) {
-                let drag = self.drag.take();
-                if let Some(drag) = drag
-                    && ctx.input(|i| i.pointer.primary_released())
-                {
-                    if let Some(dock) = drag.snap {
-                        if (dock == Bottom) != bottom {
-                            self.change_layout(ctx);
-                        }
-                        self.dock = dock;
-                        self.dock_centered = true;
-                        self.floating = None;
-                    } else {
-                        self.floating = Some(free_bounds(available, drag.origin, size).min);
-                    }
-                }
-            } else if let Some(dock) = drag.snap {
-                let mut target_size = self.display_size(dock, available.size(), kind);
-                if (dock == Bottom) != bottom {
-                    let limit = self.size_limit(dock, available.size(), kind);
-                    let height =
-                        measure_destination(ctx, id, available, dock, limit, kind, &mut content);
-                    self.measured_heights[self.slot(dock)] = Some(height);
-                    target_size.y = height.min(limit.y);
-                }
-                let target = dock_bounds(available, dock, target_size);
-                paint_snap_preview(ctx, available, dock, target);
-            }
-            ctx.request_repaint();
-        } else if toggle {
+        let mut captured = drag_captured
+            || header_drag
+                .is_some_and(|header| header.is_pointer_button_down_on() || header.drag_stopped());
+        if !drag_captured && toggle {
             self.wide = !self.wide;
             self.change_layout(ctx);
-        } else if let Some(resize) = resize {
+        } else if !drag_captured && let Some(resize) = resize {
             captured = true;
             if let Some(delta) = resize.delta {
                 if resize.started {
@@ -331,6 +333,18 @@ impl PropertyPanel {
 
     pub fn cancel_drag(&mut self) {
         self.drag = None;
+    }
+
+    fn resting_bounds(&self, available: Rect, size: Vec2, kind: PanelKind) -> Rect {
+        if let Some(origin) = self.floating {
+            return free_bounds(available, origin, size);
+        }
+        let bounds = dock_bounds(available, self.dock, size);
+        if self.dock_centered || !matches!(kind, PanelKind::Standard { .. }) {
+            bounds
+        } else {
+            bounds.translate(vec2(0.0, available.top() - bounds.top()))
+        }
     }
 
     fn change_layout(&mut self, ctx: &egui::Context) {
@@ -385,9 +399,9 @@ impl PropertyPanel {
         kind: PanelKind,
     ) -> Vec2 {
         let (min_width, max_width, min_height) = match (dock, kind) {
-            (Bottom, PanelKind::Eraser) => (192.0, brush_controls::BOTTOM_ERASER_WIDTH, 94.0),
-            (Bottom, PanelKind::Brush) => (240.0, brush_controls::BOTTOM_PEN_WIDTH, 112.0),
-            (Bottom, PanelKind::Standard { bottom_width, .. }) => (240.0, bottom_width, 112.0),
+            (Bottom, PanelKind::Eraser) => (212.0, brush_controls::BOTTOM_ERASER_WIDTH, 94.0),
+            (Bottom, PanelKind::Brush) => (256.0, brush_controls::BOTTOM_PEN_WIDTH, 112.0),
+            (Bottom, PanelKind::Standard { bottom_width, .. }) => (256.0, bottom_width, 112.0),
             (_, PanelKind::Eraser) => (144.0, 184.0, 128.0),
             (_, PanelKind::Standard { .. }) => (240.0, 408.0, 128.0),
             _ => (SLIM_WIDTH, 292.0, 144.0),
@@ -452,6 +466,21 @@ fn outer_margin(bottom: bool) -> f32 {
     2.0 * (f32::from(panel_padding(bottom)) + ui_style::frame().stroke.width)
 }
 
+fn show_content(ui: &mut egui::Ui, width: f32, bottom: bool, content: impl FnOnce(&mut egui::Ui)) {
+    let width = (width - ui_style::scroll_bar_width(ui.ctx()) - 1.0).max(1.0);
+    ui.set_width(width);
+    if bottom {
+        let layout = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), layout, |ui| {
+            let spacing = Theme::light().spacing;
+            ui.spacing_mut().item_spacing = vec2(spacing.md, spacing.sm);
+            content(ui);
+        });
+    } else {
+        content(ui);
+    }
+}
+
 fn measure_destination(
     ctx: &egui::Context,
     panel_id: egui::Id,
@@ -465,7 +494,6 @@ fn measure_destination(
     let bottom = dock == Bottom;
     let margin = outer_margin(bottom);
     let width = limit.x - margin;
-    let scrollbar = ui_style::scroll_bar_width(ctx);
     let mut ui = egui::Ui::new(
         ctx.clone(),
         panel_id.with("measure_destination"),
@@ -477,21 +505,13 @@ fn measure_destination(
             .invisible(),
     );
     ui.spacing_mut().item_spacing = vec2(6.0, CONTENT_GAP);
-    if !bottom {
-        ui.set_width((width - scrollbar - 1.0).max(1.0));
-    }
     let placement = BrushPopup {
         position: dock,
         panel: dock_bounds(available, dock, limit),
         above: None,
     };
-    content(&mut ui, bottom, placement);
-    let horizontal_bar = if bottom && ui.min_size().x > width + 0.5 {
-        scrollbar
-    } else {
-        0.0
-    };
-    kind.header_height(bottom) + CONTENT_GAP + ui.min_size().y + margin + horizontal_bar
+    show_content(&mut ui, width, bottom, |ui| content(ui, bottom, placement));
+    kind.header_height(bottom) + CONTENT_GAP + ui.min_size().y + margin
 }
 
 fn dock_bounds(available: Rect, dock: BrushPanelPosition, size: Vec2) -> Rect {
@@ -512,70 +532,76 @@ fn snap_edge(
     screen: Rect,
     available: Rect,
     pointer: Pos2,
-    previous: Option<BrushPanelPosition>,
+    moving: Rect,
+    drag: &PanelDrag,
 ) -> Option<BrushPanelPosition> {
     if !screen.expand(SNAP_EXIT).contains(pointer) || pointer.y < screen.top() {
         return None;
     }
-    let edges = [
-        (Left, (pointer.x - screen.left()).abs()),
-        (Right, (screen.right() - pointer.x).abs()),
-        // 底边卡片停在缩放栏上方，拖到这条线附近即可进入吸附区。
-        (Bottom, (available.bottom() - pointer.y).max(0.0) + 12.0),
-    ];
-    if let Some((dock, _)) = edges
-        .iter()
-        .find(|(dock, distance)| Some(*dock) == previous && *distance <= SNAP_EXIT)
-    {
-        return Some(*dock);
+    let motion = pointer - drag.start;
+    if drag.snap.is_none() && motion.length_sq() < SNAP_MOVEMENT * SNAP_MOVEMENT {
+        return None;
     }
-    edges
+    let edges = [
+        (
+            Left,
+            pointer.x - screen.left(),
+            moving.left() - available.left(),
+            -motion.x,
+        ),
+        (
+            Right,
+            screen.right() - pointer.x,
+            available.right() - moving.right(),
+            motion.x,
+        ),
+        (
+            Bottom,
+            available.bottom() - pointer.y,
+            available.bottom() - moving.bottom(),
+            motion.y,
+        ),
+    ];
+    let candidates = edges
         .into_iter()
-        .filter(|(_, distance)| *distance <= SNAP_ENTER)
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(edge, _)| edge)
+        .filter_map(|(dock, pointer, edge, motion)| {
+            let active = drag.snap == Some(dock);
+            let threshold = if active { SNAP_EXIT } else { SNAP_ENTER };
+            // 卡片碰边也能触发，但仍要求指针在附近，避免宽卡片横跨窗口时误吸附。
+            let approaching = motion > SNAP_MOVEMENT;
+            let reachable = pointer <= threshold
+                || ((approaching || active)
+                    && pointer <= threshold + SNAP_CARD_REACH
+                    && edge <= 0.0);
+            (reachable && (active || (pointer <= threshold && motion >= 0.0) || approaching))
+                .then_some((dock, active, pointer.max(0.0)))
+        });
+    candidates
+        .min_by(|(_, a_active, a_distance), (_, b_active, b_distance)| {
+            b_active
+                .cmp(a_active)
+                .then_with(|| a_distance.total_cmp(b_distance))
+        })
+        .map(|(dock, _, _)| dock)
 }
 
-fn paint_snap_preview(
-    ctx: &egui::Context,
-    available: Rect,
-    dock: BrushPanelPosition,
-    target: Rect,
-) {
-    let zone = match dock {
-        Left => available.with_max_x(target.right() + GRIP),
-        Right => available.with_min_x(target.left() - GRIP),
-        Bottom => available.with_min_y(target.top() - GRIP),
+fn paint_snap_preview(ui: &egui::Ui, available: Rect, target: Rect) {
+    if !ui.is_visible() {
+        return;
     }
-    .intersect(available);
-    let theme = Theme::light();
-    let brand = ui_style::color(theme.palette.brand);
-    // 预览层不接管指针，目标框也不会被拖动中的卡片遮住。
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::new("tool_panel_snap"),
-    ));
-    let mut shadow = ui_style::shadow();
-    shadow.color = brand.gamma_multiply(0.34);
-    painter.add(shadow.as_shape(target, 12));
-    painter.rect(
-        zone,
-        12.0,
-        brand.gamma_multiply(0.09),
-        egui::Stroke::new(1.0, brand.gamma_multiply(0.40)),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect(
+    let brand = ui_style::color(Theme::light().palette.brand);
+    // 与卡片在同一层，先画落点，移动中的卡片自然盖在落点上。
+    egui::Painter::new(ui.ctx().clone(), ui.layer_id(), available).rect(
         target,
-        12.0,
-        brand.gamma_multiply(0.27),
-        egui::Stroke::new(2.0, brand),
+        ui_style::frame().corner_radius,
+        brand.gamma_multiply(0.09),
+        egui::Stroke::new(1.0, brand.gamma_multiply(0.35)),
         egui::StrokeKind::Inside,
     );
 
     use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
     record(
-        ctx,
+        ui.ctx(),
         LayoutNode::new("tool_panel_snap_target", NodeKind::LayoutControl, target),
     );
 }

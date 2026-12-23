@@ -1349,15 +1349,17 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
     let frame = |app: &mut LineToIoApp, events| workspace_frame_at_size(&ctx, app, small, events);
     let label = |app: &mut LineToIoApp, name: &str| {
         let output = frame(app, vec![]);
+        let mut clipped = None;
         let pos = output.shapes.iter().find_map(|item| match &item.shape {
             egui::Shape::Text(t) if t.galley.text() == name => {
                 let rect = t.galley.rect.translate(t.pos.to_vec2());
+                clipped = Some((rect, item.clip_rect));
                 item.clip_rect.contains_rect(rect).then_some(rect.center())
             }
             _ => None,
         });
         output.drop_without_applying_deltas();
-        pos.ok_or_else(|| format!("画笔卡片未完整显示 {name}"))
+        pos.ok_or_else(|| format!("画笔卡片未完整显示 {name}: {clipped:?}"))
     };
     let gesture = |app: &mut LineToIoApp, from, to| {
         for (pos, pressed) in [(from, Some(true)), (to, None), (to, Some(false))] {
@@ -1415,7 +1417,7 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             Right => assert!(panel.right() > small.x - 20.0),
             Bottom => {
                 assert!((panel.center().x - small.x / 2.0).abs() < 1.0, "{panel:?}");
-                assert!(panel.height() < 122.0, "{panel:?}");
+                assert!(panel.height() < 160.0, "{panel:?}");
                 let headings = ["笔型", "笔宽", "笔迹颜色", "不透明度"];
                 let baseline = label(&mut app, headings[0])?.y;
                 for heading in headings {
@@ -1473,29 +1475,47 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             "调整卡片和操作浮层时不能误落笔"
         );
         if position == Bottom {
-            let before = label(&mut app, "运笔与填充");
-            frame(
-                &mut app,
-                vec![
-                    Event::PointerMoved(panel.center()),
-                    Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(-160.0, 0.0),
-                        modifiers: Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                    },
-                ],
-            )
-            .drop_without_applying_deltas();
-            for _ in 0..4 {
-                frame(&mut app, vec![]).drop_without_applying_deltas();
+            let preset = label(&mut app, "粗")?;
+            gesture(&mut app, preset, preset);
+            assert_eq!(
+                app.canvas.new_style.stroke_width,
+                lineto_io::settings::DEFAULT_STROKE_SHORTCUTS[2],
+            );
+            let advanced = label(&mut app, "运笔与填充")?;
+            gesture(&mut app, advanced, advanced);
+            assert!(
+                crate::style_editor::brush_popup_open(&ctx),
+                "运笔面板没有展开: {advanced:?}, {panel:?}"
+            );
+            let scroll_advanced = |app: &mut LineToIoApp| -> Result<(), String> {
+                let popup = ctx
+                    .memory(|m| m.area_rect(egui::Id::new("brush_advanced_popup")))
+                    .ok_or("找不到运笔面板")?;
+                frame(
+                    app,
+                    vec![
+                        Event::PointerMoved(popup.center()),
+                        Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, -160.0),
+                            modifiers: Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                        },
+                    ],
+                )
+                .drop_without_applying_deltas();
+                for _ in 0..4 {
+                    frame(app, vec![]).drop_without_applying_deltas();
+                }
+                Ok(())
+            };
+            if label(&mut app, "纯色").is_err() {
+                scroll_advanced(&mut app)?;
             }
-            let after = label(&mut app, "运笔与填充")?;
-            assert!(before.is_err() || before.is_ok_and(|point| point.x - after.x > 30.0));
-            gesture(&mut app, after, after);
             let fill = label(&mut app, "纯色")?;
             assert_popup(fill);
             gesture(&mut app, fill, fill);
+            scroll_advanced(&mut app)?;
             let fill_id = crate::color_picker::brush_swatch_id("填充色");
             let swatch = ctx
                 .read_response(fill_id.with("trigger"))
@@ -1522,7 +1542,7 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
     }
     let panel = app.canvas.controls.panel;
     assert!((panel.center().x - wide_screen.x / 2.0).abs() < 1.0);
-    assert!(panel.width() < 720.0 && panel.height() < 112.0, "{panel:?}");
+    assert!(panel.width() < 640.0 && panel.height() < 160.0, "{panel:?}");
     Ok(())
 }
 
@@ -1573,17 +1593,19 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     assert!(pen.height() < 440.0, "画笔折叠时留白过多：{pen:?}");
     let start = header(&app, "brush_properties");
     frame(&mut app, start, Some(true));
-    frame(&mut app, pos2(1070.0, 400.0), None);
-    assert!(snap_target().is_none(), "离边缘 30 点时不应吸附");
+    frame(&mut app, pos2(960.0, 400.0), None);
+    assert!(snap_target().is_none(), "卡片仍在画布内侧时不应吸附");
+    frame(&mut app, pos2(1050.0, 400.0), None);
+    assert!(snap_target().is_some(), "右侧吸附不应要求鼠标贴住窗口边缘");
     frame(&mut app, pos2(1078.0, 400.0), None);
     let right = snap_target().ok_or("靠近右边后没有显示吸附预览")?;
     assert!(right.right() > 1080.0);
     frame(&mut app, pos2(1078.0, 710.0), None);
     assert_eq!(snap_target(), Some(right), "角落不应来回切换");
-    frame(&mut app, pos2(1038.0, 710.0), None);
+    frame(&mut app, pos2(945.0, 710.0), None);
     let bottom = snap_target().ok_or("离开右侧后应切换到底边")?;
     assert!((bottom.center().x - screen.x / 2.0).abs() < 1.0);
-    frame(&mut app, pos2(600.0, 600.0), None);
+    frame(&mut app, pos2(600.0, 455.0), None);
     assert!(snap_target().is_none(), "离开吸附距离以后预览应消失");
     let middle = pos2(500.0, 300.0);
     frame(&mut app, middle, None);
@@ -1597,14 +1619,18 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     );
 
     let start = header(&app, "brush_properties");
-    let bottom_edge = pos2(600.0, app.canvas.controls.zoom.top() - 18.0);
+    let bottom_edge = pos2(600.0, app.canvas.controls.zoom.top() - 64.0);
     frame(&mut app, start, Some(true));
     frame(&mut app, bottom_edge, None);
     let preview = snap_target().ok_or("缺少横向卡片落点")?;
+    let grip = app.canvas.controls.panel.min + (start - floating.min);
+    assert!(
+        (grip - bottom_edge).length() < 2.0,
+        "{grip:?} / {bottom_edge:?}"
+    );
+    frame(&mut app, bottom_edge + vec2(6.0, -4.0), None);
+    assert_eq!(snap_target(), Some(preview), "吸附范围内移动不应改变落点");
     frame(&mut app, bottom_edge, Some(false));
-    for _ in 0..3 {
-        frame(&mut app, bottom_edge, None);
-    }
     let docked = app.canvas.controls.panel;
     let controls = app.canvas.controls;
     assert!((docked.center().x - screen.x / 2.0).abs() < 1.0);
@@ -1619,6 +1645,7 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     );
     assert!(app.session.doc().is_empty(), "拖动画笔卡片时不能误画");
 
+    frame(&mut app, bottom_edge, None);
     let start = header(&app, "brush_properties");
     let left_edge = pos2(5.0, 390.0);
     frame(&mut app, start, Some(true));
@@ -1691,7 +1718,7 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
             vec2(1100.0, 720.0),
         ),
         (Tool::Connect, "object_properties", vec2(640.0, 400.0)),
-        (Tool::Text, "object_properties", vec2(1100.0, 720.0)),
+        (Tool::Text, "object_properties", vec2(1800.0, 720.0)),
         (Tool::Select, "object_properties", vec2(640.0, 400.0)),
         (Tool::Pen, "brush_properties", vec2(1100.0, 720.0)),
         (Tool::Eraser, "eraser_properties", vec2(640.0, 400.0)),
@@ -1728,23 +1755,27 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
         };
         let rendered_target = |out: &egui::FullOutput| {
             let brand = crate::ui_style::color(lineto_theme::Theme::light().palette.brand);
-            let target = out.shapes.iter().rev().find_map(|item| match &item.shape {
+            let mut previews = out.shapes.iter().filter_map(|item| match &item.shape {
                 egui::Shape::Rect(shape)
-                    if shape.stroke == egui::Stroke::new(2.0, brand)
-                        && shape.fill == brand.gamma_multiply(0.27)
+                    if shape.stroke == egui::Stroke::new(1.0, brand.gamma_multiply(0.35))
+                        && shape.fill == brand.gamma_multiply(0.09)
                         && item.clip_rect.contains_rect(shape.rect) =>
                 {
                     Some(shape.rect)
                 }
                 _ => None,
             });
-            target.filter(|target| {
-                out.shapes.iter().any(|item| {
+            let target = previews.next();
+            assert!(previews.next().is_none(), "{tool:?} 重复绘制了预览");
+            assert!(
+                !out.shapes.iter().any(|item| {
                     matches!(&item.shape, egui::Shape::Rect(shape)
-                    if shape.blur_width > 0.0 && shape.rect.contains(target.center())
-                        && shape.fill == brand.gamma_multiply(0.34))
-                })
-            })
+                    if (shape.fill == brand.gamma_multiply(0.09) && Some(shape.rect) != target)
+                        || shape.fill == brand.gamma_multiply(0.34))
+                }),
+                "{tool:?} 仍绘制了整条边或模糊阴影"
+            );
+            target
         };
         let blank = pos2(size.x / 2.0, size.y / 2.0);
         for _ in 0..3 {
@@ -1764,7 +1795,7 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
         let out = frame(&mut app, right_edge, None);
         let target = rendered_target(&out);
         out.drop_without_applying_deltas();
-        let target = target.ok_or_else(|| format!("{tool:?} 右侧没有画出阴影预览"))?;
+        let target = target.ok_or_else(|| format!("{tool:?} 右侧没有画出落点预览"))?;
         frame(&mut app, right_edge, Some(false)).drop_without_applying_deltas();
         let out = frame(&mut app, right_edge, None);
         assert!(rendered_target(&out).is_none(), "{tool:?} 松手后预览仍在");
@@ -1801,11 +1832,11 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
 
         let start = header()?;
         frame(&mut app, start, Some(true)).drop_without_applying_deltas();
-        let bottom_edge = pos2(size.x * 0.43, floor - 6.0);
+        let bottom_edge = pos2(size.x * 0.43, floor - 36.0);
         let out = frame(&mut app, bottom_edge, None);
         let target = rendered_target(&out);
         out.drop_without_applying_deltas();
-        let target = target.ok_or_else(|| format!("{tool:?} 到缩放栏上方时没有画出底部阴影"))?;
+        let target = target.ok_or_else(|| format!("{tool:?} 到缩放栏上方时没有画出底部预览"))?;
         frame(&mut app, bottom_edge, Some(false)).drop_without_applying_deltas();
         frame(&mut app, bottom_edge, None).drop_without_applying_deltas();
         let landed = app.canvas.controls.panel;

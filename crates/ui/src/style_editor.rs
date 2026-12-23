@@ -230,7 +230,7 @@ impl StyleEditor {
             (PropertyKind::Stroke, None) => (&mut self.brush_panel, PanelKind::Brush),
             _ => {
                 let mut bottom_width = match kind {
-                    PropertyKind::Shape => 612.0,
+                    PropertyKind::Shape => 584.0,
                     PropertyKind::Arrow => 634.0,
                     PropertyKind::Text => 694.0,
                     PropertyKind::Stroke => brush_controls::BOTTOM_PEN_WIDTH,
@@ -304,16 +304,7 @@ impl StyleEditor {
                             layer_change = Some((id, to));
                         }
                     };
-                    ui.push_id(controls_id, |ui| {
-                        if bottom {
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                contents(ui);
-                            });
-                        } else {
-                            contents(ui);
-                        }
-                    });
+                    ui.push_id(controls_id, &mut contents);
                 }
             },
         );

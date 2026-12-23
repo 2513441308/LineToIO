@@ -12,11 +12,16 @@ pub(super) fn property_group<R>(
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     if ui.layout().is_horizontal() {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.set_width(width);
-            contents(ui)
-        })
+        let width = width.min(ui.max_rect().width());
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.set_width(width);
+                contents(ui)
+            },
+        )
         .inner
     } else {
         if ui.min_rect().height() > 0.0 {
@@ -32,7 +37,7 @@ pub(super) fn shape(
     shortcuts: &ShortcutPresets,
     placement: ui_style::BrushPopup,
 ) {
-    property_group(ui, 194.0, |ui| {
+    property_group(ui, 182.0, |ui| {
         color_row_with_placement(
             ui,
             "描边",
@@ -42,10 +47,10 @@ pub(super) fn shape(
             Some(placement),
         )
     });
-    property_group(ui, 172.0, |ui| {
+    property_group(ui, 156.0, |ui| {
         stroke_width(ui, style, &shortcuts.stroke_widths)
     });
-    property_group(ui, 194.0, |ui| {
+    property_group(ui, 182.0, |ui| {
         color_row_with_placement(
             ui,
             "填充",

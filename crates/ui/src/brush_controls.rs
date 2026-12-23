@@ -9,8 +9,7 @@ use lineto_theme::Theme;
 const PEN_WIDTH: std::ops::RangeInclusive<f32> = 0.5..=32.0;
 const STROKE_COLOR: &str = "笔迹颜色";
 const FILL_COLOR: &str = "填充色";
-const BOTTOM_GROUP_GAP: f32 = 10.0;
-pub(super) const BOTTOM_PEN_WIDTH: f32 = 706.0;
+pub(super) const BOTTOM_PEN_WIDTH: f32 = 620.0;
 pub(super) const BOTTOM_ERASER_WIDTH: f32 = 322.0;
 const PEN_KINDS: [(BrushKind, &str); 5] = [
     (BrushKind::Ballpoint, "圆珠笔"),
@@ -79,54 +78,59 @@ pub(super) fn bottom_pen(
     placement: ui_style::BrushPopup,
     allow_laser: bool,
 ) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = BOTTOM_GROUP_GAP;
-        bottom_group(ui, 110.0, "笔型", |ui| {
-            kind_picker(ui, style, allow_laser, Some(placement));
-        });
-        bottom_group(ui, 118.0, "笔宽", |ui| {
-            ui.spacing_mut().slider_width = 52.0;
-            ui.add(
-                egui::Slider::new(&mut style.stroke_width, PEN_WIDTH)
-                    .suffix(" 点")
-                    .max_decimals(1),
-            );
-        });
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.set_width(194.0);
-            controls::color_row_with_placement(
-                ui,
-                STROKE_COLOR,
-                &mut style.stroke,
-                false,
-                &shortcuts.colors,
-                Some(placement),
-            );
-        });
-        bottom_group(ui, 108.0, "不透明度", |ui| {
-            let mut alpha = u16::from(style.stroke[3]) * 100 / 255;
-            ui.spacing_mut().slider_width = 52.0;
-            if ui
-                .add(egui::Slider::new(&mut alpha, 0..=100).suffix("%"))
-                .changed()
-            {
-                style.stroke[3] = (alpha * 255 / 100) as u8;
-            }
-        });
+    let mut preview = egui::Rect::NOTHING;
+    bottom_group(ui, 110.0, "笔型", |ui| {
+        kind_picker(ui, style, allow_laser, Some(placement));
+        preview = ui
+            .allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover())
+            .0;
+    });
+    bottom_group(ui, 146.0, "笔宽", |ui| {
+        ui.spacing_mut().slider_width = 64.0;
+        ui.add_sized(
+            [ui.available_width(), ui_style::CONTROL_HEIGHT],
+            egui::Slider::new(&mut style.stroke_width, PEN_WIDTH)
+                .suffix(" 点")
+                .max_decimals(1),
+        );
         if style.brush.kind != BrushKind::Laser {
-            bottom_group(ui, 100.0, "更多设置", |ui| {
-                bottom_advanced(ui, style, shortcuts, placement);
-            });
+            controls::stroke_presets(ui, &mut style.stroke_width, &shortcuts.stroke_widths);
         }
     });
+    controls::property_group(ui, 176.0, |ui| {
+        controls::color_row_with_placement(
+            ui,
+            STROKE_COLOR,
+            &mut style.stroke,
+            false,
+            &shortcuts.colors,
+            Some(placement),
+        );
+    });
+    bottom_group(ui, 100.0, "不透明度", |ui| {
+        let mut alpha = u16::from(style.stroke[3]) * 100 / 255;
+        ui.spacing_mut().slider_width = 48.0;
+        if ui
+            .add_sized(
+                [ui.available_width(), ui_style::CONTROL_HEIGHT],
+                egui::Slider::new(&mut alpha, 0..=100).suffix("%"),
+            )
+            .changed()
+        {
+            style.stroke[3] = (alpha * 255 / 100) as u8;
+        }
+        if style.brush.kind != BrushKind::Laser {
+            bottom_advanced(ui, style, shortcuts, placement);
+        }
+    });
+    paint_preview(ui, preview, style);
 }
 
-fn bottom_group(ui: &mut egui::Ui, width: f32, label: &str, controls: impl FnOnce(&mut egui::Ui)) {
-    ui.vertical(|ui| {
-        ui.set_width(width);
+fn bottom_group(ui: &mut egui::Ui, width: f32, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    controls::property_group(ui, width, |ui| {
         let theme = Theme::light();
-        let (heading, _) = ui.allocate_exact_size(egui::vec2(width, 18.0), Sense::hover());
+        let (heading, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().text(
             heading.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -134,11 +138,7 @@ fn bottom_group(ui: &mut egui::Ui, width: f32, label: &str, controls: impl FnOnc
             ui_style::font(ui.ctx(), theme.typography.ui_small),
             ui_style::color(theme.palette.text_muted),
         );
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, ui_style::CONTROL_HEIGHT),
-            egui::Layout::left_to_right(egui::Align::Center),
-            controls,
-        );
+        contents(ui);
     });
 }
 
@@ -176,10 +176,13 @@ fn bottom_advanced(
                 .is_some_and(|rect| rect.contains(pos))
         });
     let screen = ctx.content_rect();
-    let (anchor, align, _) = placement.placement(button.rect, screen);
+    let (anchor, mut align, _) = placement.placement(button.rect, screen);
     let frame = ui_style::menu_frame();
     let gap = Theme::light().spacing.sm;
     let width = (screen.width() - frame.total_margin().sum().x - gap * 2.0).clamp(1.0, 226.0);
+    if anchor.left() + width + frame.total_margin().sum().x > screen.right() - gap {
+        align = egui::RectAlign::TOP_END;
+    }
     let popup = egui::Popup::from_response(&button)
         .id(id)
         .open_bool(&mut open)
@@ -218,8 +221,6 @@ fn bottom_advanced(
                             above: Some(anchor.top()),
                         }),
                     );
-                    ui_style::section(ui, "常用笔宽");
-                    controls::stroke_presets(ui, &mut style.stroke_width, &shortcuts.stroke_widths);
                 });
         });
     if was_open
@@ -500,20 +501,17 @@ fn draw_preview(painter: &egui::Painter, rect: egui::Rect, style: &Style) {
 
 pub(super) fn eraser(ui: &mut egui::Ui, radius: &mut f32, bottom: bool) {
     if bottom {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = BOTTOM_GROUP_GAP;
-            bottom_group(ui, 120.0, "擦除范围", |ui| eraser_presets(ui, radius));
-            bottom_group(ui, 110.0, "半径", |ui| {
-                ui.spacing_mut().slider_width = 54.0;
-                ui.add(
-                    egui::Slider::new(radius, brush::MIN_ERASER_RADIUS..=brush::MAX_ERASER_RADIUS)
-                        .suffix(" 点")
-                        .max_decimals(1),
-                );
-            });
-            bottom_group(ui, 50.0, "预览", |ui| {
-                eraser_preview(ui, *radius, 50.0, ui_style::CONTROL_HEIGHT);
-            });
+        bottom_group(ui, 112.0, "擦除范围", |ui| eraser_presets(ui, radius));
+        bottom_group(ui, 100.0, "半径", |ui| {
+            ui.spacing_mut().slider_width = 48.0;
+            ui.add(
+                egui::Slider::new(radius, brush::MIN_ERASER_RADIUS..=brush::MAX_ERASER_RADIUS)
+                    .suffix(" 点")
+                    .max_decimals(1),
+            );
+        });
+        bottom_group(ui, 50.0, "预览", |ui| {
+            eraser_preview(ui, *radius, 50.0, ui_style::CONTROL_HEIGHT);
         });
         return;
     }
