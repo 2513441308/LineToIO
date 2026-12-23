@@ -765,13 +765,17 @@ impl LineToIoApp {
             }
             Action::Undo => self.session.undo(),
             Action::Redo => self.session.redo(),
-            Action::Delete => self.session.execute(lineto_engine::Command::Delete {
-                ids: self.session.selection().ids().to_vec(),
-            }),
-            Action::ToggleLock => self.session.execute(lineto_engine::Command::SetLocked {
-                ids: self.session.selection().ids().to_vec(),
-                locked: !self.selection_is_locked(),
-            }),
+            Action::Delete => {
+                self.session.execute(lineto_engine::Command::Delete {
+                    ids: self.session.selection().ids().to_vec(),
+                });
+            }
+            Action::ToggleLock => {
+                self.session.execute(lineto_engine::Command::SetLocked {
+                    ids: self.session.selection().ids().to_vec(),
+                    locked: !self.selection_is_locked(),
+                });
+            }
             Action::ZoomIn => self.canvas.nudge_zoom(1.25),
             Action::ZoomOut => self.canvas.nudge_zoom(0.8),
             Action::ResetView => self.canvas.reset_view(),

@@ -6,7 +6,7 @@ use lineto_doc::{
     ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, ShapeKind, StrokeStyle,
     Style,
 };
-use lineto_engine::{Command, Session};
+use lineto_engine::{Command, CommandOutcome, Session};
 use lineto_geom::{Point, Rect, Segment};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
@@ -238,9 +238,7 @@ impl InkGesture {
 
 // 每个完成的草稿只提交一条命令。实时平移由 Session 单独合并。
 fn commit_gesture(session: &mut Session, command: Command) -> bool {
-    let before = session.doc_version();
-    session.execute(command);
-    session.doc_version() != before
+    matches!(session.execute(command), CommandOutcome::Applied { .. })
 }
 
 fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, style: &Style) -> bool {
