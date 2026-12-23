@@ -1,18 +1,19 @@
 //! 实体存储。
 //!
-//! 参照 CADCraft 的 copy-on-write 设计：元素按绘制顺序分块存放，克隆只复制指针。
-//! v0.1 元素数量在千级，先采用 `Vec<Element>` 的简单实现，接口保持不变；
-//! 后续需要更大画布时再替换为分块存储，调用方不受影响。
+//! 除尾块外每块固定长度。快照共享图元块和编号索引，写入时只分离受影响的数据。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+const BLOCK: usize = 64;
 
 use crate::{ArrowEndpoint, Element, ElementId, ElementKind};
 
 /// 按绘制顺序保存的元素集合。
 #[derive(Clone, Debug, Default)]
 pub struct ElementStore {
-    items: Vec<Element>,
-    index: HashMap<ElementId, usize>,
+    blocks: Vec<Arc<Vec<Element>>>,
+    index: Arc<HashMap<ElementId, usize>>,
     /// 共享起点的运行时成员关系，只用于当前文档会话，不写入 `.lto`。
     shared_start_arrows: HashSet<ElementId>,
 }
@@ -23,40 +24,47 @@ impl ElementStore {
     }
 
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.index.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.index.is_empty()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Element> {
-        self.items.iter()
+        self.blocks.iter().flat_map(|block| block.iter())
     }
 
     /// 反向迭代：最后绘制的最在上层，命中测试从它开始。
     pub fn iter_rev(&self) -> impl Iterator<Item = &Element> {
-        self.items.iter().rev()
+        self.blocks
+            .iter()
+            .rev()
+            .flat_map(|block| block.iter().rev())
     }
 
     pub fn get(&self, id: ElementId) -> Option<&Element> {
-        self.index.get(&id).and_then(|&i| self.items.get(i))
+        let i = self.position(id)?;
+        Some(&self.blocks[i / BLOCK][i % BLOCK])
     }
 
     pub fn get_mut(&mut self, id: ElementId) -> Option<&mut Element> {
         let i = *self.index.get(&id)?;
-        self.items.get_mut(i)
+        Some(&mut Arc::make_mut(&mut self.blocks[i / BLOCK])[i % BLOCK])
     }
 
     /// 插入或替换元素，保持绘制顺序稳定。
     pub fn insert(&mut self, element: Element) {
         let id = element.id;
-        if let Some(&i) = self.index.get(&id) {
-            self.items[i] = element;
+        if let Some(existing) = self.get_mut(id) {
+            *existing = element;
         } else {
-            let i = self.items.len();
-            self.index.insert(id, i);
-            self.items.push(element);
+            let i = self.len();
+            if i.is_multiple_of(BLOCK) {
+                self.blocks.push(Arc::new(Vec::new()));
+            }
+            Arc::make_mut(&mut self.blocks[i / BLOCK]).push(element);
+            Arc::make_mut(&mut self.index).insert(id, i);
         }
         // 新写入或替换的元素必须重新通过显式登记才能成为共享成员。
         self.shared_start_arrows.remove(&id);
@@ -135,20 +143,43 @@ impl ElementStore {
         if to >= self.len() || from == to {
             return;
         }
-        let item = self.items.remove(from);
-        self.items.insert(to, item);
-        for index in from.min(to)..=from.max(to) {
-            self.index.insert(self.items[index].id, index);
+        let item = Arc::make_mut(&mut self.blocks[from / BLOCK]).remove(from % BLOCK);
+        self.shift_gap(from / BLOCK, to / BLOCK);
+        Arc::make_mut(&mut self.blocks[to / BLOCK]).insert(to % BLOCK, item);
+        self.reindex(from.min(to), from.max(to));
+    }
+
+    // 把缺口移到目标块。每经过一个边界只借用相邻块的一项，保持全局顺序。
+    fn shift_gap(&mut self, from: usize, to: usize) {
+        for i in from..to {
+            let next = Arc::make_mut(&mut self.blocks[i + 1]).remove(0);
+            Arc::make_mut(&mut self.blocks[i]).push(next);
+        }
+        for i in (to..from).rev() {
+            let prev = Arc::make_mut(&mut self.blocks[i]).remove(BLOCK - 1);
+            Arc::make_mut(&mut self.blocks[i + 1]).insert(0, prev);
+        }
+    }
+
+    fn reindex(&mut self, start: usize, end: usize) {
+        let index = Arc::make_mut(&mut self.index);
+        for i in start..=end {
+            index.insert(self.blocks[i / BLOCK][i % BLOCK].id, i);
         }
     }
 
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
-        let i = self.index.remove(&id)?;
-        let removed = self.items.remove(i);
+        let i = self.position(id)?;
+        let removed = Arc::make_mut(&mut self.blocks[i / BLOCK]).remove(i % BLOCK);
+        let last = self.blocks.len() - 1;
+        self.shift_gap(i / BLOCK, last);
+        if self.blocks[last].is_empty() {
+            self.blocks.pop();
+        }
         self.shared_start_arrows.remove(&id);
-        // 重新建立被移除位置之后的索引。
-        for (offset, element) in self.items[i..].iter().enumerate() {
-            self.index.insert(element.id, i + offset);
+        Arc::make_mut(&mut self.index).remove(&id);
+        if i < self.len() {
+            self.reindex(i, self.len() - 1);
         }
         self.retain_valid_shared_members();
         Some(removed)
@@ -169,7 +200,6 @@ impl ElementStore {
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
         let mut bounds = self
-            .items
             .iter()
             .filter_map(|element| self.visible_bounds(element));
         let first = bounds.next()?;
@@ -182,6 +212,71 @@ mod tests {
     use super::*;
     use crate::{Document, ElementKind, ShapeKind, Style};
     use lineto_geom::{Point, Rect};
+
+    #[test]
+    fn block_snapshots_keep_order_and_detach_only_changed_data() {
+        let mut doc = Document::new();
+        let mut ids = Vec::new();
+        for i in 0..=BLOCK * 3 {
+            let id = doc.alloc_id();
+            ids.push(id);
+            doc.add(Element {
+                id,
+                name: i.to_string(),
+                kind: ElementKind::Stroke {
+                    points: vec![Point::new(i as f64, 0.)],
+                },
+                style: Style::default(),
+                locked: false,
+                z: 0,
+            });
+        }
+        let snapshot = doc.clone();
+        let store = doc.elements_mut();
+        if let Some(e) = store.get_mut(ids[BLOCK]) {
+            e.locked = true;
+        }
+        assert!(store.get(ids[BLOCK]).is_some_and(|e| e.locked));
+        assert!(
+            snapshot
+                .elements()
+                .get(ids[BLOCK])
+                .is_some_and(|e| !e.locked)
+        );
+        assert!(Arc::ptr_eq(&store.index, &snapshot.elements().index));
+        for (i, b) in store.blocks.iter().enumerate() {
+            assert_eq!(Arc::ptr_eq(b, &snapshot.elements().blocks[i]), i != 1);
+        }
+        for (a, b) in [
+            (0, BLOCK * 3),
+            (BLOCK * 3, BLOCK - 1),
+            (BLOCK, BLOCK + 1),
+            (BLOCK * 2, 0),
+        ] {
+            let id = ids.remove(a);
+            ids.insert(b, id);
+            store.move_to(id, b);
+            assert!(store.iter().map(|e| e.id).eq(ids.iter().copied()));
+        }
+        while !ids.is_empty() {
+            let id = ids.remove(ids.len() / 3);
+            assert_eq!(store.remove(id).map(|e| e.id), Some(id));
+            assert!(store.iter_rev().map(|e| e.id).eq(ids.iter().rev().copied()));
+            for (i, &id) in ids.iter().enumerate() {
+                assert_eq!(store.position(id), Some(i));
+                assert_eq!(store.get(id).map(|e| e.id), Some(id));
+            }
+        }
+        assert!(store.is_empty());
+        assert!(
+            snapshot
+                .elements()
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e.name == i.to_string())
+        );
+        assert_eq!(snapshot.elements().len(), BLOCK * 3 + 1);
+    }
 
     #[test]
     fn connected_bounds_use_resolved_endpoints_and_follow_shapes() {

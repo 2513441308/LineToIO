@@ -104,6 +104,13 @@ impl Scene {
 
     pub fn with_selection(mut self, selection: &[lineto_doc::ElementId]) -> Display {
         if !selection.is_empty() {
+            // 大选区逐项扫描会使全选重绘退化为平方级。集合只用于查询，层序仍由场景决定。
+            let lookup = (selection.len() > 64).then(|| {
+                selection
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+            });
             for (item, id) in self.display.items.iter_mut().zip(self.ids) {
                 let selected = match item {
                     DisplayItem::Shape(s) => &mut s.selected,
@@ -112,7 +119,9 @@ impl Scene {
                         selected
                     }
                 };
-                *selected = selection.contains(&id);
+                *selected = lookup
+                    .as_ref()
+                    .map_or_else(|| selection.contains(&id), |ids| ids.contains(&id));
             }
         }
         self.display
@@ -197,6 +206,37 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_selection_matches_linear_lookup_without_reordering() {
+        let mut d = Document::new();
+        let mut ids = Vec::new();
+        for i in 0..150 {
+            let id = d.alloc_id();
+            ids.push(id);
+            d.add(lineto_doc::Element {
+                id,
+                name: String::new(),
+                kind: ElementKind::Stroke {
+                    points: vec![Point::new(i as f64, 10.)],
+                },
+                style: Style::default(),
+                locked: false,
+                z: 0,
+            });
+        }
+        let mut selection: Vec<_> = ids.iter().rev().step_by(2).copied().collect();
+        selection.extend([ids[1], d.alloc_id()]);
+        for n in [0, 1, 64, 65, selection.len()] {
+            let list = build(&d, &selection[..n]);
+            assert_eq!(list.items.len(), ids.len());
+            for (item, expected) in list.items.iter().zip(&ids) {
+                assert!(
+                    matches!(item, DisplayItem::Stroke{id,selected,..} if id==expected && *selected==selection[..n].contains(id))
+                );
+            }
+        }
+    }
+
     #[test]
     fn independent_text_is_not_a_shape_and_participates_in_display_bounds() {
         let mut d = Document::new();
