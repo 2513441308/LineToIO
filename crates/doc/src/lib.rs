@@ -14,6 +14,7 @@ mod element;
 mod id;
 mod raster;
 mod store;
+mod stroke;
 
 pub use document::Document;
 pub use element::{
@@ -46,6 +47,7 @@ pub fn webpage_url(input: &str) -> Option<url::Url> {
         .then_some(url)
 }
 pub use store::ElementStore;
+pub use stroke::{stroke_closed, stroke_samples};
 
 mod outline;
 pub use outline::{

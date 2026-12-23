@@ -6,7 +6,7 @@ use lineto_doc::{
     ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, ShapeKind, StrokeStyle,
     Style,
 };
-use lineto_engine::{Command, CommandOutcome, Session};
+use lineto_engine::{Command, CommandOutcome, HitTolerance, Session};
 use lineto_geom::{Point, Rect, Segment};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
@@ -204,14 +204,13 @@ impl InkGesture {
             Self::Eraser { last, hits, radius } => {
                 let sweep = Segment::new(*last, point);
                 *last = point;
-                for element in session.doc().elements().iter().filter(|e| !e.locked) {
-                    if let ElementKind::Stroke { points } = &element.kind
-                        && !hits.contains(&element.id)
-                        && stroke_hit(points, sweep, f64::from(*radius) / zoom, &element.style)
-                    {
-                        hits.insert(element.id);
-                    }
-                }
+                let new_hits = lineto_engine::strokes_in_sweep(
+                    session.doc(),
+                    sweep,
+                    f64::from(*radius) / zoom,
+                    |id| hits.contains(&id),
+                );
+                hits.extend(new_hits);
             }
         }
     }
@@ -239,24 +238,6 @@ impl InkGesture {
 // 每个完成的草稿只提交一条命令。实时平移由 Session 单独合并。
 fn commit_gesture(session: &mut Session, command: Command) -> bool {
     matches!(session.execute(command), CommandOutcome::Applied { .. })
-}
-
-fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, style: &Style) -> bool {
-    if brush::closed(points, style)
-        && style.fill[3] > 0
-        && (brush::contains(points, sweep.start) || brush::contains(points, sweep.end))
-    {
-        return true;
-    }
-    let mut previous = None;
-    let mut hit = false;
-    brush::samples(points, style.brush, |point, pressure| {
-        let (last, last_pressure) = previous.unwrap_or((point, pressure));
-        let radius = f64::from(style.stroke_width * pressure.max(last_pressure)) * 0.5;
-        hit = hit || sweep.distance_to_segment(Segment::new(last, point)) <= tolerance + radius;
-        previous = Some((point, pressure));
-    });
-    hit
 }
 
 impl Default for CanvasView {
@@ -1808,66 +1789,12 @@ impl CanvasView {
         }
     }
 
-    /// 返回命中的元素 id：后画的在上层，从后往前找。
     fn hit_test(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
-        let elements = session.doc().elements();
-        let clips = elements.frame_clips();
-        let p = Point::new(x, y);
-        for element in elements.iter_rev() {
-            if clips.get(&element.id).is_some_and(|clip| !clip.contains(p)) {
-                continue;
-            }
-            match &element.kind {
-                ElementKind::Frame { bounds, .. } => {
-                    let gap = 5.0 / self.zoom;
-                    let edge = bounds.contains(p)
-                        && (x - bounds.min_x < gap
-                            || bounds.max_x - x < gap
-                            || y - bounds.min_y < gap
-                            || bounds.max_y - y < gap);
-                    let title = Rect::new(
-                        bounds.min_x,
-                        bounds.min_y - 22.0 / self.zoom,
-                        bounds.max_x,
-                        bounds.min_y,
-                    );
-                    if edge || title.contains(p) {
-                        return Some(element.id);
-                    }
-                }
-                ElementKind::Stroke { points } => {
-                    let point = Point::new(x, y);
-                    if stroke_hit(
-                        points,
-                        Segment::new(point, point),
-                        4.0 / self.zoom,
-                        &element.style,
-                    ) {
-                        return Some(element.id);
-                    }
-                }
-                ElementKind::Shape { bounds, .. }
-                | ElementKind::Text { bounds, .. }
-                | ElementKind::Webpage { bounds, .. }
-                | ElementKind::Image { bounds, .. } => {
-                    if bounds.contains(lineto_geom::Point::new(x, y)) {
-                        return Some(element.id);
-                    }
-                }
-                ElementKind::Arrow { start, end, .. } => {
-                    let Some(route) = elements.arrow_route_for(element.id, *start, *end) else {
-                        continue;
-                    };
-                    if route.windows(2).any(|p| {
-                        lineto_geom::Segment::new(p[0], p[1]).distance_to_point(Point::new(x, y))
-                            < 6.0 / self.zoom
-                    }) {
-                        return Some(element.id);
-                    }
-                }
-            }
-        }
-        None
+        lineto_engine::hit_test(
+            session.doc(),
+            Point::new(x, y),
+            &HitTolerance::for_zoom(self.zoom),
+        )
     }
 
     /// 网格。参照 Excalidraw 的 `strokeGrid`：

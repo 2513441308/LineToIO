@@ -12,24 +12,7 @@ pub(crate) fn color(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
-pub(crate) fn closed(points: &[Point], style: &Style) -> bool {
-    points.len() >= 4
-        && style.brush.fill != BrushFill::None
-        && style.brush.kind != BrushKind::Laser
-        && points[0].distance(points[points.len() - 1]) <= 6.0
-}
-
-pub(crate) fn contains(points: &[Point], point: Point) -> bool {
-    let mut inside = false;
-    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
-        if (a.y > point.y) != (b.y > point.y)
-            && point.x < a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y)
-        {
-            inside = !inside;
-        }
-    }
-    inside
-}
+pub(crate) use lineto_doc::stroke_closed as closed;
 
 pub(crate) use lineto_render::stroke_samples as samples;
 

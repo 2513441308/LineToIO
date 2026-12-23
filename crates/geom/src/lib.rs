@@ -6,11 +6,15 @@
 #![forbid(unsafe_code)]
 
 mod point;
+mod polygon;
 mod recognition;
 mod rect;
 mod segment;
+mod transform;
 
 pub use point::{Point, Vec2};
+pub use polygon::polygon_contains;
 pub use recognition::{MAX_STROKE_POINTS, OutlineFit, OutlineKind, recognize_outline};
 pub use rect::Rect;
 pub use segment::Segment;
+pub use transform::Transform;

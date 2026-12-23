@@ -10,11 +10,13 @@
 
 mod command;
 mod history;
+mod hit;
 pub mod mermaid;
 mod session;
 mod snap;
 
 pub use command::Command;
 pub use history::History;
+pub use hit::{HitTolerance, hit_test, strokes_in_sweep};
 pub use session::{CommandOutcome, Selection, Session};
 pub use snap::snap_shape_at;
