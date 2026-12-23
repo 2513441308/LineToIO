@@ -1355,6 +1355,7 @@ impl LineToIoApp {
             }
             None => self.layout_warning_shown = None,
         }
+        let before_canvas = self.session.doc_version();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
             .show(ui, |ui| {
@@ -1379,7 +1380,8 @@ impl LineToIoApp {
         if !editing
             && (self.canvas.blank_clicked
                 || (self.canvas.confirm_tool_style_on_blank
-                    && self.toolbar.active != property_tool))
+                    && matches!(property_tool, Tool::Place(_) | Tool::Connect)
+                    && self.session.doc_version() != before_canvas))
         {
             self.style_editor
                 .apply(&mut self.session, &mut self.canvas.new_style);

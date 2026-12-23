@@ -11,6 +11,7 @@ impl CanvasView {
         point: Point,
     ) -> Option<SharedStartResolution> {
         let elements = session.doc().elements();
+        let source = self.snap_shape_at(session, point);
         let radius = 8.0 / self.zoom;
         let mut best = None::<(
             f64,
@@ -22,6 +23,10 @@ impl CanvasView {
             let ElementKind::Arrow { start, end, .. } = element.kind else {
                 continue;
             };
+            // 命中图形时，只复用属于该图形的起点，避免被邻近的自由点或其他图形抢走。
+            if source.is_some_and(|id| start.binding() != Some(id)) {
+                continue;
+            }
             // 先以文档端点粗筛；只有可能命中时才计算绕行路线。
             let Some((actual, _)) = elements.arrow_points_for(element.id, start, end) else {
                 continue;
@@ -68,7 +73,7 @@ impl CanvasView {
         }
         // 从同一源形状内继续拖出箭头时，只复用已共享的固定锚点或自动绑定箭头；
         // 普通未共享 Fixed 箭头不能作为共享依据，也不能被顺带并入共享组。
-        let source_id = self.snap_shape_at(session, point)?;
+        let source_id = source?;
         let mut nearest_shared = None::<(f64, ElementId, ArrowEndpoint, Point)>;
         let mut nearest_bound = None::<(f64, ElementId, ArrowEndpoint, Point)>;
         for element in elements.iter_rev() {

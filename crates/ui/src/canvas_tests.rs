@@ -120,20 +120,161 @@ fn frame_output(
     tool: Tool,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
+    let mut toolbar = Toolbar {
+        active: tool,
+        ..Default::default()
+    };
+    frame_with_toolbar(ctx, view, session, &mut toolbar, events)
+}
+
+fn frame_with_toolbar(
+    ctx: &egui::Context,
+    view: &mut CanvasView,
+    session: &mut Session,
+    toolbar: &mut Toolbar,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let mut output = ctx.run_ui(raw_input(events), |ui| {
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            view.show(
-                ui,
-                session,
-                &mut Toolbar {
-                    active: tool,
-                    ..Default::default()
-                },
-            )
-        });
+        egui::CentralPanel::no_frame().show(ui, |ui| view.show(ui, session, toolbar));
     });
     output.textures_delta.clear();
     output
+}
+
+fn drag_with_toolbar(
+    ctx: &egui::Context,
+    view: &mut CanvasView,
+    session: &mut Session,
+    toolbar: &mut Toolbar,
+    from: Pos2,
+    to: Pos2,
+) {
+    for events in [
+        vec![],
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+    ] {
+        frame_with_toolbar(ctx, view, session, toolbar, events).drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn continuous_connect_keeps_three_arrows_on_one_point_when_source_crosses_targets()
+-> Result<(), String> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(710.0, 124.0, 876.0, 252.0));
+    let targets = [
+        (ShapeKind::Ellipse, Rect::new(344.0, 356.0, 382.0, 493.0)),
+        (ShapeKind::Circle, Rect::new(495.0, 352.0, 626.0, 500.0)),
+        (ShapeKind::Diamond, Rect::new(821.0, 373.0, 988.0, 545.0)),
+    ];
+    let mut target_ids = Vec::new();
+    for (kind, bounds) in targets {
+        session.execute(Command::AddShape {
+            kind,
+            bounds,
+            style: Style::default(),
+        });
+        target_ids.push(session.selection().ids()[0]);
+    }
+    let mut toolbar = Toolbar {
+        active: Tool::Connect,
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for ((x, y), target) in [(718.0, 220.0), (790.0, 188.0), (865.0, 243.0)]
+        .into_iter()
+        .zip(target_ids)
+    {
+        let center = shape_bounds(&session, target).center();
+        drag_with_toolbar(
+            &ctx,
+            &mut view,
+            &mut session,
+            &mut toolbar,
+            egui::pos2(x, y),
+            egui::pos2(center.x as f32, center.y as f32),
+        );
+        assert_eq!(toolbar.active, Tool::Connect, "画完一条箭头仍能继续拉线");
+        ids.push(session.selection().ids()[0]);
+    }
+    assert_eq!(session.doc().elements().len(), 7);
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "矩形在上方")?;
+    let before = route_of(&session, ids[0]).ok_or("移动前路线应可见")?[0];
+    toolbar.active = Tool::Select;
+    drag_with_toolbar(
+        &ctx,
+        &mut view,
+        &mut session,
+        &mut toolbar,
+        egui::pos2(793.0, 188.0),
+        egui::pos2(670.0, 661.0),
+    );
+    assert!(shape_bounds(&session, source).min_y > 545.0);
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "矩形拖到下方")?;
+    let after = route_of(&session, ids[0]).ok_or("移动后路线应可见")?[0];
+    assert!(before.y < after.y);
+    session.undo();
+    assert_shared_arrows_coincident(&view, &session, &ids, source, "撤销移动")?;
+    assert_eq!(
+        route_of(&session, ids[0]).ok_or("撤销后路线应可见")?[0],
+        before
+    );
+    Ok(())
+}
+
+#[test]
+fn continuous_connect_prefers_the_source_shape_over_a_nearby_free_start() -> Result<(), &'static str>
+{
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let source = add_shape_bounds(&mut session, Rect::new(500.0, 100.0, 650.0, 250.0));
+    let left = add_shape_bounds(&mut session, Rect::new(260.0, 330.0, 340.0, 410.0));
+    let right = add_shape_bounds(&mut session, Rect::new(720.0, 330.0, 800.0, 410.0));
+    let free_start = ArrowEndpoint::Free(Point::new(496.0, 165.0));
+    session.execute(Command::AddArrow {
+        start: free_start,
+        end: ArrowEndpoint::Free(Point::new(420.0, 160.0)),
+        style: Style::default(),
+    });
+    let free_arrow = session.selection().ids()[0];
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(source),
+        end: ArrowEndpoint::Bound(left),
+        style: Style::default(),
+    });
+    let first = session.selection().ids()[0];
+    let mut toolbar = Toolbar {
+        active: Tool::Connect,
+        ..Default::default()
+    };
+    drag_with_toolbar(
+        &ctx,
+        &mut view,
+        &mut session,
+        &mut toolbar,
+        egui::pos2(502.0, 165.0),
+        egui::pos2(760.0, 370.0),
+    );
+    let second = session.selection().ids()[0];
+    assert_ne!(first, second);
+    assert_eq!(arrow_endpoints(&session, free_arrow).0, free_start);
+    assert_eq!(
+        arrow_endpoints(&session, second).1,
+        ArrowEndpoint::Bound(right)
+    );
+    for id in [first, second] {
+        assert!(session.doc().elements().arrow_start_is_shared(id));
+    }
+    assert_eq!(
+        route_of(&session, first).ok_or("第一条线应可见")?[0],
+        route_of(&session, second).ok_or("第二条线应可见")?[0],
+    );
+    Ok(())
 }
 
 fn frame(
@@ -2569,7 +2710,7 @@ fn escape_connection_drops_preview_and_keeps_redo() {
 }
 
 #[test]
-fn drag_creation_previews_in_both_directions_then_selects_eight_handles() {
+fn drag_creation_stays_active_and_manual_selection_shows_eight_handles() {
     for zoom in [0.5, 1.0, 2.0] {
         for kind in [
             ShapeKind::Rect,
@@ -2640,19 +2781,16 @@ fn drag_creation_previews_in_both_directions_then_selects_eight_handles() {
                     egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
                 })
                 .drop_without_applying_deltas();
-                assert_eq!(
-                    toolbar.active,
-                    Tool::Select,
-                    "释放后真实工具状态必须切到选择"
-                );
+                assert_eq!(toolbar.active, Tool::Place(kind), "释放后保留绘图工具");
                 let expected = Rect::new(160.0 / zoom, 160.0 / zoom, 360.0 / zoom, 280.0 / zoom);
                 assert_eq!(s.doc().elements().bounds(), Some(expected));
+                toolbar.active = Tool::Select;
                 let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
                     egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
                 });
                 out.textures_delta.clear();
                 let handles=out.shapes.iter().filter(|c|matches!(&c.shape,egui::Shape::Rect(r) if r.rect.size()==egui::Vec2::splat(8.0) && r.stroke.width>0.0)).count();
-                assert_eq!(handles, 8, "创建后立即进入选择状态并显示八点");
+                assert_eq!(handles, 8, "手动切回选择后显示八个手柄");
                 out.drop_without_applying_deltas();
                 s.undo();
                 assert!(s.doc().is_empty());
@@ -2777,7 +2915,7 @@ fn long_creation_is_one_history_step_and_small_drag_has_minimum_size() {
             s.doc().elements().bounds(),
             Some(Rect::new(250.0, 250.0, 282.0, 282.0))
         );
-        assert_eq!(tool.active, Tool::Select);
+        assert_eq!(tool.active, Tool::Place(ShapeKind::Ellipse));
         s.undo();
         assert!(s.doc().is_empty());
     }

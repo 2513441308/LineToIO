@@ -779,7 +779,7 @@ impl CanvasView {
             // 不能依赖某一帧的 widget 响应标志，也不能用后续 hover 位置。
             if !primary_down && let Some(pos) = primary_release {
                 let (x, y) = self.to_doc(f64::from(pos.x - origin.x), f64::from(pos.y - origin.y));
-                self.finish_arrow_drag(session, toolbar, Point::new(x, y));
+                self.finish_arrow_drag(session, toolbar.active, Point::new(x, y));
                 if let Some(draft) = &mut self.resizing {
                     draft.update(x, y);
                 }
@@ -826,7 +826,6 @@ impl CanvasView {
                         bounds: draft.bounds,
                         style: self.new_style.clone(),
                     });
-                    toolbar.active = Tool::Select;
                 }
                 self.placement_moved = false;
                 self.dragging = None;
@@ -907,7 +906,6 @@ impl CanvasView {
                             bounds,
                             style: self.new_style.clone(),
                         });
-                        toolbar.active = Tool::Select;
                     }
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
@@ -1065,14 +1063,13 @@ impl CanvasView {
         }
     }
 
-    fn finish_arrow_drag(&mut self, session: &mut Session, toolbar: &mut Toolbar, pointer: Point) {
+    fn finish_arrow_drag(&mut self, session: &mut Session, tool: Tool, pointer: Point) {
         let shared_update = self.connect_shared_update.take();
         if let Some(start) = self.connecting_from.take() {
             let op = self.connect_op.take().unwrap_or_else(next_op);
-            let before = session.doc_version();
             let mut result = "rejected";
             let mut reason = Some("no_target");
-            if matches!(toolbar.active, Tool::Connect)
+            if matches!(tool, Tool::Connect)
                 && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y, None)
             {
                 if shared_update.is_some()
@@ -1096,7 +1093,6 @@ impl CanvasView {
                         }
                     });
                     if session.doc().elements().len() > count {
-                        toolbar.active = Tool::Select;
                         result = "committed";
                         reason = None;
                     } else {
@@ -1105,11 +1101,10 @@ impl CanvasView {
                 } else {
                     reason = Some("invalid_arrow");
                 }
-            } else if !matches!(toolbar.active, Tool::Connect) {
+            } else if !matches!(tool, Tool::Connect) {
                 reason = Some("tool_changed");
             }
             log_arrow_end(op, "connect", result, reason);
-            let _ = before;
         }
         if let Some(mut draft) = self.arrow_body.take() {
             draft.update(session.doc().elements(), pointer);

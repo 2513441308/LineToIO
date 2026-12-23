@@ -124,11 +124,13 @@ fn real_toolbar_to_drag_create_select_and_resize_workflow() {
             .drop_without_applying_deltas();
         run(&mut app, vec![egui::Event::PointerMoved(b)]).drop_without_applying_deltas();
         run(&mut app, vec![btn(b, false)]).drop_without_applying_deltas();
-        assert_eq!(app.toolbar.active, Tool::Select);
+        assert_eq!(app.toolbar.active, Tool::Place(kind));
         let id = app.session.selection().ids()[0];
         assert!(
             matches!(app.session.doc().elements().get(id).map(|e|&e.kind),Some(lineto_doc::ElementKind::Shape{kind:k,bounds,..}) if *k==kind && *bounds==lineto_geom::Rect::new(300.0,220.0,540.0,380.0))
         );
+        app.execute_action(&ctx, Action::Tool(Tool::Select));
+        run(&mut app, vec![]).drop_without_applying_deltas();
         let end = egui::pos2(600.0, 420.0);
         run(&mut app, vec![egui::Event::PointerMoved(b), btn(b, true)])
             .drop_without_applying_deltas();
@@ -2482,7 +2484,7 @@ fn workspace_circle_rect_connection_commits_at_release_not_later_pointer_positio
             if *a == circle && *b == rect),
         "松手后光标已移回圆，不得覆盖在矩形处的实际松手点"
     );
-    assert_eq!(app.toolbar.active, Tool::Select);
+    assert_eq!(app.toolbar.active, Tool::Connect);
     assert_eq!(app.session.doc().elements().len(), 3);
     app.session.undo();
     assert_eq!(app.session.doc().elements().len(), 2);
@@ -4265,6 +4267,50 @@ colors = [[22, 34, 56, 255]]
     std::fs::remove_file(path)?;
     std::fs::remove_dir(folder)?;
     Ok(())
+}
+
+#[test]
+fn drawing_tools_stay_active_between_workspace_creations() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    for (row, kind) in [ShapeKind::Rect, ShapeKind::Circle, ShapeKind::Diamond]
+        .into_iter()
+        .enumerate()
+    {
+        app.execute_action(&ctx, Action::Tool(Tool::Place(kind)));
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        for (col, x) in [450.0, 750.0].into_iter().enumerate() {
+            workspace_click(&ctx, &mut app, egui::pos2(x, 160.0 + row as f32 * 145.0));
+            assert_eq!(app.toolbar.active, Tool::Place(kind));
+            assert_eq!(app.session.doc().elements().len(), row * 2 + col + 1);
+            assert!(matches!(
+                app.session.doc().elements().iter().last().map(|e| &e.kind),
+                Some(lineto_doc::ElementKind::Shape { kind: actual, .. }) if *actual == kind
+            ));
+        }
+    }
+    app.execute_action(&ctx, Action::Tool(Tool::Text));
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    for (index, x) in [450.0, 750.0].into_iter().enumerate() {
+        workspace_click(&ctx, &mut app, egui::pos2(x, 620.0));
+        assert!(app.canvas.text_editor.is_open());
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text(format!("文字{}", index + 1))],
+        )
+        .drop_without_applying_deltas();
+        workspace_click(&ctx, &mut app, egui::pos2(960.0, 540.0));
+        assert!(!app.canvas.text_editor.is_open());
+        assert_eq!(app.toolbar.active, Tool::Text);
+        assert_eq!(app.session.doc().elements().len(), 7 + index);
+    }
+    app.execute_action(&ctx, Action::Tool(Tool::Select));
+    assert_eq!(app.toolbar.active, Tool::Select);
 }
 
 #[test]
