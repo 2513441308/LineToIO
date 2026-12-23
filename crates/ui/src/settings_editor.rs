@@ -2,9 +2,10 @@
 use crate::{toolbar::shape_label, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_io::settings::{
-    CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign, LineType, MAX_SHORTCUTS,
-    PASTE_OFFSET_RANGE, Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE, SNAP_RANGE, STROKE_RANGE,
-    SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, ToolKeys, VerticalTextAlign, ZOOM_RANGE,
+    BrushPanelPosition, CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign,
+    LineType, MAX_SHORTCUTS, PASTE_OFFSET_RANGE, Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE,
+    SNAP_RANGE, STROKE_RANGE, SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, ToolKeys,
+    VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -206,29 +207,6 @@ impl SettingsEditor {
         ui.spacing_mut().item_spacing = egui::vec2(theme.spacing.sm, theme.spacing.sm);
         ui.label(egui::RichText::new("设置").heading().strong());
         ui.add_space(theme.spacing.xs);
-        ui.horizontal(|ui| {
-            let pages = [
-                (Page::Canvas, "画布"),
-                (Page::Shapes, "图形"),
-                (Page::Arrows, "箭头"),
-                (Page::Text, "文字与字体"),
-                (Page::ToolKeys, "快捷键"),
-                (Page::Shortcuts, "快捷预设"),
-            ];
-            let width = ui_style::column_width(ui, pages.len());
-            for (page, name) in pages {
-                if ui_style::button(
-                    ui,
-                    name,
-                    self.page == page,
-                    egui::vec2(width, ui_style::CONTROL_HEIGHT),
-                )
-                .clicked()
-                {
-                    self.page = page;
-                }
-            }
-        });
         ui.separator();
         let normal = ui_style::color(theme.palette.text_muted);
         let error = ui.visuals().error_fg_color;
@@ -236,7 +214,8 @@ impl SettingsEditor {
             Some(Ok(message)) => Some((*message, normal)),
             Some(Err(message)) => Some((message.as_str(), error)),
             None => self.load_error.as_deref().map(|message| (message, error)),
-        };
+        }
+        .map(|(message, color)| (message.to_owned(), color));
         let used = ui.cursor().top() - ui.min_rect().top();
         let gap = ui.spacing().item_spacing.x;
         let files_width = form_button_width(ui, "从文件重新加载");
@@ -247,12 +226,80 @@ impl SettingsEditor {
             footer += ui_style::CONTROL_HEIGHT + theme.spacing.sm;
         }
         let body_height = (height - used - footer).max(ui_style::CONTROL_HEIGHT);
+        let (body, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), body_height),
+            egui::Sense::hover(),
+        );
+        let nav_width = (body.width() * 0.24).clamp(88.0, 132.0);
+        let navigation = body.with_max_x(body.left() + nav_width);
+        let divider_x = navigation.right() + gap;
+        ui.painter().vline(
+            divider_x,
+            body.y_range(),
+            egui::Stroke::new(1.0, ui_style::color(theme.palette.border)),
+        );
+        let child_at = |ui: &mut egui::Ui, id, rect| {
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+            child.set_clip_rect(child.clip_rect().intersect(rect));
+            child
+        };
+        self.navigation(&mut child_at(ui, "navigation", navigation), body_height);
+        self.show_page(
+            &mut child_at(ui, "page", body.with_min_x(divider_x + gap)),
+            body_height,
+            notice,
+        );
+        ui.separator();
+        let files_width = files_width.min(ui_style::column_width(ui, 3));
+        if split_footer {
+            ui.horizontal(|ui| self.file_actions(ui, files_width));
+            return ui.horizontal(|ui| self.editor_actions(ui)).inner;
+        }
+        ui.horizontal(|ui| {
+            self.file_actions(ui, files_width);
+            self.editor_actions(ui)
+        })
+        .inner
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui, height: f32) {
+        let theme = Theme::light();
+        egui::ScrollArea::vertical()
+            .id_salt("settings_navigation")
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = theme.spacing.xs;
+                for (page, name) in [
+                    (Page::Canvas, "画布"),
+                    (Page::Shapes, "图形"),
+                    (Page::Arrows, "箭头"),
+                    (Page::Text, "文字与字体"),
+                    (Page::ToolKeys, "快捷键"),
+                    (Page::Shortcuts, "快捷预设"),
+                ] {
+                    let size = egui::vec2(ui.available_width(), ui_style::CONTROL_HEIGHT);
+                    if ui_style::button(ui, name, self.page == page, size).clicked() {
+                        self.page = page;
+                    }
+                }
+            });
+    }
+
+    fn show_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        body_height: f32,
+        notice: Option<(String, egui::Color32)>,
+    ) {
+        let theme = Theme::light();
+        let width = (ui.available_width() - ui_style::scroll_bar_width(ui.ctx())).max(1.0);
         egui::ScrollArea::vertical()
             .id_salt(("settings_body", self.page as u8))
             .max_height(body_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width(width);
                 if let Some((message, color)) = notice {
                     ui.add(
                         egui::Label::new(egui::RichText::new(message).small().color(color)).wrap(),
@@ -263,6 +310,16 @@ impl SettingsEditor {
                     Page::Canvas => {
                         ui_style::section(ui, "画布交互");
                         let canvas = &mut self.draft.canvas;
+                        choices(
+                            ui,
+                            "画笔卡片位置",
+                            &mut canvas.brush_panel_position,
+                            [
+                                (BrushPanelPosition::Left, "左侧"),
+                                (BrushPanelPosition::Right, "右侧"),
+                                (BrushPanelPosition::Bottom, "底部"),
+                            ],
+                        );
                         choices(
                             ui,
                             "网格显示",
@@ -455,17 +512,6 @@ impl SettingsEditor {
                     }
                 }
             });
-        ui.separator();
-        let files_width = files_width.min(ui_style::column_width(ui, 3));
-        if split_footer {
-            ui.horizontal(|ui| self.file_actions(ui, files_width));
-            return ui.horizontal(|ui| self.editor_actions(ui)).inner;
-        }
-        ui.horizontal(|ui| {
-            self.file_actions(ui, files_width);
-            self.editor_actions(ui)
-        })
-        .inner
     }
 }
 

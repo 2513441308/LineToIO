@@ -1337,6 +1337,164 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(), String> {
+    use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+    use lineto_io::settings::BrushPanelPosition::{Bottom, Left, Right};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    app.toolbar.active = Tool::Pen;
+    let small = vec2(640.0, 400.0);
+    let frame = |app: &mut LineToIoApp, events| workspace_frame_at_size(&ctx, app, small, events);
+    let label = |app: &mut LineToIoApp, name: &str| {
+        let output = frame(app, vec![]);
+        let pos = output.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                item.clip_rect.contains_rect(rect).then_some(rect.center())
+            }
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        pos.ok_or_else(|| format!("画笔卡片未完整显示 {name}"))
+    };
+    let gesture = |app: &mut LineToIoApp, from, to| {
+        for (pos, pressed) in [(from, Some(true)), (to, None), (to, Some(false))] {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            frame(app, events).drop_without_applying_deltas();
+        }
+        frame(app, vec![]).drop_without_applying_deltas();
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let slim = app.canvas.controls.panel;
+    assert!((slim.width() - 144.0).abs() < 1.0, "{slim:?}");
+    let grip = pos2(slim.right() - 5.0, slim.center().y);
+    gesture(&mut app, grip, grip + vec2(32.0, 0.0));
+    let resized = app.canvas.controls.panel;
+    assert!(
+        (resized.width() - slim.width() - 32.0).abs() < 1.0,
+        "{resized:?}"
+    );
+    let wide_button = label(&mut app, "宽版")?;
+    gesture(&mut app, wide_button, wide_button);
+    let wide = app.canvas.controls.panel;
+    assert!((wide.width() - 248.0).abs() < 1.0, "{wide:?}");
+    let slim_button = label(&mut app, "细长")?;
+    gesture(&mut app, slim_button, slim_button);
+    assert!((app.canvas.controls.panel.width() - resized.width()).abs() < 0.5);
+    let corner = resized.right_bottom() - vec2(5.0, 5.0);
+    gesture(&mut app, corner, corner + vec2(20.0, -25.0));
+    let smaller = app.canvas.controls.panel;
+    assert!(
+        (smaller.width() - resized.width() - 20.0).abs() < 1.0,
+        "{smaller:?} / {resized:?}"
+    );
+    assert!((smaller.height() - resized.height() + 25.0).abs() < 1.0);
+
+    for position in [Right, Bottom, Left] {
+        app.preferences.canvas.brush_panel_position = position;
+        for _ in 0..3 {
+            frame(&mut app, vec![]).drop_without_applying_deltas();
+        }
+        let controls = app.canvas.controls;
+        let panel = controls.panel;
+        assert!(Rect::from_min_size(egui::Pos2::ZERO, small).contains_rect(panel));
+        assert!(panel.bottom() < controls.zoom.top().min(controls.history.top()));
+        match position {
+            Right => assert!(panel.right() > small.x - 20.0),
+            Bottom => {
+                assert!((panel.center().x - small.x / 2.0).abs() < 1.0, "{panel:?}");
+                assert!((label(&mut app, "圆珠笔")?.y - label(&mut app, "笔宽")?.y).abs() < 22.0);
+            }
+            Left => assert!(panel.left() < 20.0),
+        }
+        let picker = label(&mut app, "圆珠笔")?;
+        gesture(&mut app, picker, picker);
+        let option = label(&mut app, "荧光笔")?;
+        let assert_popup = |point: egui::Pos2| match position {
+            Right => assert!(point.x < panel.left(), "{point:?}, {panel:?}"),
+            Bottom => assert!(point.y < panel.top(), "{point:?}, {panel:?}"),
+            Left => assert!(point.x > panel.right(), "{point:?}, {panel:?}"),
+        };
+        assert_popup(option);
+        gesture(&mut app, panel.center(), panel.center());
+        let color = crate::color_picker::brush_swatch_id("笔迹颜色");
+        if position != Bottom {
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(panel.center()),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -150.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+            for _ in 0..4 {
+                frame(&mut app, vec![]).drop_without_applying_deltas();
+            }
+        }
+        let trigger = ctx
+            .read_response(color.with("trigger"))
+            .ok_or("找不到色盘入口")?;
+        let swatch = trigger.rect.center();
+        gesture(&mut app, swatch, swatch);
+        assert!(
+            egui::Popup::is_id_open(&ctx, color),
+            "{position:?}, {swatch:?}, {panel:?}, {:?}",
+            trigger.interact_rect
+        );
+        assert_popup(label(&mut app, "R")?);
+        let blank = pos2(if position == Left { 600.0 } else { 35.0 }, 95.0);
+        gesture(&mut app, blank, blank);
+        assert!(!egui::Popup::is_id_open(&ctx, color), "{position:?}");
+        assert!(
+            app.session.doc().is_empty(),
+            "调整卡片和操作浮层时不能误落笔"
+        );
+        if position == Bottom {
+            let before = label(&mut app, "运笔与填充");
+            frame(
+                &mut app,
+                vec![
+                    Event::PointerMoved(panel.center()),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(-160.0, 0.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+            for _ in 0..4 {
+                frame(&mut app, vec![]).drop_without_applying_deltas();
+            }
+            let after = label(&mut app, "运笔与填充")?;
+            assert!(before.is_err() || before.is_ok_and(|point| point.x - after.x > 30.0));
+        }
+    }
+    let wide_screen = vec2(2560.0, 1056.0);
+    workspace_frame_at_size(&ctx, &mut app, wide_screen, vec![]).drop_without_applying_deltas();
+    assert!((app.canvas.controls.panel.width() - smaller.width()).abs() < 1.0);
+    Ok(())
+}
+
+#[test]
 fn layer_buttons_move_the_selected_object_and_survive_reopen()
 -> Result<(), Box<dyn std::error::Error>> {
     let ctx = egui::Context::default();
@@ -4335,6 +4493,7 @@ fn responsive_card_tracks_workspace_and_top_blank_accepts_press() {
 fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::ArrowHead;
+    use lineto_io::settings::BrushPanelPosition;
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.tmp")
         .join(format!("settings-ui-{}", std::process::id()));
@@ -4394,6 +4553,7 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
         }
     };
     let save_position = small_label(&mut app, "保存设置")?;
+    let mut navigation = Vec::new();
     for (page, field) in [
         ("画布", "网格间距"),
         ("箭头", "箭头头型"),
@@ -4403,13 +4563,18 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
         ("图形", "描边颜色"),
     ] {
         let tab = small_label(&mut app, page)?;
+        navigation.push(tab);
         small_click(&mut app, tab);
-        small_label(&mut app, field)?;
+        assert!(small_label(&mut app, field)?.x > tab.x);
         let save = small_label(&mut app, "保存设置")?;
         assert!(
             save.distance(save_position) < 1.0,
             "{page}：保存按钮从 {save_position:?} 移到 {save:?}"
         );
+    }
+    for pair in navigation.windows(2) {
+        assert!((pair[0].x - pair[1].x).abs() < 1.0);
+        assert!((pair[0].y - pair[1].y).abs() >= crate::ui_style::CONTROL_HEIGHT);
     }
     small_label(&mut app, "配置版本 999 不受支持，当前支持版本 1。")?;
     small_click(&mut app, egui::pos2(2.0, 2.0));
@@ -4497,11 +4662,23 @@ colors = [[22, 34, 56, 255]]
     )
     .drop_without_applying_deltas();
     assert_eq!(app.toolbar.active, Tool::Select, "输入时不能切换工具");
+    let canvas_tab = small_label(&mut app, "画布")?;
+    small_click(&mut app, canvas_tab);
+    let dock_bottom = small_label(&mut app, "底部")?;
+    small_click(&mut app, dock_bottom);
+    assert_eq!(
+        app.preferences.canvas.brush_panel_position,
+        BrushPanelPosition::Left
+    );
     let save = small_label(&mut app, "保存设置")?;
     small_click(&mut app, save);
     assert!(!app.dialogs.is_open());
     let (_, restart) = SettingsEditor::load(Some(path.clone()));
     assert_eq!(restart, app.preferences);
+    assert_eq!(
+        restart.canvas.brush_panel_position,
+        BrushPanelPosition::Bottom
+    );
     assert_eq!(restart.tool_keys.select, 'J');
     let top_tools = ctx
         .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("top_tools_rect")))

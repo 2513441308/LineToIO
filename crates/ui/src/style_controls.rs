@@ -708,6 +708,17 @@ pub(super) fn color_row(
     allow_none: bool,
     colors: &[[u8; 4]],
 ) {
+    color_row_with_placement(ui, name, rgba, allow_none, colors, None);
+}
+
+pub(super) fn color_row_with_placement(
+    ui: &mut egui::Ui,
+    name: &str,
+    rgba: &mut [u8; 4],
+    allow_none: bool,
+    colors: &[[u8; 4]],
+    placement: Option<ui_style::BrushPopup>,
+) {
     ui.push_id(name, |ui| {
         let (header, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(1.0), 18.0),
@@ -733,10 +744,25 @@ pub(super) fn color_row(
             ui_style::font(ui.ctx(), lineto_theme::Theme::light().typography.ui_small),
             muted,
         );
-        for (row, colors) in colors.chunks(5).enumerate() {
+        let columns = if placement.is_some() {
+            ((ui.available_width() + ui.spacing().item_spacing.x)
+                / (28.0 + ui.spacing().item_spacing.x))
+                .floor()
+                .clamp(2.0, 6.0) as usize
+        } else {
+            6
+        };
+        // 第一行留一格给自定义色盘。
+        let first = colors.len().min(columns - 1);
+        let rows = std::iter::once(&colors[..first]).chain(colors[first..].chunks(columns - 1));
+        for (row, colors) in rows.enumerate() {
             ui.horizontal(|ui| {
-                let swatch = ui_style::column_width(ui, colors.len() + usize::from(row == 0))
-                    .min(ui_style::CONTROL_HEIGHT);
+                let count = if placement.is_some() {
+                    columns
+                } else {
+                    colors.len() + usize::from(row == 0)
+                };
+                let swatch = ui_style::column_width(ui, count).min(ui_style::CONTROL_HEIGHT);
                 for (column, &value) in colors.iter().enumerate() {
                     let [red, green, blue, alpha] = value;
                     let (r, _) =
@@ -771,12 +797,9 @@ pub(super) fn color_row(
                     }
                 }
                 if row == 0 {
-                    crate::color_picker::swatch(ui, name, rgba, swatch);
+                    crate::color_picker::swatch_with_placement(ui, name, rgba, swatch, placement);
                 }
             });
-        }
-        if colors.is_empty() {
-            crate::color_picker::swatch(ui, name, rgba, ui_style::CONTROL_HEIGHT);
         }
         if allow_none
             && ui_style::button(

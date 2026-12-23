@@ -129,7 +129,7 @@ fn opening_a_missing_file_reports_an_error() {
 #[test]
 fn settings_round_trip_protects_invalid_and_externally_changed_files()
 -> Result<(), Box<dyn std::error::Error>> {
-    use lineto_io::settings::{Preferences, SettingsFile};
+    use lineto_io::settings::{BrushPanelPosition, Preferences, SettingsFile};
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.tmp")
         .join(format!("settings-io-{}", std::process::id()));
@@ -145,8 +145,10 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     assert_eq!(parsed.shortcuts, Preferences::default().shortcuts);
     assert_eq!(parsed.canvas.grid_spacing, 24.0);
     assert_eq!(parsed.canvas.snap_radius, 0.0);
+    assert_eq!(parsed.canvas.brush_panel_position, BrushPanelPosition::Left);
     assert_eq!(parsed.arrows, Preferences::default().arrows);
     let mut parsed = parsed;
+    parsed.canvas.brush_panel_position = BrushPanelPosition::Right;
     parsed.tool_keys.arrow = '3';
     parsed.tool_keys.pen = Some('G');
     parsed.tool_keys.eraser = Some('8');

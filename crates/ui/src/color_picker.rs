@@ -3,7 +3,31 @@ use crate::ui_style;
 use egui::{Color32, Rect, Response, Sense, Stroke, Vec2};
 
 pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], size: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    swatch_with_placement(ui, name, rgba, size, None)
+}
+
+pub(super) fn swatch_with_placement(
+    ui: &mut egui::Ui,
+    name: &str,
+    rgba: &mut [u8; 4],
+    size: f32,
+    placement: Option<ui_style::BrushPopup>,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::splat(size),
+        if placement.is_some() {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
+    );
+    let response = if placement.is_some() {
+        ui.interact(rect, brush_swatch_id(name).with("trigger"), Sense::click())
+    } else {
+        response
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
     checker(ui.painter(), rect.shrink(2.0));
     ui.painter()
         .rect_filled(rect.shrink(2.0), 5.0, ui_style::color(*rgba));
@@ -20,6 +44,39 @@ pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], size: f3
     let gap = ui.spacing().item_spacing.x;
     let screen = ui.ctx().content_rect();
     let margin = ui_style::frame().total_margin();
+    if let Some(placement) = placement {
+        let id = brush_swatch_id(name);
+        if !ui.is_rect_visible(rect) {
+            egui::Popup::close_id(ui.ctx(), id);
+            return response;
+        }
+        let (anchor, align, space) = placement.placement(rect, screen);
+        let width = (space - gap - margin.sum().x).clamp(1.0, 224.0);
+        let top_space = if placement.position == lineto_io::settings::BrushPanelPosition::Bottom {
+            placement.panel.top() - screen.top() - gap
+        } else {
+            screen.height()
+        };
+        egui::Popup::from_toggle_button_response(&response)
+            .id(id)
+            .anchor(anchor)
+            .align(align)
+            .align_alternatives(&[])
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(ui_style::frame())
+            .width(width)
+            .gap(gap)
+            .show(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height((top_space - margin.sum().y).max(32.0))
+                    .show(ui, |ui| {
+                        ui.set_width((width - ui_style::scroll_bar_width(ui.ctx())).max(1.0));
+                        ui.strong(name);
+                        show(ui, rgba);
+                    });
+            });
+        return response;
+    }
     let remaining = screen.right() - response.rect.right() - gap - margin.left - margin.right;
     let width = ui.max_rect().width().min(remaining).max(1.0);
     egui::Popup::from_toggle_button_response(&response)
@@ -35,6 +92,10 @@ pub(super) fn swatch(ui: &mut egui::Ui, name: &str, rgba: &mut [u8; 4], size: f3
             show(ui, rgba);
         });
     response
+}
+
+pub(super) fn brush_swatch_id(name: &str) -> egui::Id {
+    egui::Id::new(("brush_color_popup", name))
 }
 fn checker(p: &egui::Painter, rect: Rect) {
     p.rect_filled(rect, 4.0, Color32::WHITE);

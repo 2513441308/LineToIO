@@ -354,7 +354,7 @@ impl LineToIoApp {
         };
         self.canvas.reset_document_view();
         lineto_log::with_op(op, || self.session.load(doc));
-        self.style_editor = Default::default();
+        self.style_editor.reset_document();
         self.file_path = path;
         self.notify(ctx.input(|i| i.time), notice);
         self.log_document_change(event, op, "ok", "applied");
@@ -1388,6 +1388,7 @@ impl LineToIoApp {
             panel: Rect::NOTHING,
         };
         let panel_bounds = controls.property_bounds(&ctx, screen, self.theme.spacing.md);
+        let brush_space = controls.property_space(screen, self.theme.spacing.md);
         let property_tool = self.toolbar.active;
         self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
@@ -1396,8 +1397,7 @@ impl LineToIoApp {
         self.canvas.text_input_blocked = editing;
         let picker = crate::style_editor::font_popup_id();
         let was_open = egui::Popup::is_id_open(&ctx, picker);
-        let brush_picker = crate::style_editor::brush_popup_id();
-        let brush_was_open = egui::Popup::is_id_open(&ctx, brush_picker);
+        let brush_was_open = crate::style_editor::brush_popup_open(&ctx);
         if was_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             egui::Popup::close_id(&ctx, picker);
         }
@@ -1406,6 +1406,8 @@ impl LineToIoApp {
         self.style_editor.show(
             &ctx,
             panel_bounds,
+            brush_space,
+            self.preferences.canvas.brush_panel_position,
             &mut self.session,
             &self.font_choices,
             &self.preferences.shortcuts,
@@ -1428,7 +1430,7 @@ impl LineToIoApp {
         self.canvas.controls = controls;
         self.canvas.overlay_input_blocked = picker_open
             || brush_was_open
-            || egui::Popup::is_id_open(&ctx, brush_picker)
+            || crate::style_editor::brush_popup_open(&ctx)
             || self.pending_document_change.is_some()
             || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
@@ -1450,7 +1452,12 @@ impl LineToIoApp {
         }
         self.canvas.style_preview = self.style_editor.preview();
         use crate::ui_diagnostics::{Region, audit_frame, check_layout};
-        let layout_warning = audit_frame(&ctx, panel_bounds.width()).or_else(|| {
+        let expected_panel_width = if property_tool == Tool::Pen && !editing {
+            brush_space.width()
+        } else {
+            panel_bounds.width()
+        };
+        let layout_warning = audit_frame(&ctx, expected_panel_width).or_else(|| {
             check_layout(
                 &ctx,
                 &[
@@ -1460,7 +1467,7 @@ impl LineToIoApp {
                     (Region::BottomControls, history),
                     (Region::PropertyPanel, controls.panel),
                 ],
-                panel_bounds.width(),
+                expected_panel_width,
             )
         });
         match layout_warning {

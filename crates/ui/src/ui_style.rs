@@ -1,5 +1,6 @@
 //! 全工作区共用的控件与浮层契约，禁止局部混用默认灰底外观。
 use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
+use lineto_io::settings::BrushPanelPosition;
 use lineto_theme::Theme;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 /// 保留每个浮层的独立区域，两个工具组之间的空白仍属于画布。
@@ -28,9 +29,21 @@ impl WorkspaceControls {
     }
 
     /// 每帧按已布局的控件计算可用区域，单位为界面逻辑点。
-    pub fn property_bounds(self, ctx: &egui::Context, screen: Rect, gap: f32) -> Rect {
+    pub fn property_space(self, screen: Rect, gap: f32) -> Rect {
         let top = self.tools.union(self.menu);
         let bottom = self.zoom.union(self.history);
+        let available = screen.shrink(gap);
+        let start = egui::pos2(available.left(), top.bottom() + gap);
+        Rect::from_min_max(
+            start,
+            egui::pos2(
+                available.right().max(start.x),
+                (bottom.top() - gap).max(start.y),
+            ),
+        )
+    }
+
+    pub fn property_bounds(self, ctx: &egui::Context, screen: Rect, gap: f32) -> Rect {
         let style = ctx.style_of(egui::Theme::Light);
         let unit = style.spacing.interact_size.x;
         let margins = frame().total_margin();
@@ -40,15 +53,49 @@ impl WorkspaceControls {
             + scroll_bar_width(ctx)
             + margins.left
             + margins.right;
-        let available = screen.shrink(gap);
+        let available = self.property_space(screen, gap);
         let width = (available.width() / 4.0)
             .clamp(minimum, minimum * 1.5)
             .min(available.width().max(0.0));
-        let start = egui::pos2(available.left(), top.bottom() + gap);
-        Rect::from_min_size(
-            start,
-            Vec2::new(width, (bottom.top() - gap - start.y).max(0.0)),
-        )
+        available.with_max_x(available.left() + width)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BrushPopup {
+    pub position: BrushPanelPosition,
+    pub panel: Rect,
+}
+
+impl BrushPopup {
+    pub fn placement(self, anchor: Rect, screen: Rect) -> (Rect, egui::RectAlign, f32) {
+        use BrushPanelPosition::{Bottom, Left, Right};
+        let align_at_end = anchor.center().y > screen.center().y;
+        match self.position {
+            Left => (
+                anchor.translate(egui::vec2(self.panel.right() - anchor.right(), 0.0)),
+                if align_at_end {
+                    egui::RectAlign::RIGHT_END
+                } else {
+                    egui::RectAlign::RIGHT_START
+                },
+                screen.right() - self.panel.right(),
+            ),
+            Right => (
+                anchor.translate(egui::vec2(self.panel.left() - anchor.left(), 0.0)),
+                if align_at_end {
+                    egui::RectAlign::LEFT_END
+                } else {
+                    egui::RectAlign::LEFT_START
+                },
+                self.panel.left() - screen.left(),
+            ),
+            Bottom => (
+                anchor.translate(egui::vec2(0.0, self.panel.top() - anchor.top())),
+                egui::RectAlign::TOP_START,
+                screen.width(),
+            ),
+        }
     }
 }
 

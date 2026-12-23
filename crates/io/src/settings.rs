@@ -49,6 +49,15 @@ impl Default for Preferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushPanelPosition {
+    #[default]
+    Left,
+    Right,
+    Bottom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CanvasPreferences {
@@ -59,6 +68,7 @@ pub struct CanvasPreferences {
     pub snap_radius: f64,
     /// 文档单位，每次粘贴沿两个轴应用同一偏移。
     pub paste_offset: f64,
+    pub brush_panel_position: BrushPanelPosition,
 }
 
 impl Default for CanvasPreferences {
@@ -69,6 +79,7 @@ impl Default for CanvasPreferences {
             wheel_zoom_speed: 1.0,
             snap_radius: 14.0,
             paste_offset: 16.0,
+            brush_panel_position: BrushPanelPosition::default(),
         }
     }
 }

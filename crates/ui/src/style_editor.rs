@@ -6,6 +6,8 @@ use lineto_doc::{ElementId, FontFamily, Style, TextStyle};
 use property_context::{PropertyContext, PropertyKind};
 #[path = "brush_controls.rs"]
 mod brush_controls;
+#[path = "brush_panel.rs"]
+mod brush_panel;
 #[path = "style_controls.rs"]
 mod controls;
 use lineto_engine::{Command, Session};
@@ -21,15 +23,25 @@ pub(crate) struct StyleEditor {
     requested_font: Option<FontFamily>,
     panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>, bool)>,
     panel_revision: u64,
+    brush_panel: brush_panel::BrushPanel,
 }
 
 pub(crate) fn font_popup_id() -> egui::Id {
     egui::Id::new("property_font_popup")
 }
 
+#[cfg(test)]
 pub(crate) use brush_controls::popup_id as brush_popup_id;
+pub(crate) use brush_controls::popup_open as brush_popup_open;
 
 impl StyleEditor {
+    pub fn reset_document(&mut self) {
+        *self = Self {
+            brush_panel: std::mem::take(&mut self.brush_panel),
+            ..Self::default()
+        };
+    }
+
     #[cfg(test)]
     pub fn sync(&mut self, session: &Session, new_style: Style) {
         self.sync_context(session, &new_style, Tool::Select);
@@ -106,6 +118,8 @@ impl StyleEditor {
         &mut self,
         ctx: &egui::Context,
         bounds: egui::Rect,
+        brush_space: egui::Rect,
+        brush_position: lineto_io::settings::BrushPanelPosition,
         session: &mut Session,
         fonts: &crate::fonts::FontChoices,
         shortcuts: &lineto_io::settings::ShortcutPresets,
@@ -132,7 +146,7 @@ impl StyleEditor {
         if !self.open && !is_editing {
             if self.panel_context.take().is_some() {
                 egui::Popup::close_id(ctx, font_popup_id());
-                egui::Popup::close_id(ctx, brush_popup_id());
+                brush_controls::close_popups(ctx);
             }
             ctx.data_mut(|d| d.remove::<egui::Rect>(rect_id));
             return;
@@ -146,13 +160,26 @@ impl StyleEditor {
         let panel_context = (kind, self.context, target, is_editing);
         if self.panel_context != Some(panel_context) {
             egui::Popup::close_id(ctx, font_popup_id());
-            egui::Popup::close_id(ctx, brush_popup_id());
+            brush_controls::close_popups(ctx);
             self.panel_context = Some(panel_context);
             self.panel_revision = self.panel_revision.wrapping_add(1);
         }
         // 切换对象或重新进入编辑时，上一张卡片的滚动位置和展开状态不再复用。
         let controls_id = (session.document_generation(), self.panel_revision);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
+        if kind == PropertyKind::Stroke && target.is_none() {
+            let rect = self
+                .brush_panel
+                .show(ctx, brush_space, brush_position, style, shortcuts);
+            ctx.data_mut(|d| {
+                if let Some(rect) = rect {
+                    d.insert_temp(rect_id, rect);
+                } else {
+                    d.remove::<egui::Rect>(rect_id);
+                }
+            });
+            return;
+        }
         let title = if is_editing {
             "文字".to_owned()
         } else {
@@ -244,7 +271,7 @@ impl StyleEditor {
                                         selection_style,
                                     ),
                                     PropertyKind::Stroke => {
-                                        brush_controls::pen(ui, style, shortcuts, target.is_none())
+                                        brush_controls::pen(ui, style, shortcuts, false, None)
                                     }
                                     PropertyKind::Eraser => {
                                         brush_controls::eraser(ui, eraser_radius)
