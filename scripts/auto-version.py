@@ -61,7 +61,13 @@ class Automation:
     def initialize(self):
         if not self.state.exists():
             self.save(self.state, {'base': self.git('rev-parse', 'HEAD').strip(),
-                                   'remote': self.git('remote', 'get-url', '--push', 'origin').strip()})
+                                   'remote': self.push_url()})
+
+    def push_url(self):
+        urls = self.git('remote', 'get-url', '--push', '--all', 'origin').splitlines()
+        if len(urls) != 1 or not urls[0].strip():
+            raise RuntimeError('origin 需要有且仅有一个推送地址，暂停自动推送；计数未清零')
+        return urls[0]
 
     def pending(self):
         state = json.loads(self.state.read_text(encoding='utf-8'))
@@ -91,7 +97,7 @@ class Automation:
             print(f'自动同步：当前累计 {count}/2 次提交，暂不推送')
             return
         self.save(self.receipt, report)
-        actual = self.git('remote', 'get-url', '--push', 'origin').strip()
+        actual = self.push_url()
         if actual != state['remote']:
             raise RuntimeError('origin 推送地址已变化，暂停自动推送；计数未清零')
         # 确认查询使用实际推送地址，避免拉取地址不同时读到另一个仓库。

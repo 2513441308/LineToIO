@@ -165,9 +165,7 @@ impl CanvasView {
     ) {
         let local = pointer - origin;
         let (x, y) = self.to_doc(local.x as f64, local.y as f64);
-        if self.connecting_from.is_none()
-            && let Some((_, point, _)) = self.shared_arrow_start(session, Point::new(x, y))
-        {
+        if let Some((_, point, _)) = self.shared_arrow_start(session, Point::new(x, y)) {
             let (x, y) = self.to_screen(point.x, point.y);
             self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
             return;
@@ -177,54 +175,16 @@ impl CanvasView {
         let Some(id) = self.snap_shape_at(session, point) else {
             return;
         };
-        let marker = if let Some(start) = self.connecting_from {
-            elements
-                .arrow_route(start, ArrowEndpoint::Bound(id))
-                .and_then(|route| route.last().copied())
-        } else {
-            elements.fixed_endpoint_at(id, point).and_then(|endpoint| {
-                let ArrowEndpoint::Fixed { target, direction } = endpoint else {
-                    return None;
-                };
-                elements.fixed_endpoint_point(target, direction)
-            })
-        };
-        if let Some(marker) = marker {
+        if let Some(ArrowEndpoint::Fixed { target, direction }) =
+            elements.fixed_endpoint_at(id, point)
+            && let Some(marker) = elements.fixed_endpoint_point(target, direction)
+        {
             let (x, y) = self.to_screen(marker.x, marker.y);
             self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
         }
     }
 
-    pub(super) fn draw_edited_endpoint_snap_marker(
-        &self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        session: &Session,
-    ) {
-        let Some(draft) = self.arrow_edit.as_ref().filter(|draft| draft.valid) else {
-            return;
-        };
-        let (start, end) = draft.endpoints;
-        let editing = if draft.editing_start { start } else { end };
-        if editing.binding().is_none() {
-            return;
-        }
-        if let Some(route) = session
-            .doc()
-            .elements()
-            .arrow_route_for(draft.id, start, end)
-            && let Some(p) = if draft.editing_start {
-                route.first()
-            } else {
-                route.last()
-            }
-        {
-            let (x, y) = self.to_screen(p.x, p.y);
-            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
-        }
-    }
-
-    fn paint_snap_marker(&self, painter: &egui::Painter, center: Pos2) {
+    pub(super) fn paint_snap_marker(&self, painter: &egui::Painter, center: Pos2) {
         let color = color32(self.theme.palette.selection);
         painter.circle_stroke(center, 7.0, Stroke::new(1.5, color));
         painter.circle_filled(center, 2.0, color);
@@ -262,23 +222,21 @@ impl CanvasView {
         painter: &egui::Painter,
         origin: Pos2,
         session: &Session,
+        preview: Option<&Document>,
     ) {
+        let elements = preview.unwrap_or_else(|| session.doc()).elements();
         let Some(e) = session
             .selection()
             .ids()
             .first()
-            .and_then(|id| session.doc().elements().get(*id))
+            .and_then(|id| elements.get(*id))
         else {
             return;
         };
         let ElementKind::Arrow { start, end, .. } = e.kind else {
             return;
         };
-        let (start, end) = self
-            .arrow_preview()
-            .filter(|(id, _)| *id == e.id)
-            .map_or((start, end), |(_, endpoints)| endpoints);
-        let Some(route) = session.doc().elements().arrow_route_for(e.id, start, end) else {
+        let Some(route) = elements.arrow_route_for(e.id, start, end) else {
             return;
         };
         for p in route.first().into_iter().chain(route.last()) {
@@ -290,6 +248,18 @@ impl CanvasView {
                 color32(self.theme.palette.background),
                 Stroke::new(1.5, color32(self.theme.palette.selection)),
             );
+        }
+        if preview.is_some()
+            && let Some(draft) = &self.arrow_edit
+            && draft.id == e.id
+            && let Some(point) = if draft.editing_start {
+                start.binding().and_then(|_| route.first())
+            } else {
+                end.binding().and_then(|_| route.last())
+            }
+        {
+            let (x, y) = self.to_screen(point.x, point.y);
+            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
         }
     }
 }

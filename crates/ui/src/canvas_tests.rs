@@ -45,6 +45,21 @@ fn route_of(session: &Session, id: ElementId) -> Option<Vec<Point>> {
     session.doc().elements().arrow_route_for(id, start, end)
 }
 
+fn assert_painted_arrow_route(output: &egui::FullOutput, route: &[Point]) {
+    let positions: Vec<_> = route
+        .iter()
+        .map(|p| egui::pos2(p.x as f32, p.y as f32))
+        .collect();
+    assert!(
+        output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::LineSegment { points, .. } => points.as_slice() == positions,
+            egui::Shape::Path(path) => path.points == positions,
+            _ => false,
+        }),
+        "预览应画出松手后的路线 {route:?}"
+    );
+}
+
 /// 独立测试预期：按源中心到各目标中心的单位方向平均后投影到源轮廓。
 fn shared_average_point(source: Rect, kind: ShapeKind, targets: &[Point]) -> Option<Point> {
     let center = source.center();
@@ -241,7 +256,7 @@ fn ellipse_paint_uses_both_radii_and_meets_connector() {
         let mut view = CanvasView::new();
         view.zoom = zoom;
         let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
-            view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+            view.draw_elements(ui.painter(), Pos2::ZERO, &session, None);
         });
         // No GPU in this test: acknowledge texture deltas before assertions can unwind.
         output.textures_delta.clear();
@@ -494,7 +509,7 @@ fn transparent_selected_shape_preserves_its_stroke_and_hit_area() {
     let mut view = CanvasView::new();
     assert_eq!(view.hit_test(&session, 170.0, 132.0), Some(id));
     let mut output = ctx.run_ui(raw_input(vec![]), |ui| {
-        view.draw_elements(ui.painter(), Pos2::ZERO, &session)
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session, None)
     });
     output.textures_delta.clear();
     let strokes: Vec<_> = output
@@ -824,16 +839,7 @@ fn rectangle_to_diamond_returns_to_a_direct_route_when_dragged_below() -> Result
     assert_eq!(after.len(), 2, "两图之间有空隙，应直接连线：{after:?}");
     assert_eq!(after, [Point::new(433.0, 364.0), Point::new(433.0, 481.0)]);
     assert_eq!(arrow_endpoints(&s, id), (start, end));
-    let positions = after
-        .iter()
-        .map(|p| egui::pos2(p.x as f32, p.y as f32))
-        .collect::<Vec<_>>();
-    assert!(
-        during.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::LineSegment { points, .. } if points.as_slice() == positions.as_slice()
-        ) || matches!(&shape.shape, egui::Shape::Path(path) if path.points == positions)),
-        "拖动中和松手后应显示同一条直线"
-    );
+    assert_painted_arrow_route(&during, &after);
     during.drop_without_applying_deltas();
     s.undo();
     assert_eq!(visible(&s)?, before);
@@ -1093,15 +1099,36 @@ fn gui_connect_from_existing_shared_start_keeps_new_arrow_in_group() -> Result<(
     );
     let second = session.selection().ids()[0];
     let shared_start = route_of(&session, second).ok_or("第二根箭头应有路线")?[0];
-    drag(
+    let from = egui::pos2(shared_start.x as f32, shared_start.y as f32);
+    let to = egui::pos2(390.0, 295.0);
+    frame(&ctx, &mut view, &mut session, Tool::Connect, vec![]);
+    frame(
+        &ctx,
         &mut view,
         &mut session,
-        egui::pos2(shared_start.x as f32, shared_start.y as f32),
-        egui::pos2(390.0, 295.0),
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    let before = session.doc_version();
+    let during = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    assert_eq!(session.doc_version(), before);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Connect,
+        vec![button(to, false)],
     );
     let third = session.selection().ids()[0];
     let elements = session.doc().elements();
     for id in [first, second, third] {
+        assert_painted_arrow_route(&during, &route_of(&session, id).ok_or("共享箭头应有路线")?);
         assert!(
             elements.arrow_start_is_shared(id),
             "复用共享起点应保持成员身份"
@@ -1111,6 +1138,7 @@ fn gui_connect_from_existing_shared_start_keeps_new_arrow_in_group() -> Result<(
             arrow_endpoints(&session, first).0
         );
     }
+    during.drop_without_applying_deltas();
     session.execute(Command::Translate {
         ids: vec![source],
         dx: 0.0,
@@ -1837,13 +1865,15 @@ fn shared_start_splits_after_active_endpoint_drag_and_remaining_group_stays_shar
         Tool::Select,
         vec![egui::Event::PointerMoved(from), button(from, true)],
     );
-    frame(
+    let before = session.doc_version();
+    let during = frame_output(
         &ctx,
         &mut view,
         &mut session,
         Tool::Select,
         vec![egui::Event::PointerMoved(to)],
     );
+    assert_eq!(session.doc_version(), before);
     frame(
         &ctx,
         &mut view,
@@ -1862,6 +1892,11 @@ fn shared_start_splits_after_active_endpoint_drag_and_remaining_group_stays_shar
     assert!(matches!(split_end, ArrowEndpoint::Free(_)));
     let split_route = route_of(&session, second).ok_or("拆分箭头应有路线")?;
     assert_point_close(split_route[0], initial, "拆分箭头保留原可见起点");
+    assert_painted_arrow_route(&during, &split_route);
+    for id in [first, third] {
+        assert_painted_arrow_route(&during, &route_of(&session, id).ok_or("共享箭头应有路线")?);
+    }
+    during.drop_without_applying_deltas();
 
     let remaining = shared_average_point(
         shape_bounds(&session, source),
@@ -2461,7 +2496,7 @@ fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
         start: (172.0, 204.0),
     });
     let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
-        v.draw_elements(ui.painter(), Pos2::ZERO, &s)
+        v.draw_elements(ui.painter(), Pos2::ZERO, &s, None)
     });
     out.textures_delta.clear();
     assert!(out.shapes.iter().any(|c|matches!(&c.shape,egui::Shape::LineSegment{points,..} if *points==[egui::pos2(172.0,300.0),egui::pos2(172.0,350.0)])));
@@ -3323,7 +3358,7 @@ fn shape_drag_creates_draft_previews_and_keeps_document_and_redo_unchanged() {
     assert!(session.history().can_redo(), "拖动中已有 Redo 不得被清空");
 
     let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
-        view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session, None);
     });
     out.textures_delta.clear();
     let preview_centers: Vec<Pos2> = out
@@ -4259,7 +4294,7 @@ fn arrow_line_width_and_head_size_are_visibly_different() {
     });
     let mut view = CanvasView::new();
     let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
-        view.draw_elements(ui.painter(), Pos2::ZERO, &session);
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session, None);
     });
     out.textures_delta.clear();
     let line_width = out

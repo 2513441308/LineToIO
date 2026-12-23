@@ -104,6 +104,27 @@ class AutoVersionTests(unittest.TestCase):
         self.assertEqual(self.remote_head(), [])
         self.assertEqual(self.auto.sync_receipt(head)['remote_head'], head)
 
+    def test_multiple_push_destinations_block_push_and_keep_pending_commits(self):
+        other = self.remote.with_name('extra.git')
+        subprocess.run(['git', 'init', '--bare', str(other)], check=True, capture_output=True)
+        self.finish('one')
+        self.git('remote', 'set-url', '--push', 'origin', str(self.remote))
+        self.git('remote', 'set-url', '--add', '--push', 'origin', str(other))
+        with self.assertRaisesRegex(RuntimeError, '本地提交已成功，但推送未确认'):
+            self.finish('two')
+        with self.assertRaisesRegex(RuntimeError, '有且仅有一个推送地址'):
+            self.auto.after_commit()
+        head = self.git('rev-parse', 'HEAD').strip()
+        self.assertEqual(self.auto.pending(), 2)
+        self.assertEqual(self.auto.sync_receipt(head)['status'], 'unverified')
+        self.assertEqual(self.git('ls-remote', str(self.remote)).split(), [])
+        self.assertEqual(self.git('ls-remote', str(other)).split(), [])
+        self.git('remote', 'set-url', '--delete', '--push', 'origin', 'extra[.]git$')
+        self.auto.after_commit()
+        self.assertEqual(self.auto.sync_receipt(head)['status'], 'verified')
+        self.assertEqual(self.remote_head()[0], head)
+        self.assertEqual(self.git('ls-remote', str(other)).split(), [])
+
     def test_never_stages_unlisted_files_or_existing_index(self):
         self.change('unrelated', 'keep private')
         self.finish('one')

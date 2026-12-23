@@ -2,7 +2,9 @@
 
 use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 
-use lineto_doc::{ArrowEndpoint, ArrowHead, ElementId, ElementKind, ShapeKind, StrokeStyle, Style};
+use lineto_doc::{
+    ArrowEndpoint, ArrowHead, Document, ElementId, ElementKind, ShapeKind, StrokeStyle, Style,
+};
 use lineto_engine::{Command, Session};
 use lineto_geom::{Point, Rect};
 use lineto_log::{DocVersion, current_op, next_op};
@@ -31,6 +33,12 @@ const MAX_ZOOM: f64 = 10.0;
 const WHEEL_ZOOM_RATE: f64 = 0.0032;
 /// 缩放动画的时间常数（秒）。指数平滑，越小越跟手。
 const ZOOM_TAU: f64 = 0.06;
+
+struct ConnectionPreview {
+    end: ArrowEndpoint,
+    route: Vec<Point>,
+    shared_doc: Option<Document>,
+}
 
 /// 画布的可视状态与交互入口。
 #[derive(Debug)]
@@ -416,7 +424,7 @@ impl CanvasView {
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
-            self.draw_elements(&painter, origin, session);
+            self.draw_elements(&painter, origin, session, None);
             if let Some(bounds) = self.text_editor.bounds() {
                 self.text_editor.paint_suspended(
                     &painter,
@@ -432,7 +440,7 @@ impl CanvasView {
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
-            self.draw_elements(&painter, origin, session);
+            self.draw_elements(&painter, origin, session, None);
             if top_layer_owns_pointer
                 && response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pos) = response.interact_pointer_pos()
@@ -713,9 +721,6 @@ impl CanvasView {
                         self.edited_arrow_endpoint_at(session, Point::new(doc_x, doc_y), draft.id);
                     if let Some(draft) = &mut self.arrow_edit {
                         draft.update(endpoint);
-                        let elements = session.doc().elements();
-                        let (start, end) = draft.endpoints;
-                        draft.valid &= elements.arrow_route_for(draft.id, start, end).is_some();
                     }
                     repaint = true;
                 } else if let Some(draft) = &mut self.arrow_body {
@@ -941,7 +946,23 @@ impl CanvasView {
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
         self.draw_grid(&painter, viewport, origin);
-        self.draw_elements(&painter, origin, session);
+        let connection = pointer_hover.and_then(|pointer| {
+            let local = pointer - origin;
+            let (x, y) = self.to_doc(local.x as f64, local.y as f64);
+            self.connection_preview(session, x, y)
+        });
+        let edited_arrow = self.arrow_preview().and_then(|(id, (start, end))| {
+            session
+                .preview_arrow_change(&Command::SetArrowEndpoints { id, start, end })
+                .ok()
+                .map(|(doc, _)| doc)
+        });
+        let arrow_doc = edited_arrow.as_ref().or_else(|| {
+            connection
+                .as_ref()
+                .and_then(|draft| draft.shared_doc.as_ref())
+        });
+        self.draw_elements(&painter, origin, session, arrow_doc);
         if let Some(draft) = &self.placement {
             crate::shape_paint::paint(
                 &painter,
@@ -967,13 +988,13 @@ impl CanvasView {
         }
         if matches!(toolbar.active, Tool::Select) {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
-            self.draw_arrow_handles(&painter, origin, session);
+            self.draw_arrow_handles(&painter, origin, session, edited_arrow.as_ref());
         }
-        self.draw_connection_preview(&painter, origin, session, pointer_hover);
-        if self.arrow_edit.is_some() {
-            self.draw_edited_endpoint_snap_marker(&painter, origin, session);
+        if let Some(preview) = connection.as_ref() {
+            self.draw_connection_preview(&painter, origin, session, preview);
         } else if matches!(toolbar.active, Tool::Connect)
             && let Some(pointer) = pointer_hover
+            && self.connecting_from.is_none()
         {
             self.draw_snap_marker(&painter, origin, session, pointer);
         }
@@ -1054,7 +1075,9 @@ impl CanvasView {
             if matches!(toolbar.active, Tool::Connect)
                 && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y, None)
             {
-                if session.doc().elements().arrow_route(start, end).is_some() {
+                if shared_update.is_some()
+                    || session.doc().elements().arrow_route(start, end).is_some()
+                {
                     let count = session.doc().elements().len();
                     lineto_log::with_op(op, || {
                         if let Some((existing_id, _)) = shared_update {
@@ -1117,11 +1140,6 @@ impl CanvasView {
             let mut result = "no_change";
             let mut reason = Some("unchanged");
             if draft.valid
-                && session
-                    .doc()
-                    .elements()
-                    .arrow_route_for(draft.id, draft.endpoints.0, draft.endpoints.1)
-                    .is_some()
                 && matches!(session.doc().elements().get(draft.id).map(|e| &e.kind),
                     Some(ElementKind::Arrow { start, end, .. }) if (*start, *end) == draft.original)
             {
@@ -1334,6 +1352,7 @@ impl CanvasView {
             current_op()
                 .or_else(|| self.arrow_edit.as_ref().map(|draft| draft.op))
                 .or_else(|| self.arrow_body.as_ref().map(|draft| draft.op))
+                .or(self.connect_op)
         } else {
             session.last_command_op()
         };
@@ -1369,27 +1388,27 @@ impl CanvasView {
         }
     }
 
-    fn draw_elements(&mut self, painter: &egui::Painter, origin: Pos2, session: &Session) {
-        let preview = self.style_preview.is_some()
+    fn draw_elements(
+        &mut self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        session: &Session,
+        arrow_doc: Option<&Document>,
+    ) {
+        let other_preview = self.style_preview.is_some()
             || self.resizing.is_some()
             || self.shape_drag.is_some()
-            || self.arrow_edit.is_some()
-            || self.arrow_body.is_some()
             || self.text_editor.is_open();
-        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
-        self.draw_elements_inner(painter, origin, session);
-    }
-
-    fn draw_elements_inner(&self, painter: &egui::Painter, origin: Pos2, session: &Session) {
-        let mut preview;
-        let doc = if self.style_preview.is_some()
-            || self.resizing.is_some()
-            || self.shape_drag.is_some()
+        let preview = other_preview
+            || arrow_doc.is_some()
             || self.arrow_edit.is_some()
-            || self.arrow_body.is_some()
-            || self.text_editor.is_open()
-        {
-            preview = session.doc().clone();
+            || self.arrow_body.is_some();
+        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
+
+        let base_doc = arrow_doc.unwrap_or_else(|| session.doc());
+        let mut preview;
+        let doc = if other_preview {
+            preview = base_doc.clone();
             if let Some((id, style)) = &self.style_preview
                 && let Some(e) = preview.elements_mut().get_mut(*id)
             {
@@ -1407,12 +1426,6 @@ impl CanvasView {
             {
                 *bounds = draft.bounds;
             }
-            if let Some((id, endpoints)) = self.arrow_preview()
-                && let Some(e) = preview.elements_mut().get_mut(id)
-                && let ElementKind::Arrow { start, end, .. } = &mut e.kind
-            {
-                (*start, *end) = endpoints;
-            }
             if let Some((id, style)) = self.text_editor.preview()
                 && let Some(e) = preview.elements_mut().get_mut(id)
             {
@@ -1425,7 +1438,7 @@ impl CanvasView {
             }
             &preview
         } else {
-            session.doc()
+            base_doc
         };
         let display = lineto_render::build(doc, session.selection().ids());
         let accent = color32(self.theme.palette.selection);
@@ -1587,25 +1600,39 @@ impl CanvasView {
         ));
     }
 
+    fn connection_preview(&self, session: &Session, x: f64, y: f64) -> Option<ConnectionPreview> {
+        let start = self.connecting_from?;
+        let end = self.arrow_endpoint_at(session, x, y, None)?;
+        let (route, shared_doc) = if let Some((existing_id, _)) = self.connect_shared_update {
+            let (doc, id) = session
+                .preview_arrow_change(&Command::AddArrowWithSharedStart {
+                    existing_id,
+                    start,
+                    end,
+                    style: self.new_style.clone(),
+                })
+                .ok()?;
+            let route = doc.elements().arrow_route_for(id, start, end)?;
+            (route, Some(doc))
+        } else {
+            (session.doc().elements().arrow_route(start, end)?, None)
+        };
+        Some(ConnectionPreview {
+            end,
+            route,
+            shared_doc,
+        })
+    }
+
     fn draw_connection_preview(
         &self,
         painter: &egui::Painter,
         origin: Pos2,
         session: &Session,
-        hover: Option<Pos2>,
+        preview: &ConnectionPreview,
     ) {
-        let (Some(from), Some(pointer)) = (self.connecting_from, hover) else {
-            return;
-        };
-        let local = pointer - origin;
-        let (x, y) = self.to_doc(local.x as f64, local.y as f64);
-        let Some(target) = self.arrow_endpoint_at(session, x, y, None) else {
-            return;
-        };
-        let Some(route) = session.doc().elements().arrow_route(from, target) else {
-            return;
-        };
-        if let Some(e) = target
+        if let Some(e) = preview
+            .end
             .binding()
             .and_then(|id| session.doc().elements().get(id))
         {
@@ -1616,7 +1643,15 @@ impl CanvasView {
                 StrokeKind::Outside,
             );
         }
-        self.paint_arrow_route(painter, origin, &route, &self.new_style, None);
+        if preview.shared_doc.is_none() {
+            self.paint_arrow_route(painter, origin, &preview.route, &self.new_style, None);
+        }
+        if preview.end.binding().is_some()
+            && let Some(point) = preview.route.last()
+        {
+            let (x, y) = self.to_screen(point.x, point.y);
+            self.paint_snap_marker(painter, origin + egui::vec2(x as f32, y as f32));
+        }
     }
 }
 

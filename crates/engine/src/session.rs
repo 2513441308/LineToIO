@@ -200,15 +200,14 @@ impl Session {
             self.log_command(name, before, outcome);
             return;
         }
-        if let Command::AddArrowWithSharedStart {
-            existing_id,
-            start,
-            end,
-            style,
-        } = &command
-        {
-            let outcome =
-                self.execute_add_arrow_with_shared_start(*existing_id, *start, *end, style.clone());
+        let adds_shared_arrow = matches!(command, Command::AddArrowWithSharedStart { .. });
+        if adds_shared_arrow || matches!(command, Command::SetArrowEndpoints { .. }) {
+            let outcome = self.preview_arrow_change(&command).map(|(next, id)| {
+                self.history.record(std::mem::replace(&mut self.doc, next));
+                if adds_shared_arrow {
+                    self.selection.set(vec![id]);
+                }
+            });
             self.log_command(name, before, outcome);
             return;
         }
@@ -332,18 +331,6 @@ impl Session {
                 false,
             ),
             Command::AddArrow { start, end, style } => self.add_arrow(start, end, style, true),
-            Command::SetArrowEndpoints { id, start, end } => {
-                let split_start = self.split_shared_arrow_start(id, start);
-                self.doc.elements_mut().clear_shared_arrow_start(id);
-                if let Some(element) = self.doc.elements_mut().get_mut(id)
-                    && let lineto_doc::ElementKind::Arrow {
-                        start: a, end: b, ..
-                    } = &mut element.kind
-                {
-                    *a = split_start;
-                    *b = end;
-                }
-            }
             Command::Delete { ids } => {
                 for id in ids {
                     self.doc.delete(id);
@@ -380,6 +367,7 @@ impl Session {
             }
             Command::Paste { .. }
             | Command::TranslateShapeAndSnap { .. }
+            | Command::SetArrowEndpoints { .. }
             | Command::AddArrowWithSharedStart { .. } => {}
         }
         // 命令实际应用后再记录，保证事件时间顺序与文档变更一致。
@@ -519,71 +507,97 @@ impl Session {
         }
     }
 
-    /// 主动编辑共享组箭头时保留拆分瞬间的可见起点，再转为普通固定方向独立计算。
-    fn split_shared_arrow_start(
+    /// 生成箭头编辑或新增共享箭头后的文档及箭头 ID，不改变当前会话。
+    pub fn preview_arrow_change(
         &self,
-        id: ElementId,
-        requested_start: ArrowEndpoint,
-    ) -> ArrowEndpoint {
-        if !self.doc.elements().arrow_start_is_shared(id) {
-            return requested_start;
+        command: &Command,
+    ) -> Result<(Document, ElementId), &'static str> {
+        match command {
+            Command::SetArrowEndpoints { id, start, end } => {
+                self.plan_arrow_endpoints(*id, *start, *end)
+            }
+            Command::AddArrowWithSharedStart {
+                existing_id,
+                start,
+                end,
+                style,
+            } => self.plan_shared_arrow(*existing_id, *start, *end, style.clone()),
+            _ => Err("unsupported"),
         }
-        let Some((old_start, old_end)) =
-            self.doc
-                .elements()
-                .get(id)
-                .and_then(|element| match &element.kind {
-                    lineto_doc::ElementKind::Arrow { start, end, .. } => Some((*start, *end)),
-                    _ => None,
-                })
-        else {
-            return requested_start;
-        };
-        if requested_start != old_start {
-            return requested_start;
-        }
-        let ArrowEndpoint::Fixed { target, .. } = requested_start else {
-            return requested_start;
-        };
-        let Some((current_start, _)) = self.doc.elements().arrow_points_for(id, old_start, old_end)
-        else {
-            return requested_start;
-        };
-        self.doc
-            .elements()
-            .fixed_endpoint_at(target, current_start)
-            .unwrap_or(requested_start)
     }
 
-    fn execute_add_arrow_with_shared_start(
-        &mut self,
+    fn plan_arrow_endpoints(
+        &self,
+        id: ElementId,
+        mut start: ArrowEndpoint,
+        end: ArrowEndpoint,
+    ) -> Result<(Document, ElementId), &'static str> {
+        let elements = self.doc.elements();
+        let element = elements.get(id).ok_or("missing_target")?;
+        let ElementKind::Arrow {
+            start: old_start,
+            end: old_end,
+            ..
+        } = element.kind
+        else {
+            return Err("wrong_kind");
+        };
+        if (start, end) == (old_start, old_end) {
+            return Err("unchanged");
+        }
+        // 编辑终点时把共享起点冻结在操作前的位置，然后按拆分后的路线校验。
+        if start == old_start
+            && elements.arrow_start_is_shared(id)
+            && let ArrowEndpoint::Fixed { target, .. } = start
+            && let Some((visible, _)) = elements.arrow_points_for(id, old_start, old_end)
+            && let Some(fixed) = elements.fixed_endpoint_at(target, visible)
+        {
+            start = fixed;
+        }
+        let mut next = self.doc.clone();
+        let next_elements = next.elements_mut();
+        next_elements.clear_shared_arrow_start(id);
+        let Some(Element {
+            kind:
+                ElementKind::Arrow {
+                    start: next_start,
+                    end: next_end,
+                    ..
+                },
+            ..
+        }) = next_elements.get_mut(id)
+        else {
+            return Err("missing_target");
+        };
+        (*next_start, *next_end) = (start, end);
+        next_elements
+            .arrow_route_for(id, start, end)
+            .is_some()
+            .then_some((next, id))
+            .ok_or("invalid_arrow")
+    }
+
+    fn plan_shared_arrow(
+        &self,
         existing_id: ElementId,
         start: ArrowEndpoint,
         end: ArrowEndpoint,
         style: lineto_doc::Style,
-    ) -> Result<(), &'static str> {
-        let Some(existing_end) =
-            self.doc
-                .elements()
-                .get(existing_id)
-                .and_then(|element| match &element.kind {
-                    lineto_doc::ElementKind::Arrow { end, .. } => Some(*end),
-                    _ => None,
-                })
-        else {
-            return Err("missing_target");
-        };
+    ) -> Result<(Document, ElementId), &'static str> {
+        let current = self.doc.elements();
         let mut next = self.doc.clone();
         let Some(element) = next.elements_mut().get_mut(existing_id) else {
             return Err("missing_target");
         };
         let lineto_doc::ElementKind::Arrow {
             start: existing_start,
+            end: existing_end,
             ..
         } = &mut element.kind
         else {
             return Err("missing_target");
         };
+        let (previous_start, existing_end) = (*existing_start, *existing_end);
         *existing_start = start;
         let id = next.alloc_id();
         let name = next.next_name("箭头");
@@ -608,9 +622,33 @@ impl Session {
         {
             return Err("invalid_arrow");
         }
-        self.history.record(std::mem::replace(&mut self.doc, next));
-        self.selection.set(vec![id]);
-        Ok(())
+        // 共享组起点一起移动。已有不可见的成员允许保持不可见，但不能遮住可见成员。
+        let existing_was_shared = current.arrow_start_is_shared(existing_id);
+        for member in current.iter() {
+            let ElementKind::Arrow {
+                start: member_start,
+                end: member_end,
+                ..
+            } = member.kind
+            else {
+                continue;
+            };
+            if member.id != existing_id
+                && (member_start == start
+                    || (existing_was_shared && member_start == previous_start))
+                && current.arrow_start_is_shared(member.id)
+                && next
+                    .elements()
+                    .arrow_route_for(member.id, member_start, member_end)
+                    .is_none()
+                && current
+                    .arrow_route_for(member.id, member_start, member_end)
+                    .is_some()
+            {
+                return Err("invalid_arrow");
+            }
+        }
+        Ok((next, id))
     }
 
     /// 只有真正改变文档的命令才能消耗历史、使重做失效。
@@ -668,24 +706,6 @@ impl Session {
                 .valid_arrow(*start, *end)
                 .then_some(())
                 .ok_or("invalid_arrow"),
-            Command::SetArrowEndpoints { id, start, end } => {
-                if self
-                    .doc
-                    .elements()
-                    .arrow_route_for(*id, *start, *end)
-                    .is_none()
-                {
-                    return Err("invalid_arrow");
-                }
-                match self.doc.elements().get(*id).map(|e| &e.kind) {
-                    None => Err("missing_target"),
-                    Some(ElementKind::Arrow {
-                        start: a, end: b, ..
-                    }) if a != start || b != end => Ok(()),
-                    Some(ElementKind::Arrow { .. }) => Err("unchanged"),
-                    Some(_) => Err("wrong_kind"),
-                }
-            }
             Command::Connect { from, to, .. } => self
                 .doc
                 .elements()
@@ -781,6 +801,7 @@ impl Session {
             }
             Command::Paste { .. }
             | Command::TranslateShapeAndSnap { .. }
+            | Command::SetArrowEndpoints { .. }
             | Command::AddArrowWithSharedStart { .. } => Err("unsupported"),
         }
     }
@@ -1002,6 +1023,54 @@ mod tests {
             return None;
         };
         session.doc().elements().arrow_route_for(id, *start, *end)
+    }
+
+    #[test]
+    fn shared_start_rejects_addition_that_would_hide_another_member() {
+        let mut session = Session::new();
+        let source = add_rect(&mut session, Rect::new(-50.0, -50.0, 50.0, 50.0));
+        let close_target = add_rect(&mut session, Rect::new(190.0, -5.0, 210.0, 5.0));
+        let start = ArrowEndpoint::Fixed {
+            target: source,
+            direction: Point::new(1.0, 0.0),
+        };
+        session.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(source),
+            end: ArrowEndpoint::Bound(close_target),
+            style: Style::default(),
+        });
+        let first = session.selection().ids()[0];
+        session.execute(Command::AddArrowWithSharedStart {
+            existing_id: first,
+            start,
+            end: ArrowEndpoint::Free(Point::new(200.0, 100.0)),
+            style: Style::default(),
+        });
+        let second = session.selection().ids()[0];
+        assert_ne!(first, second);
+        session.execute(Command::Translate {
+            ids: vec![close_target],
+            dx: -145.0,
+            dy: 0.0,
+        });
+        let before_route = arrow_route_points(&session, first).expect("旧箭头仍然可见");
+        let before = session.doc_version();
+        let count = session.doc().elements().len();
+        let candidate = Command::AddArrowWithSharedStart {
+            existing_id: second,
+            start,
+            end: ArrowEndpoint::Free(Point::new(200.0, -100.0)),
+            style: Style::default(),
+        };
+        assert!(matches!(
+            session.preview_arrow_change(&candidate),
+            Err("invalid_arrow")
+        ));
+        session.execute(candidate);
+        assert_eq!(session.doc_version(), before, "不能提交遮住旧箭头的新箭头");
+        assert_eq!(session.doc().elements().len(), count);
+        assert_eq!(arrow_route_points(&session, first), Some(before_route));
+        assert_eq!(session.selection().ids(), &[second]);
     }
 
     #[test]
