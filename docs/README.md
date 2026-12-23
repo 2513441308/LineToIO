@@ -43,6 +43,7 @@
 | `proposals/` | `2026-12-20-arrow-reverse-snap.md` 图形拖动反向吸附自由箭头端点（第一版） | 已实施，自动化与真实 GUI 验收完成 |
 | `proposals/` | [`2026-12-22-hardcoded-values-audit.md`](proposals/2026-12-22-hardcoded-values-audit.md) 全项目硬编码盘点 | 盘点已完成，按阶段推进改造 |
 | `proposals/` | [`2026-12-22-full-chain-logging.md`](proposals/2026-12-22-full-chain-logging.md) 全链路日志方案 | 已确认并实施第一批，真实桌面复验待补 |
+| `proposals/` | [`2026-12-23-architecture-optimization.md`](proposals/2026-12-23-architecture-optimization.md) 编辑器架构诊断、优化方案与变更记录 | 第 1–6 阶段已实施，自动化与 Windows 桌面启动通过 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
