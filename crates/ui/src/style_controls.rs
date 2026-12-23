@@ -746,7 +746,7 @@ pub(super) fn color_row_with_placement(
         );
         let columns = if placement.is_some() {
             ((ui.available_width() + ui.spacing().item_spacing.x)
-                / (28.0 + ui.spacing().item_spacing.x))
+                / (22.0 + ui.spacing().item_spacing.x))
                 .floor()
                 .clamp(2.0, 6.0) as usize
         } else {
@@ -762,7 +762,12 @@ pub(super) fn color_row_with_placement(
                 } else {
                     colors.len() + usize::from(row == 0)
                 };
-                let swatch = ui_style::column_width(ui, count).min(ui_style::CONTROL_HEIGHT);
+                let max_swatch = if placement.is_some() {
+                    28.0
+                } else {
+                    ui_style::CONTROL_HEIGHT
+                };
+                let swatch = ui_style::column_width(ui, count).min(max_swatch);
                 for (column, &value) in colors.iter().enumerate() {
                     let [red, green, blue, alpha] = value;
                     let (r, _) =

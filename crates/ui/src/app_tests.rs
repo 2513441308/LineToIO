@@ -1415,7 +1415,13 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             Right => assert!(panel.right() > small.x - 20.0),
             Bottom => {
                 assert!((panel.center().x - small.x / 2.0).abs() < 1.0, "{panel:?}");
-                assert!((label(&mut app, "圆珠笔")?.y - label(&mut app, "笔宽")?.y).abs() < 22.0);
+                assert!(panel.height() < 122.0, "{panel:?}");
+                let headings = ["笔型", "笔宽", "笔迹颜色", "不透明度"];
+                let baseline = label(&mut app, headings[0])?.y;
+                for heading in headings {
+                    let y = label(&mut app, heading)?.y;
+                    assert!((baseline - y).abs() < 2.0, "{heading}: {baseline} / {y}");
+                }
             }
             Left => assert!(panel.left() < 20.0),
         }
@@ -1486,11 +1492,190 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             }
             let after = label(&mut app, "运笔与填充")?;
             assert!(before.is_err() || before.is_ok_and(|point| point.x - after.x > 30.0));
+            gesture(&mut app, after, after);
+            let fill = label(&mut app, "纯色")?;
+            assert_popup(fill);
+            gesture(&mut app, fill, fill);
+            let fill_id = crate::color_picker::brush_swatch_id("填充色");
+            let swatch = ctx
+                .read_response(fill_id.with("trigger"))
+                .ok_or("找不到填充色盘入口")?
+                .rect
+                .center();
+            gesture(&mut app, swatch, swatch);
+            assert!(egui::Popup::is_id_open(&ctx, fill_id), "填充色盘应独立展开");
+            let picker = ctx
+                .memory(|m| m.area_rect(fill_id))
+                .ok_or("缺少填充色盘布局")?;
+            assert_popup(picker.center());
+            gesture(&mut app, blank, blank);
+            assert!(!crate::style_editor::brush_popup_open(&ctx));
+            assert!(app.session.doc().is_empty());
         }
     }
     let wide_screen = vec2(2560.0, 1056.0);
     workspace_frame_at_size(&ctx, &mut app, wide_screen, vec![]).drop_without_applying_deltas();
     assert!((app.canvas.controls.panel.width() - smaller.width()).abs() < 1.0);
+    app.preferences.canvas.brush_panel_position = Bottom;
+    for _ in 0..3 {
+        workspace_frame_at_size(&ctx, &mut app, wide_screen, vec![]).drop_without_applying_deltas();
+    }
+    let panel = app.canvas.controls.panel;
+    assert!((panel.center().x - wide_screen.x / 2.0).abs() < 1.0);
+    assert!(panel.width() < 720.0 && panel.height() < 112.0, "{panel:?}");
+    Ok(())
+}
+
+#[test]
+fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), String> {
+    use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+    use lineto_io::settings::BrushPanelPosition::{Left, Right};
+
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.ensure_fonts(&ctx);
+    let screen = vec2(1100.0, 720.0);
+    let frame = |app: &mut LineToIoApp, pos, button| {
+        let mut events = vec![Event::PointerMoved(pos)];
+        if let Some(pressed) = button {
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        workspace_frame_at_size(&ctx, app, screen, events).drop_without_applying_deltas();
+    };
+    let snap_target = || {
+        ctx.data(|d| {
+            let audit =
+                d.get_temp::<crate::ui_diagnostics::LayoutAudit>(egui::Id::new("ui_layout_audit"))?;
+            audit
+                .nodes()
+                .iter()
+                .find(|node| node.id == "tool_panel_snap_target")
+                .map(|node| node.actual)
+        })
+    };
+    let header = |app: &LineToIoApp, name| {
+        ctx.read_response(egui::Id::new(name).with("move"))
+            .map(|r| r.rect.center())
+            .unwrap_or_else(|| app.canvas.controls.panel.left_top() + vec2(36.0, 22.0))
+    };
+
+    app.toolbar.active = Tool::Pen;
+    app.preferences.canvas.brush_panel_position = Right;
+    for _ in 0..3 {
+        workspace_frame_at_size(&ctx, &mut app, screen, vec![]).drop_without_applying_deltas();
+    }
+    let pen = app.canvas.controls.panel;
+    assert!(pen.height() < 440.0, "画笔折叠时留白过多：{pen:?}");
+    let start = header(&app, "brush_properties");
+    frame(&mut app, start, Some(true));
+    frame(&mut app, pos2(1070.0, 400.0), None);
+    assert!(snap_target().is_none(), "离边缘 30 点时不应吸附");
+    frame(&mut app, pos2(1078.0, 400.0), None);
+    let right = snap_target().ok_or("靠近右边后没有显示吸附预览")?;
+    assert!(right.right() > 1080.0);
+    frame(&mut app, pos2(1078.0, 710.0), None);
+    assert_eq!(snap_target(), Some(right), "角落不应来回切换");
+    frame(&mut app, pos2(1038.0, 710.0), None);
+    let bottom = snap_target().ok_or("离开右侧后应切换到底边")?;
+    assert!((bottom.center().x - screen.x / 2.0).abs() < 1.0);
+    frame(&mut app, pos2(600.0, 660.0), None);
+    assert!(snap_target().is_none(), "离开吸附距离以后预览应消失");
+    let middle = pos2(500.0, 300.0);
+    frame(&mut app, middle, None);
+    assert!(app.canvas.controls.panel.contains(middle));
+    frame(&mut app, middle, Some(false));
+    frame(&mut app, middle, None);
+    let floating = app.canvas.controls.panel;
+    assert!(
+        floating.left() > 400.0 && floating.right() < 700.0,
+        "{floating:?}"
+    );
+
+    let start = header(&app, "brush_properties");
+    let bottom_edge = pos2(600.0, 710.0);
+    frame(&mut app, start, Some(true));
+    frame(&mut app, bottom_edge, None);
+    let preview = snap_target().ok_or("缺少横向卡片落点")?;
+    frame(&mut app, bottom_edge, Some(false));
+    for _ in 0..3 {
+        frame(&mut app, bottom_edge, None);
+    }
+    let docked = app.canvas.controls.panel;
+    let controls = app.canvas.controls;
+    assert!((docked.center().x - screen.x / 2.0).abs() < 1.0);
+    assert!(docked.bottom() < controls.zoom.top().min(controls.history.top()));
+    assert!(
+        (docked.min - preview.min).length() < 2.0,
+        "{docked:?} / {preview:?}"
+    );
+    assert!(
+        (docked.size() - preview.size()).length() < 2.0,
+        "{docked:?} / {preview:?}"
+    );
+    assert!(app.session.doc().is_empty(), "拖动画笔卡片时不能误画");
+
+    let start = header(&app, "brush_properties");
+    let left_edge = pos2(5.0, 390.0);
+    frame(&mut app, start, Some(true));
+    frame(&mut app, left_edge, None);
+    let preview = snap_target().ok_or("缺少纵向卡片落点")?;
+    frame(&mut app, left_edge, Some(false));
+    frame(&mut app, left_edge, None);
+    let docked = app.canvas.controls.panel;
+    assert!(
+        (docked.min - preview.min).length() < 2.0,
+        "{docked:?} / {preview:?}"
+    );
+    assert!(
+        (docked.size() - preview.size()).length() < 2.0,
+        "{docked:?} / {preview:?}"
+    );
+
+    let from = pos2(400.0, 292.0);
+    let to = pos2(660.0, 322.0);
+    frame(&mut app, from, Some(true));
+    frame(&mut app, to, None);
+    frame(&mut app, to, Some(false));
+    assert_eq!(app.session.doc().elements().len(), 1);
+    app.toolbar.active = Tool::Eraser;
+    app.preferences.canvas.brush_panel_position = Left;
+    for _ in 0..3 {
+        frame(&mut app, to, None);
+    }
+    let eraser = app.canvas.controls.panel;
+    assert!(
+        eraser.width() < 175.0 && eraser.height() < 205.0,
+        "{eraser:?}"
+    );
+    let grip = pos2(eraser.right() - 5.0, eraser.center().y);
+    frame(&mut app, grip, Some(true));
+    frame(&mut app, to, None);
+    frame(&mut app, to, Some(false));
+    frame(&mut app, to, None);
+    let wider = app.canvas.controls.panel;
+    assert!((wider.width() - 184.0).abs() < 1.0, "{wider:?}");
+    assert!(wider.height() < 205.0, "{wider:?}");
+
+    let start = header(&app, "eraser_properties");
+    let right_edge = pos2(1095.0, 310.0);
+    frame(&mut app, start, Some(true));
+    frame(&mut app, to, None);
+    frame(&mut app, right_edge, None);
+    let preview = snap_target().ok_or("橡皮擦没有显示右侧吸附预览")?;
+    frame(&mut app, right_edge, Some(false));
+    frame(&mut app, right_edge, None);
+    let docked = app.canvas.controls.panel;
+    assert!((docked.center() - preview.center()).length() < 2.0);
+    assert_eq!(
+        app.session.doc().elements().len(),
+        1,
+        "拖动或拉伸橡皮卡片时不能擦到画布"
+    );
     Ok(())
 }
 

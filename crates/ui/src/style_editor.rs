@@ -24,6 +24,8 @@ pub(crate) struct StyleEditor {
     panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>, bool)>,
     panel_revision: u64,
     brush_panel: brush_panel::BrushPanel,
+    eraser_panel: brush_panel::BrushPanel,
+    pub(crate) tool_panel_captures_pointer: bool,
 }
 
 pub(crate) fn font_popup_id() -> egui::Id {
@@ -38,6 +40,7 @@ impl StyleEditor {
     pub fn reset_document(&mut self) {
         *self = Self {
             brush_panel: std::mem::take(&mut self.brush_panel),
+            eraser_panel: std::mem::take(&mut self.eraser_panel),
             ..Self::default()
         };
     }
@@ -128,6 +131,7 @@ impl StyleEditor {
         selection_style: Option<&mut TextStyle>,
         eraser_radius: &mut f32,
     ) {
+        self.tool_panel_captures_pointer = false;
         let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
         if let Some((target, style)) = &mut editing
@@ -144,6 +148,8 @@ impl StyleEditor {
         let is_editing = editing.is_some();
         let rect_id = egui::Id::new("object_properties_rect");
         if !self.open && !is_editing {
+            self.brush_panel.cancel_drag();
+            self.eraser_panel.cancel_drag();
             if self.panel_context.take().is_some() {
                 egui::Popup::close_id(ctx, font_popup_id());
                 brush_controls::close_popups(ctx);
@@ -159,6 +165,8 @@ impl StyleEditor {
         };
         let panel_context = (kind, self.context, target, is_editing);
         if self.panel_context != Some(panel_context) {
+            self.brush_panel.cancel_drag();
+            self.eraser_panel.cancel_drag();
             egui::Popup::close_id(ctx, font_popup_id());
             brush_controls::close_popups(ctx);
             self.panel_context = Some(panel_context);
@@ -167,10 +175,29 @@ impl StyleEditor {
         // 切换对象或重新进入编辑时，上一张卡片的滚动位置和展开状态不再复用。
         let controls_id = (session.document_generation(), self.panel_revision);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
-        if kind == PropertyKind::Stroke && target.is_none() {
-            let rect = self
-                .brush_panel
-                .show(ctx, brush_space, brush_position, style, shortcuts);
+        let eraser = kind == PropertyKind::Eraser;
+        if eraser || (kind == PropertyKind::Stroke && target.is_none()) {
+            let panel = if eraser {
+                &mut self.eraser_panel
+            } else {
+                &mut self.brush_panel
+            };
+            let (rect, captures_pointer) = panel.show(
+                ctx,
+                brush_space,
+                brush_position,
+                eraser,
+                |ui, bottom, placement| {
+                    if eraser {
+                        brush_controls::eraser(ui, eraser_radius, bottom);
+                    } else if bottom {
+                        brush_controls::bottom_pen(ui, style, shortcuts, placement);
+                    } else {
+                        brush_controls::pen(ui, style, shortcuts, true, Some(placement));
+                    }
+                },
+            );
+            self.tool_panel_captures_pointer = captures_pointer;
             ctx.data_mut(|d| {
                 if let Some(rect) = rect {
                     d.insert_temp(rect_id, rect);
@@ -273,9 +300,7 @@ impl StyleEditor {
                                     PropertyKind::Stroke => {
                                         brush_controls::pen(ui, style, shortcuts, false, None)
                                     }
-                                    PropertyKind::Eraser => {
-                                        brush_controls::eraser(ui, eraser_radius)
-                                    }
+                                    PropertyKind::Eraser => unreachable!("橡皮擦使用独立卡片"),
                                 }
                                 if rounded && !is_editing {
                                     controls::corner_radius(ui, style);

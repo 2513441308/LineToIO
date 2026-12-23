@@ -21,6 +21,9 @@ pub(super) fn swatch_with_placement(
             Sense::click()
         },
     );
+    if !ui.is_visible() {
+        return response;
+    }
     let response = if placement.is_some() {
         ui.interact(rect, brush_swatch_id(name).with("trigger"), Sense::click())
     } else {
@@ -50,9 +53,20 @@ pub(super) fn swatch_with_placement(
             egui::Popup::close_id(ui.ctx(), id);
             return response;
         }
-        let (anchor, align, space) = placement.placement(rect, screen);
+        use lineto_io::settings::BrushPanelPosition::{Bottom, Right};
+        let (mut anchor, mut align, space) = placement.placement(rect, screen);
+        if let Some(bottom) = placement.above {
+            anchor = anchor.translate(egui::vec2(0.0, bottom - anchor.bottom() - gap));
+            align = if placement.position == Right {
+                egui::RectAlign::LEFT_END
+            } else {
+                egui::RectAlign::RIGHT_END
+            };
+        }
         let width = (space - gap - margin.sum().x).clamp(1.0, 224.0);
-        let top_space = if placement.position == lineto_io::settings::BrushPanelPosition::Bottom {
+        let top_space = if placement.above.is_some() {
+            anchor.bottom() - screen.top() - gap
+        } else if placement.position == Bottom {
             placement.panel.top() - screen.top() - gap
         } else {
             screen.height()

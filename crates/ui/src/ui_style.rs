@@ -65,6 +65,7 @@ impl WorkspaceControls {
 pub(super) struct BrushPopup {
     pub position: BrushPanelPosition,
     pub panel: Rect,
+    pub above: Option<f32>,
 }
 
 impl BrushPopup {

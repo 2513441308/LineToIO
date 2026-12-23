@@ -1429,6 +1429,7 @@ impl LineToIoApp {
         controls.panel = panel.unwrap_or(Rect::NOTHING);
         self.canvas.controls = controls;
         self.canvas.overlay_input_blocked = picker_open
+            || self.style_editor.tool_panel_captures_pointer
             || brush_was_open
             || crate::style_editor::brush_popup_open(&ctx)
             || self.pending_document_change.is_some()

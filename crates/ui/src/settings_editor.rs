@@ -312,7 +312,7 @@ impl SettingsEditor {
                         let canvas = &mut self.draft.canvas;
                         choices(
                             ui,
-                            "画笔卡片位置",
+                            "画笔和橡皮擦卡片位置",
                             &mut canvas.brush_panel_position,
                             [
                                 (BrushPanelPosition::Left, "左侧"),
