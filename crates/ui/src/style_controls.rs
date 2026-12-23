@@ -5,22 +5,82 @@ use lineto_io::settings::{DEFAULT_STROKE_SHORTCUTS, FONT_RANGE, ShortcutPresets}
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
-pub(super) fn shape(ui: &mut egui::Ui, style: &mut Style, shortcuts: &ShortcutPresets) {
-    color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
-    ui.add_space(8.0);
-    stroke_width(ui, style, &shortcuts.stroke_widths);
-    ui.add_space(8.0);
-    color_row(ui, "填充", &mut style.fill, true, &shortcuts.colors);
+/// 底部卡片将每组属性排成一列，侧栏依次纵向排列。
+pub(super) fn property_group<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if ui.layout().is_horizontal() {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_width(width);
+            contents(ui)
+        })
+        .inner
+    } else {
+        if ui.min_rect().height() > 0.0 {
+            ui.add_space(8.0);
+        }
+        contents(ui)
+    }
 }
 
-pub(super) fn arrow(ui: &mut egui::Ui, style: &mut Style, shortcuts: &ShortcutPresets) {
-    color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
-    ui.add_space(8.0);
-    stroke_width(ui, style, &shortcuts.stroke_widths);
-    ui.add_space(8.0);
-    arrow_head_buttons(ui, style);
-    ui.add_space(8.0);
-    stroke_style_buttons(ui, style);
+pub(super) fn shape(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    shortcuts: &ShortcutPresets,
+    placement: ui_style::BrushPopup,
+) {
+    property_group(ui, 194.0, |ui| {
+        color_row_with_placement(
+            ui,
+            "描边",
+            &mut style.stroke,
+            false,
+            &shortcuts.colors,
+            Some(placement),
+        )
+    });
+    property_group(ui, 172.0, |ui| {
+        stroke_width(ui, style, &shortcuts.stroke_widths)
+    });
+    property_group(ui, 194.0, |ui| {
+        color_row_with_placement(
+            ui,
+            "填充",
+            &mut style.fill,
+            true,
+            &shortcuts.colors,
+            Some(placement),
+        )
+    });
+}
+
+pub(super) fn arrow(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    shortcuts: &ShortcutPresets,
+    placement: ui_style::BrushPopup,
+) {
+    property_group(ui, 194.0, |ui| {
+        color_row_with_placement(
+            ui,
+            "描边",
+            &mut style.stroke,
+            false,
+            &shortcuts.colors,
+            Some(placement),
+        )
+    });
+    property_group(ui, 172.0, |ui| {
+        stroke_width(ui, style, &shortcuts.stroke_widths)
+    });
+    property_group(ui, 220.0, |ui| {
+        arrow_head_buttons(ui, style);
+        ui.add_space(8.0);
+        stroke_style_buttons(ui, style);
+    });
 }
 
 pub(super) fn text(
@@ -31,106 +91,112 @@ pub(super) fn text(
     loader: Option<&crate::fonts::FontLoader>,
     requested: &mut Option<FontFamily>,
     mut selection_style: Option<&mut TextStyle>,
+    placement: Option<ui_style::BrushPopup>,
 ) {
-    font_picker(
-        ui,
-        style,
-        fonts,
-        loader,
-        requested,
-        selection_style.as_deref_mut(),
-    );
-    ui.add_space(8.0);
-    ui_style::section(ui, "字重");
-    ui.horizontal(|ui| {
-        font_weight_buttons(ui, style, selection_style.as_deref_mut());
-    });
-    ui.add_space(8.0);
-    ui_style::section(ui, "文字大小");
-    let mut size = selection_style
-        .as_deref()
-        .and_then(|s| s.font_size)
-        .unwrap_or(style.font_size);
-    let original_size = size;
-    let mut options = shortcuts.font_sizes.chunks(3);
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [ui.spacing().interact_size.x * 2.0, ui_style::CONTROL_HEIGHT],
-            egui::DragValue::new(&mut size)
-                .range(FONT_RANGE)
-                .speed(1.0)
-                .suffix(" px"),
+    property_group(ui, 218.0, |ui| {
+        font_picker(
+            ui,
+            style,
+            fonts,
+            loader,
+            requested,
+            selection_style.as_deref_mut(),
+            placement,
         );
-        if let Some(first) = options.next() {
-            font_size_options(ui, &mut size, first);
+        ui.add_space(8.0);
+        ui_style::section(ui, "字重");
+        ui.horizontal(|ui| {
+            font_weight_buttons(ui, style, selection_style.as_deref_mut());
+        });
+        ui.add_space(8.0);
+        ui_style::section(ui, "文字大小");
+        let mut size = selection_style
+            .as_deref()
+            .and_then(|s| s.font_size)
+            .unwrap_or(style.font_size);
+        let original_size = size;
+        let mut options = shortcuts.font_sizes.chunks(3);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [ui.spacing().interact_size.x * 2.0, ui_style::CONTROL_HEIGHT],
+                egui::DragValue::new(&mut size)
+                    .range(FONT_RANGE)
+                    .speed(1.0)
+                    .suffix(" px"),
+            );
+            if let Some(first) = options.next() {
+                font_size_options(ui, &mut size, first);
+            }
+        });
+        for row in options {
+            ui.horizontal(|ui| font_size_options(ui, &mut size, row));
         }
-    });
-    for row in options {
-        ui.horizontal(|ui| font_size_options(ui, &mut size, row));
-    }
-    if size != original_size {
-        if let Some(selection) = selection_style {
-            selection.font_size = Some(size);
-        } else {
-            style.font_size = size;
-        }
-    }
-    ui.add_space(8.0);
-    use crate::ui_icons::Icon;
-    use lineto_doc::VerticalAlign;
-    ui_style::section(ui, "文本对齐");
-    ui.horizontal(|ui| {
-        let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
-        for (value, label, align) in [
-            (TextAlign::Left, "左对齐", egui::Align::Min),
-            (TextAlign::Center, "水平居中", egui::Align::Center),
-            (TextAlign::Right, "右对齐", egui::Align::Max),
-        ] {
-            if ui_style::property_button(
-                ui,
-                label,
-                style.text_align == value,
-                size,
-                Some(Icon::AlignText(align)),
-            )
-            .clicked()
-            {
-                style.text_align = value;
+        if size != original_size {
+            if let Some(selection) = selection_style.as_deref_mut() {
+                selection.font_size = Some(size);
+            } else {
+                style.font_size = size;
             }
         }
     });
-    ui.horizontal(|ui| {
-        let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
-        for (value, label, align) in [
-            (VerticalAlign::Top, "顶部对齐", egui::Align::Min),
-            (VerticalAlign::Center, "垂直居中", egui::Align::Center),
-            (VerticalAlign::Bottom, "底部对齐", egui::Align::Max),
-        ] {
-            if ui_style::property_button(
-                ui,
-                label,
-                style.vertical_align == value,
-                size,
-                Some(Icon::AlignVertical(align)),
-            )
-            .clicked()
-            {
-                style.vertical_align = value;
+    property_group(ui, 216.0, |ui| {
+        use crate::ui_icons::Icon;
+        use lineto_doc::VerticalAlign;
+        ui_style::section(ui, "文本对齐");
+        ui.horizontal(|ui| {
+            let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
+            for (value, label, align) in [
+                (TextAlign::Left, "左对齐", egui::Align::Min),
+                (TextAlign::Center, "水平居中", egui::Align::Center),
+                (TextAlign::Right, "右对齐", egui::Align::Max),
+            ] {
+                if ui_style::property_button(
+                    ui,
+                    label,
+                    style.text_align == value,
+                    size,
+                    Some(Icon::AlignText(align)),
+                )
+                .clicked()
+                {
+                    style.text_align = value;
+                }
             }
-        }
+        });
+        ui.horizontal(|ui| {
+            let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
+            for (value, label, align) in [
+                (VerticalAlign::Top, "顶部对齐", egui::Align::Min),
+                (VerticalAlign::Center, "垂直居中", egui::Align::Center),
+                (VerticalAlign::Bottom, "底部对齐", egui::Align::Max),
+            ] {
+                if ui_style::property_button(
+                    ui,
+                    label,
+                    style.vertical_align == value,
+                    size,
+                    Some(Icon::AlignVertical(align)),
+                )
+                .clicked()
+                {
+                    style.vertical_align = value;
+                }
+            }
+        });
     });
-    ui.add_space(8.0);
-    color_row(
-        ui,
-        "文字色",
-        &mut style.text_color,
-        false,
-        &shortcuts.colors,
-    );
+    property_group(ui, 194.0, |ui| {
+        color_row_with_placement(
+            ui,
+            "文字色",
+            &mut style.text_color,
+            false,
+            &shortcuts.colors,
+            placement,
+        )
+    });
 }
 
 pub(super) fn corner_radius(ui: &mut egui::Ui, style: &mut Style) {
-    ui.add_space(8.0);
     ui_style::section(ui, "圆角");
     ui.horizontal(|ui| {
         let size = egui::vec2(ui_style::column_width(ui, 3), ui_style::CONTROL_HEIGHT);
@@ -150,7 +216,6 @@ pub(super) fn corner_radius(ui: &mut egui::Ui, style: &mut Style) {
 }
 
 pub(super) fn layers(ui: &mut egui::Ui, index: usize, top: usize) -> Option<usize> {
-    ui.add_space(8.0);
     ui_style::section(ui, "图层");
     ui.horizontal(|ui| {
         let size = egui::vec2(ui_style::column_width(ui, 4), ui_style::CONTROL_HEIGHT);
@@ -293,6 +358,7 @@ fn font_picker(
     loader: Option<&crate::fonts::FontLoader>,
     requested: &mut Option<FontFamily>,
     selection_style: Option<&mut TextStyle>,
+    placement: Option<ui_style::BrushPopup>,
 ) {
     ui_style::section(ui, "字体");
     let t = lineto_theme::Theme::light();
@@ -378,25 +444,41 @@ fn font_picker(
     let screen = ui.ctx().content_rect();
     let frame = ui_style::menu_frame();
     let margin = frame.total_margin();
-    let gap = t.spacing.sm
-        + ui_style::frame().total_margin().right
-        + ui_style::scroll_bar_width(ui.ctx());
-    let popup_width =
-        (screen.right() - rect.right() - gap - margin.left - margin.right - t.spacing.sm)
-            .clamp(120.0, 240.0);
-    let below = screen.bottom() - rect.top();
-    let above = rect.bottom() - screen.top();
-    let (align, available) = if below >= above
-        || below >= 272.0 + margin.top + margin.bottom + ui_style::CONTROL_HEIGHT
-    {
-        (egui::RectAlign::RIGHT_START, below)
+    if !ui.is_visible() {
+        return;
+    }
+    if !ui.is_rect_visible(rect) {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+        return;
+    }
+    let gap = t.spacing.sm;
+    let (anchor, align, space) = placement.map_or_else(
+        || {
+            let anchor = rect.translate(egui::vec2(
+                ui_style::frame().total_margin().right + ui_style::scroll_bar_width(ui.ctx()),
+                0.0,
+            ));
+            (
+                anchor,
+                egui::RectAlign::RIGHT_START,
+                screen.right() - anchor.right(),
+            )
+        },
+        |placement| placement.placement(rect, screen),
+    );
+    let popup_width = (space - gap * 2.0 - margin.sum().x).clamp(120.0, 240.0);
+    let available = if align == egui::RectAlign::TOP_START {
+        anchor.top() - screen.top()
+    } else if align == egui::RectAlign::RIGHT_END || align == egui::RectAlign::LEFT_END {
+        anchor.bottom() - screen.top()
     } else {
-        (egui::RectAlign::RIGHT_END, above)
+        screen.bottom() - anchor.top()
     };
     let just_opened = response.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
     let mut choice = None;
     egui::Popup::from_toggle_button_response(&response)
         .id(popup_id)
+        .anchor(anchor)
         .align(align)
         .align_alternatives(&[])
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -701,16 +783,6 @@ fn font_weight_buttons(
     }
 }
 
-pub(super) fn color_row(
-    ui: &mut egui::Ui,
-    name: &str,
-    rgba: &mut [u8; 4],
-    allow_none: bool,
-    colors: &[[u8; 4]],
-) {
-    color_row_with_placement(ui, name, rgba, allow_none, colors, None);
-}
-
 pub(super) fn color_row_with_placement(
     ui: &mut egui::Ui,
     name: &str,
@@ -858,6 +930,7 @@ mod tests {
                         &shortcuts,
                         None,
                         requested,
+                        None,
                         None,
                     );
                 },

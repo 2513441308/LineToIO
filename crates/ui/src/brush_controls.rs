@@ -68,7 +68,7 @@ pub(super) fn pen(
         placement,
     );
     opacity(ui, style);
-    advanced_controls(ui, style, shortcuts, placement);
+    advanced_controls(ui, style, shortcuts, placement, allow_laser);
     paint_preview(ui, preview, style);
 }
 
@@ -77,11 +77,12 @@ pub(super) fn bottom_pen(
     style: &mut Style,
     shortcuts: &ShortcutPresets,
     placement: ui_style::BrushPopup,
+    allow_laser: bool,
 ) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = BOTTOM_GROUP_GAP;
         bottom_group(ui, 110.0, "笔型", |ui| {
-            kind_picker(ui, style, true, Some(placement));
+            kind_picker(ui, style, allow_laser, Some(placement));
         });
         bottom_group(ui, 118.0, "笔宽", |ui| {
             ui.spacing_mut().slider_width = 52.0;
@@ -275,6 +276,7 @@ fn advanced_controls(
     style: &mut Style,
     shortcuts: &ShortcutPresets,
     placement: Option<ui_style::BrushPopup>,
+    collapsible: bool,
 ) {
     if style.brush.kind == BrushKind::Laser {
         return;
@@ -283,7 +285,7 @@ fn advanced_controls(
         ui_style::section(ui, "运笔");
         advanced_contents(ui, style, shortcuts, placement);
     };
-    if placement.is_some() {
+    if collapsible {
         egui::CollapsingHeader::new("运笔与填充").show(ui, contents);
     } else {
         ui.add_space(8.0);

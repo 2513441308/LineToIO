@@ -6,11 +6,12 @@ use lineto_doc::{ElementId, FontFamily, Style, TextStyle};
 use property_context::{PropertyContext, PropertyKind};
 #[path = "brush_controls.rs"]
 mod brush_controls;
-#[path = "brush_panel.rs"]
-mod brush_panel;
 #[path = "style_controls.rs"]
 mod controls;
+#[path = "property_panel.rs"]
+mod property_panel;
 use lineto_engine::{Command, Session};
+use property_panel::{PanelKind, PropertyPanel};
 
 #[derive(Default)]
 pub(crate) struct StyleEditor {
@@ -23,9 +24,10 @@ pub(crate) struct StyleEditor {
     requested_font: Option<FontFamily>,
     panel_context: Option<(PropertyKind, PropertyContext, Option<ElementId>, bool)>,
     panel_revision: u64,
-    brush_panel: brush_panel::BrushPanel,
-    eraser_panel: brush_panel::BrushPanel,
-    pub(crate) tool_panel_captures_pointer: bool,
+    brush_panel: PropertyPanel,
+    eraser_panel: PropertyPanel,
+    standard_panel: PropertyPanel,
+    pub(crate) panel_captures_pointer: bool,
 }
 
 pub(crate) fn font_popup_id() -> egui::Id {
@@ -36,11 +38,33 @@ pub(crate) fn font_popup_id() -> egui::Id {
 pub(crate) use brush_controls::popup_id as brush_popup_id;
 pub(crate) use brush_controls::popup_open as brush_popup_open;
 
+pub(crate) fn close_property_popups(ctx: &egui::Context) {
+    egui::Popup::close_id(ctx, font_popup_id());
+    brush_controls::close_popups(ctx);
+    for name in ["描边", "填充", "文字色"] {
+        egui::Popup::close_id(ctx, crate::color_picker::brush_swatch_id(name));
+    }
+}
+
+pub(crate) fn property_color_popup_open(ctx: &egui::Context) -> bool {
+    ["描边", "填充", "文字色"]
+        .into_iter()
+        .any(|name| egui::Popup::is_id_open(ctx, crate::color_picker::brush_swatch_id(name)))
+}
+
 impl StyleEditor {
+    fn cancel_panel_drags(&mut self) {
+        self.brush_panel.cancel_drag();
+        self.eraser_panel.cancel_drag();
+        self.standard_panel.cancel_drag();
+    }
+
     pub fn reset_document(&mut self) {
+        self.cancel_panel_drags();
         *self = Self {
             brush_panel: std::mem::take(&mut self.brush_panel),
             eraser_panel: std::mem::take(&mut self.eraser_panel),
+            standard_panel: std::mem::take(&mut self.standard_panel),
             ..Self::default()
         };
     }
@@ -120,9 +144,9 @@ impl StyleEditor {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        bounds: egui::Rect,
-        brush_space: egui::Rect,
-        brush_position: lineto_io::settings::BrushPanelPosition,
+        side_width: f32,
+        panel_space: egui::Rect,
+        panel_position: lineto_io::settings::BrushPanelPosition,
         session: &mut Session,
         fonts: &crate::fonts::FontChoices,
         shortcuts: &lineto_io::settings::ShortcutPresets,
@@ -131,7 +155,7 @@ impl StyleEditor {
         selection_style: Option<&mut TextStyle>,
         eraser_radius: &mut f32,
     ) {
-        self.tool_panel_captures_pointer = false;
+        self.panel_captures_pointer = false;
         let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
         if let Some((target, style)) = &mut editing
@@ -148,11 +172,9 @@ impl StyleEditor {
         let is_editing = editing.is_some();
         let rect_id = egui::Id::new("object_properties_rect");
         if !self.open && !is_editing {
-            self.brush_panel.cancel_drag();
-            self.eraser_panel.cancel_drag();
+            self.cancel_panel_drags();
             if self.panel_context.take().is_some() {
-                egui::Popup::close_id(ctx, font_popup_id());
-                brush_controls::close_popups(ctx);
+                close_property_popups(ctx);
             }
             ctx.data_mut(|d| d.remove::<egui::Rect>(rect_id));
             return;
@@ -165,48 +187,14 @@ impl StyleEditor {
         };
         let panel_context = (kind, self.context, target, is_editing);
         if self.panel_context != Some(panel_context) {
-            self.brush_panel.cancel_drag();
-            self.eraser_panel.cancel_drag();
-            egui::Popup::close_id(ctx, font_popup_id());
-            brush_controls::close_popups(ctx);
+            self.cancel_panel_drags();
+            close_property_popups(ctx);
             self.panel_context = Some(panel_context);
             self.panel_revision = self.panel_revision.wrapping_add(1);
         }
         // 切换对象或重新进入编辑时，上一张卡片的滚动位置和展开状态不再复用。
         let controls_id = (session.document_generation(), self.panel_revision);
         let style = editing.map_or(&mut self.draft, |(_, style)| style);
-        let eraser = kind == PropertyKind::Eraser;
-        if eraser || (kind == PropertyKind::Stroke && target.is_none()) {
-            let panel = if eraser {
-                &mut self.eraser_panel
-            } else {
-                &mut self.brush_panel
-            };
-            let (rect, captures_pointer) = panel.show(
-                ctx,
-                brush_space,
-                brush_position,
-                eraser,
-                |ui, bottom, placement| {
-                    if eraser {
-                        brush_controls::eraser(ui, eraser_radius, bottom);
-                    } else if bottom {
-                        brush_controls::bottom_pen(ui, style, shortcuts, placement);
-                    } else {
-                        brush_controls::pen(ui, style, shortcuts, true, Some(placement));
-                    }
-                },
-            );
-            self.tool_panel_captures_pointer = captures_pointer;
-            ctx.data_mut(|d| {
-                if let Some(rect) = rect {
-                    d.insert_temp(rect_id, rect);
-                } else {
-                    d.remove::<egui::Rect>(rect_id);
-                }
-            });
-            return;
-        }
         let title = if is_editing {
             "文字".to_owned()
         } else {
@@ -230,166 +218,117 @@ impl StyleEditor {
             }),
             _ => false,
         };
-        let position = bounds.min;
-        let frame_margin = crate::ui_style::frame().total_margin();
-        let content_width = (bounds.width() - frame_margin.left - frame_margin.right).max(0.0);
-        let max_content_height =
-            (bounds.height() - frame_margin.top - frame_margin.bottom).max(0.0);
-        let scrollbar_width = crate::ui_style::scroll_bar_width(ctx);
-        let viewport_width = (content_width - scrollbar_width).max(1.0);
-
-        // 面板低于菜单浮层（菜单用 Foreground），否则展开主菜单时会被面板盖住半截。
-        egui::Area::new(egui::Id::new("object_properties"))
-            .order(egui::Order::Middle)
-            .fixed_pos(position)
-            .constrain(false)
-            .movable(false)
-            .show(ctx, |ui| {
-                let card = crate::ui_style::Card::new()
-                    .width(content_width)
-                    .max_height(max_content_height);
-                let geometry = card.geometry(ui);
-                let card = card.show(ui, |ui| {
-                    // 先由真实字形测出标题的高度，再把剩余空间留给属性。
-                    // 长名称只占一行，悬停可查看全名。
-                    let header =
-                        ui.scope_builder(egui::UiBuilder::new().id_salt("property_header"), |ui| {
-                            let theme = lineto_theme::Theme::light();
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(title)
-                                        .size(theme.typography.ui_large)
-                                        .strong(),
-                                )
-                                .truncate(),
-                            );
-                            ui.add_space(4.0);
-                            ui.min_rect()
-                        });
-                    let header_actual = header.inner;
-                    let header_rect = egui::Rect::from_min_max(
-                        geometry.content.min,
-                        egui::pos2(geometry.content.right(), ui.next_widget_position().y),
-                    );
-                    let scroll_rect = ui.available_rect_before_wrap();
-                    let scroll = egui::ScrollArea::vertical()
-                        .id_salt(("object_properties_scroll", controls_id))
-                        .max_width(scroll_rect.width())
-                        .max_height(scroll_rect.height().max(0.0))
-                        .min_scrolled_width(0.0)
-                        .min_scrolled_height(0.0)
-                        .auto_shrink([true, true])
-                        .animated(false)
-                        .show(ui, |ui| {
-                            // 预留滚动条宽度，滚动条出现或隐藏时控件无需换行或跳动。
-                            ui.set_width(viewport_width);
-                            ui.push_id(controls_id, |ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                match kind {
-                                    PropertyKind::Shape => controls::shape(ui, style, shortcuts),
-                                    PropertyKind::Arrow => controls::arrow(ui, style, shortcuts),
-                                    PropertyKind::Text => controls::text(
-                                        ui,
-                                        style,
-                                        fonts,
-                                        shortcuts,
-                                        loader,
-                                        &mut requested,
-                                        selection_style,
-                                    ),
-                                    PropertyKind::Stroke => {
-                                        brush_controls::pen(ui, style, shortcuts, false, None)
-                                    }
-                                    PropertyKind::Eraser => unreachable!("橡皮擦使用独立卡片"),
-                                }
-                                if rounded && !is_editing {
-                                    controls::corner_radius(ui, style);
-                                }
-                                if !is_editing
-                                    && let Some(id) = target
-                                    && let Some(index) = session.doc().elements().position(id)
-                                    && let Some(to) = controls::layers(
-                                        ui,
-                                        index,
-                                        session.doc().elements().len() - 1,
-                                    )
-                                {
-                                    session.execute(Command::MoveLayer { id, to });
-                                    ui.ctx().request_repaint();
-                                }
+        let selected_layer = (!is_editing).then_some(target).flatten().and_then(|id| {
+            session
+                .doc()
+                .elements()
+                .position(id)
+                .map(|index| (id, index, session.doc().elements().len() - 1))
+        });
+        let (panel, panel_kind) = match (kind, target) {
+            (PropertyKind::Eraser, _) => (&mut self.eraser_panel, PanelKind::Eraser),
+            (PropertyKind::Stroke, None) => (&mut self.brush_panel, PanelKind::Brush),
+            _ => {
+                let mut bottom_width = match kind {
+                    PropertyKind::Shape => 612.0,
+                    PropertyKind::Arrow => 634.0,
+                    PropertyKind::Text => 694.0,
+                    PropertyKind::Stroke => brush_controls::BOTTOM_PEN_WIDTH,
+                    PropertyKind::Eraser => unreachable!(),
+                };
+                if rounded {
+                    bottom_width += 190.0;
+                }
+                if selected_layer.is_some() {
+                    bottom_width += 190.0;
+                }
+                (
+                    &mut self.standard_panel,
+                    PanelKind::Standard {
+                        side_width,
+                        bottom_width,
+                    },
+                )
+            }
+        };
+        let mut selection_style = selection_style;
+        let mut layer_change = None;
+        let (rect, captured) = panel.show(
+            ctx,
+            panel_space,
+            panel_position,
+            panel_kind,
+            &title,
+            controls_id,
+            |ui, bottom, placement| match panel_kind {
+                PanelKind::Eraser => brush_controls::eraser(ui, eraser_radius, bottom),
+                PanelKind::Brush if bottom => {
+                    brush_controls::bottom_pen(ui, style, shortcuts, placement, true)
+                }
+                PanelKind::Brush => {
+                    brush_controls::pen(ui, style, shortcuts, true, Some(placement))
+                }
+                PanelKind::Standard { .. } => {
+                    let mut contents = |ui: &mut egui::Ui| {
+                        match kind {
+                            PropertyKind::Shape => controls::shape(ui, style, shortcuts, placement),
+                            PropertyKind::Arrow => controls::arrow(ui, style, shortcuts, placement),
+                            PropertyKind::Text => controls::text(
+                                ui,
+                                style,
+                                fonts,
+                                shortcuts,
+                                loader,
+                                &mut requested,
+                                selection_style.as_deref_mut(),
+                                Some(placement),
+                            ),
+                            PropertyKind::Stroke if bottom => {
+                                brush_controls::bottom_pen(ui, style, shortcuts, placement, false)
+                            }
+                            PropertyKind::Stroke => {
+                                brush_controls::pen(ui, style, shortcuts, false, Some(placement))
+                            }
+                            PropertyKind::Eraser => unreachable!(),
+                        }
+                        if rounded && !is_editing {
+                            controls::property_group(ui, 180.0, |ui| {
+                                controls::corner_radius(ui, style)
                             });
-                        });
-                    // egui 返回的是缩短前的视口；实际高度不会超过内容本身。
-                    let viewport_actual = scroll.inner_rect.with_max_y(
-                        scroll.inner_rect.top()
-                            + scroll.inner_rect.height().min(scroll.content_size.y),
-                    );
-                    let scrollbar_rect = egui::Rect::from_min_max(
-                        viewport_actual.right_top(),
-                        egui::pos2(
-                            (viewport_actual.right() + scrollbar_width).min(scroll_rect.right()),
-                            viewport_actual.bottom(),
-                        ),
-                    );
-                    let scrollbar_actual = if scroll.content_size.y > viewport_actual.height() + 0.5
-                    {
-                        scrollbar_rect
-                    } else {
-                        scrollbar_rect.with_max_x(scrollbar_rect.left())
+                        }
+                        if let Some((id, index, top)) = selected_layer
+                            && let Some(to) = controls::property_group(ui, 180.0, |ui| {
+                                controls::layers(ui, index, top)
+                            })
+                        {
+                            layer_change = Some((id, to));
+                        }
                     };
-                    (
-                        header_rect,
-                        header_actual,
-                        scroll_rect,
-                        viewport_actual,
-                        scrollbar_rect,
-                        scrollbar_actual,
-                    )
-                });
-                let panel_rect = card.response.rect;
-                let (
-                    header_rect,
-                    header_actual,
-                    scroll_rect,
-                    viewport_actual,
-                    scrollbar_rect,
-                    scrollbar_actual,
-                ) = card.inner;
-                let ctx = ui.ctx();
-                use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
-                record(
-                    ctx,
-                    LayoutNode::new("property_panel", NodeKind::LayoutControl, panel_rect)
-                        .allocated(geometry.outer)
-                        .content(panel_rect.intersect(geometry.content))
-                        .clip(panel_rect),
-                );
-                record(
-                    ctx,
-                    LayoutNode::new("property_header", NodeKind::LayoutControl, header_actual)
-                        .parent("property_panel")
-                        .allocated(header_rect)
-                        .content(header_rect)
-                        .clip(header_rect.intersect(geometry.content)),
-                );
-                record(
-                    ctx,
-                    LayoutNode::new("property_scroll", NodeKind::ScrollViewport, viewport_actual)
-                        .parent("property_panel")
-                        .allocated(scroll_rect)
-                        .content(viewport_actual)
-                        .clip(viewport_actual),
-                );
-                record(
-                    ctx,
-                    LayoutNode::new("property_scrollbar", NodeKind::Scrollbar, scrollbar_actual)
-                        .parent("property_panel")
-                        .allocated(scrollbar_rect)
-                        .content(scrollbar_rect)
-                        .clip(scrollbar_rect),
-                );
-                ctx.data_mut(|d| d.insert_temp(rect_id, panel_rect));
-            });
+                    ui.push_id(controls_id, |ui| {
+                        if bottom {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                contents(ui);
+                            });
+                        } else {
+                            contents(ui);
+                        }
+                    });
+                }
+            },
+        );
+        if let Some((id, to)) = layer_change {
+            session.execute(Command::MoveLayer { id, to });
+            ctx.request_repaint();
+        }
+        self.panel_captures_pointer = captured;
+        ctx.data_mut(|d| {
+            if let Some(rect) = rect {
+                d.insert_temp(rect_id, rect);
+            } else {
+                d.remove::<egui::Rect>(rect_id);
+            }
+        });
         self.requested_font = requested;
     }
 }

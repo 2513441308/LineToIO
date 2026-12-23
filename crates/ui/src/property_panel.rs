@@ -13,17 +13,47 @@ const SNAP_EXIT: f32 = 42.0;
 const CONTENT_GAP: f32 = 4.0;
 
 #[derive(Default)]
-pub(super) struct BrushPanel {
+pub(super) struct PropertyPanel {
     wide: bool,
     widths: [Option<f32>; 3],
     heights: [Option<f32>; 3],
     measured_heights: [Option<f32>; 3],
     resize_start: Vec2,
     preference: BrushPanelPosition,
+    dock_centered: bool,
     dock: BrushPanelPosition,
     floating: Option<Pos2>,
     drag: Option<PanelDrag>,
     layout_revision: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PanelKind {
+    Brush,
+    Eraser,
+    Standard { side_width: f32, bottom_width: f32 },
+}
+
+impl PanelKind {
+    fn id(self) -> egui::Id {
+        egui::Id::new(match self {
+            Self::Brush => "brush_properties",
+            Self::Eraser => "eraser_properties",
+            Self::Standard { .. } => "object_properties",
+        })
+    }
+
+    fn show_toggle(self, bottom: bool) -> bool {
+        matches!(self, Self::Brush) && !bottom
+    }
+
+    fn header_height(self, bottom: bool) -> f32 {
+        if self.show_toggle(bottom) {
+            ui_style::CONTROL_HEIGHT
+        } else {
+            22.0
+        }
+    }
 }
 
 struct PanelDrag {
@@ -32,19 +62,22 @@ struct PanelDrag {
     snap: Option<BrushPanelPosition>,
 }
 
-impl BrushPanel {
+impl PropertyPanel {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         available: Rect,
         preference: BrushPanelPosition,
-        eraser: bool,
+        kind: PanelKind,
+        title: &str,
+        scroll_id: (u64, u64),
         mut content: impl FnMut(&mut egui::Ui, bool, BrushPopup),
     ) -> (Option<Rect>, bool) {
         let screen = ctx.content_rect();
         if self.preference != preference {
             self.preference = preference;
             self.dock = preference;
+            self.dock_centered = true;
             self.floating = None;
             self.drag = None;
             self.change_layout(ctx);
@@ -52,25 +85,33 @@ impl BrushPanel {
 
         let bottom = self.dock == Bottom;
         let slot = self.slot(self.dock);
-        let limit = self.size_limit(self.dock, available.size(), eraser);
-        let size = self.display_size(self.dock, available.size(), eraser);
+        let limit = self.size_limit(self.dock, available.size(), kind);
+        let size = self.display_size(self.dock, available.size(), kind);
         let padding = panel_padding(bottom);
         let margin = outer_margin(bottom);
         let mut inner = limit - Vec2::splat(margin);
         if inner.x < 96.0 || inner.y < 64.0 {
             self.drag = None;
-            brush_controls::close_popups(ctx);
+            super::close_property_popups(ctx);
             return (None, false);
         }
 
         let pointer = ctx.input(|i| i.pointer.interact_pos());
         if let (Some(drag), Some(pointer)) = (&mut self.drag, pointer) {
             drag.origin = pointer - drag.offset;
-            drag.snap = snap_edge(screen, pointer, drag.snap);
+            drag.snap = snap_edge(screen, available, pointer, drag.snap);
         }
         let free_origin = self.drag.as_ref().map(|drag| drag.origin).or(self.floating);
+        let centered = self.dock_centered || !matches!(kind, PanelKind::Standard { .. });
         let bounds = free_origin.map_or_else(
-            || dock_bounds(available, self.dock, size),
+            || {
+                let bounds = dock_bounds(available, self.dock, size);
+                if centered {
+                    bounds
+                } else {
+                    bounds.translate(vec2(0.0, available.top() - bounds.top()))
+                }
+            },
             |pos| free_bounds(available, pos, size),
         );
         inner.y = inner.y.min(available.bottom() - bounds.top() - margin);
@@ -92,11 +133,7 @@ impl BrushPanel {
         let mut header_drag = None;
         let mut resize = None;
         let mut height = 0.0;
-        let id = egui::Id::new(if eraser {
-            "eraser_properties"
-        } else {
-            "brush_properties"
-        });
+        let id = kind.id();
         let card = egui::Area::new(id)
             .order(egui::Order::Middle)
             .fixed_pos(bounds.min)
@@ -109,12 +146,15 @@ impl BrushPanel {
                     .max_height(inner.y);
                 let geometry = card.geometry(ui);
                 let card = card.show(ui, |ui| {
+                    // 滚动条的显隐动画不能改变底部卡片与预览框的对齐。
+                    if bottom {
+                        ui.set_min_height((size.y - margin).max(0.0));
+                    }
                     ui.spacing_mut().item_spacing = vec2(6.0, CONTENT_GAP);
-                    let title = if eraser { "橡皮擦" } else { "画笔" };
                     let theme = Theme::light();
-                    let show_toggle = !bottom && !eraser;
+                    let show_toggle = kind.show_toggle(bottom);
                     let title_width = inner.x - if show_toggle { 54.0 } else { 0.0 };
-                    let title_height = header_height(bottom, eraser);
+                    let title_height = kind.header_height(bottom);
                     let interact_height = ui.spacing().interact_size.y;
                     ui.spacing_mut().interact_size.y = title_height;
                     let header = ui.horizontal(|ui| {
@@ -122,11 +162,16 @@ impl BrushPanel {
                             vec2(title_width, title_height),
                             egui::Sense::hover(),
                         );
-                        ui.painter().text(
-                            rect.left_center(),
-                            egui::Align2::LEFT_CENTER,
-                            title,
+                        let title_rect = rect.with_max_x(rect.right() - 24.0);
+                        let title = ui.painter().layout(
+                            title.to_owned(),
                             ui_style::font(ctx, theme.typography.ui_large),
+                            ui_style::color(theme.palette.on_surface),
+                            f32::INFINITY,
+                        );
+                        ui.painter().with_clip_rect(title_rect).galley(
+                            title_rect.left_center() - vec2(0.0, title.size().y / 2.0),
+                            title,
                             ui_style::color(theme.palette.on_surface),
                         );
                         let handle = rect.right_center() - vec2(8.0, 0.0);
@@ -160,8 +205,9 @@ impl BrushPanel {
                     } else {
                         egui::ScrollArea::vertical()
                     };
+                    let scroll_bounds = ui.available_rect_before_wrap();
                     let scroll = scroll
-                        .id_salt(("properties_scroll", self.layout_revision))
+                        .id_salt(("properties_scroll", &scroll_id, self.layout_revision))
                         .auto_shrink([false, true])
                         .max_width(inner.x)
                         .max_height(ui.available_height().max(0.0))
@@ -186,8 +232,15 @@ impl BrushPanel {
                         + scroll.content_size.y
                         + horizontal_bar
                         + margin;
+                    (
+                        header.response.rect,
+                        scroll_bounds,
+                        scroll.inner_rect,
+                        scroll.content_size,
+                    )
                 });
                 let rect = card.response.rect;
+                record_card_layout(ctx, geometry, rect, card.inner);
                 resize = resize_grips(
                     ui,
                     rect,
@@ -196,14 +249,6 @@ impl BrushPanel {
                     } else {
                         self.dock
                     },
-                );
-                use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
-                record(
-                    ctx,
-                    LayoutNode::new("property_panel", NodeKind::LayoutControl, rect)
-                        .allocated(geometry.outer)
-                        .content(rect.intersect(geometry.content))
-                        .clip(rect),
                 );
                 rect
             });
@@ -222,9 +267,9 @@ impl BrushPanel {
                 self.drag = Some(PanelDrag {
                     offset,
                     origin: pointer - offset,
-                    snap: snap_edge(screen, pointer, None),
+                    snap: snap_edge(screen, available, pointer, None),
                 });
-                brush_controls::close_popups(ctx);
+                super::close_property_popups(ctx);
             }
         }
         if let Some(drag) = &self.drag {
@@ -239,17 +284,18 @@ impl BrushPanel {
                             self.change_layout(ctx);
                         }
                         self.dock = dock;
+                        self.dock_centered = true;
                         self.floating = None;
                     } else {
                         self.floating = Some(free_bounds(available, drag.origin, size).min);
                     }
                 }
             } else if let Some(dock) = drag.snap {
-                let mut target_size = self.display_size(dock, available.size(), eraser);
+                let mut target_size = self.display_size(dock, available.size(), kind);
                 if (dock == Bottom) != bottom {
-                    let limit = self.size_limit(dock, available.size(), eraser);
+                    let limit = self.size_limit(dock, available.size(), kind);
                     let height =
-                        measure_destination(ctx, id, available, dock, limit, eraser, &mut content);
+                        measure_destination(ctx, id, available, dock, limit, kind, &mut content);
                     self.measured_heights[self.slot(dock)] = Some(height);
                     target_size.y = height.min(limit.y);
                 }
@@ -265,7 +311,7 @@ impl BrushPanel {
             if let Some(delta) = resize.delta {
                 if resize.started {
                     self.resize_start = card.inner.size();
-                    brush_controls::close_popups(ctx);
+                    super::close_property_popups(ctx);
                 }
                 let requested = self.resize_start + delta;
                 if resize.axes.x != 0.0 {
@@ -288,7 +334,7 @@ impl BrushPanel {
     }
 
     fn change_layout(&mut self, ctx: &egui::Context) {
-        brush_controls::close_popups(ctx);
+        super::close_property_popups(ctx);
         self.layout_revision = self.layout_revision.wrapping_add(1);
         ctx.request_repaint();
     }
@@ -301,12 +347,14 @@ impl BrushPanel {
         }
     }
 
-    fn size_limit(&self, dock: BrushPanelPosition, available: Vec2, eraser: bool) -> Vec2 {
-        let default_width = match (dock, eraser, self.wide) {
-            (Bottom, true, _) => brush_controls::BOTTOM_ERASER_WIDTH,
-            (Bottom, false, _) => brush_controls::BOTTOM_PEN_WIDTH,
-            (_, true, _) => ERASER_WIDTH,
-            (_, false, true) => WIDE_WIDTH,
+    fn size_limit(&self, dock: BrushPanelPosition, available: Vec2, kind: PanelKind) -> Vec2 {
+        let default_width = match (dock, kind) {
+            (Bottom, PanelKind::Eraser) => brush_controls::BOTTOM_ERASER_WIDTH,
+            (Bottom, PanelKind::Brush) => brush_controls::BOTTOM_PEN_WIDTH,
+            (Bottom, PanelKind::Standard { bottom_width, .. }) => bottom_width,
+            (_, PanelKind::Eraser) => ERASER_WIDTH,
+            (_, PanelKind::Standard { side_width, .. }) => side_width,
+            _ if self.wide => WIDE_WIDTH,
             _ => SLIM_WIDTH,
         };
         let slot = self.slot(dock);
@@ -314,17 +362,17 @@ impl BrushPanel {
             self.widths[slot].unwrap_or(default_width),
             self.heights[slot].unwrap_or(available.y),
         );
-        self.clamp_size(dock, requested, available, eraser)
+        self.clamp_size(dock, requested, available, kind)
     }
 
-    fn display_size(&self, dock: BrushPanelPosition, available: Vec2, eraser: bool) -> Vec2 {
-        let mut size = self.size_limit(dock, available, eraser);
-        let natural_height =
-            self.measured_heights[self.slot(dock)].unwrap_or(match (dock, eraser) {
-                (Bottom, _) => 102.0,
-                (_, true) => 172.0,
-                _ => 278.0,
-            });
+    fn display_size(&self, dock: BrushPanelPosition, available: Vec2, kind: PanelKind) -> Vec2 {
+        let mut size = self.size_limit(dock, available, kind);
+        let natural_height = self.measured_heights[self.slot(dock)].unwrap_or(match (dock, kind) {
+            (Bottom, PanelKind::Standard { .. }) => 170.0,
+            (Bottom, _) => 102.0,
+            (_, PanelKind::Eraser) => 172.0,
+            _ => 278.0,
+        });
         size.y = size.y.min(natural_height);
         size
     }
@@ -334,12 +382,14 @@ impl BrushPanel {
         dock: BrushPanelPosition,
         size: Vec2,
         available: Vec2,
-        eraser: bool,
+        kind: PanelKind,
     ) -> Vec2 {
-        let (min_width, max_width, min_height) = match (dock, eraser) {
-            (Bottom, true) => (192.0, brush_controls::BOTTOM_ERASER_WIDTH, 94.0),
-            (Bottom, false) => (240.0, brush_controls::BOTTOM_PEN_WIDTH, 112.0),
-            (_, true) => (144.0, 184.0, 128.0),
+        let (min_width, max_width, min_height) = match (dock, kind) {
+            (Bottom, PanelKind::Eraser) => (192.0, brush_controls::BOTTOM_ERASER_WIDTH, 94.0),
+            (Bottom, PanelKind::Brush) => (240.0, brush_controls::BOTTOM_PEN_WIDTH, 112.0),
+            (Bottom, PanelKind::Standard { bottom_width, .. }) => (240.0, bottom_width, 112.0),
+            (_, PanelKind::Eraser) => (144.0, 184.0, 128.0),
+            (_, PanelKind::Standard { .. }) => (240.0, 408.0, 128.0),
             _ => (SLIM_WIDTH, 292.0, 144.0),
         };
         let width = if dock == Bottom {
@@ -354,6 +404,46 @@ impl BrushPanel {
     }
 }
 
+fn record_card_layout(
+    ctx: &egui::Context,
+    geometry: ui_style::CardGeometry,
+    panel: Rect,
+    (header, scroll, viewport, content_size): (Rect, Rect, Rect, Vec2),
+) {
+    use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
+    let content = panel.intersect(geometry.content);
+    let height = viewport.height().min(content_size.y);
+    let visible = viewport
+        .with_max_y(viewport.top() + height)
+        .intersect(content);
+    let scrollbar =
+        Rect::from_min_max(visible.right_top(), pos2(content.right(), visible.bottom()));
+    let occupied = if height + 0.5 < content_size.y {
+        scrollbar
+    } else {
+        scrollbar.with_max_x(scrollbar.left())
+    };
+    for node in [
+        LayoutNode::new("property_panel", NodeKind::LayoutControl, panel)
+            .allocated(geometry.outer)
+            .content(content)
+            .clip(panel),
+        LayoutNode::new("property_header", NodeKind::LayoutControl, header)
+            .parent("property_panel")
+            .allocated(geometry.content.with_max_y(header.bottom()))
+            .clip(header.intersect(content)),
+        LayoutNode::new("property_scroll", NodeKind::ScrollViewport, visible)
+            .parent("property_panel")
+            .allocated(scroll)
+            .clip(visible),
+        LayoutNode::new("property_scrollbar", NodeKind::Scrollbar, occupied)
+            .parent("property_panel")
+            .allocated(scrollbar),
+    ] {
+        record(ctx, node);
+    }
+}
+
 fn panel_padding(bottom: bool) -> i8 {
     if bottom { 10 } else { 12 }
 }
@@ -362,21 +452,13 @@ fn outer_margin(bottom: bool) -> f32 {
     2.0 * (f32::from(panel_padding(bottom)) + ui_style::frame().stroke.width)
 }
 
-fn header_height(bottom: bool, eraser: bool) -> f32 {
-    if bottom || eraser {
-        22.0
-    } else {
-        ui_style::CONTROL_HEIGHT
-    }
-}
-
 fn measure_destination(
     ctx: &egui::Context,
     panel_id: egui::Id,
     available: Rect,
     dock: BrushPanelPosition,
     limit: Vec2,
-    eraser: bool,
+    kind: PanelKind,
     content: impl FnOnce(&mut egui::Ui, bool, BrushPopup),
 ) -> f32 {
     // 跨越横竖布局时，用目标布局的控件实际尺寸画落点。
@@ -409,7 +491,7 @@ fn measure_destination(
     } else {
         0.0
     };
-    header_height(bottom, eraser) + CONTENT_GAP + ui.min_size().y + margin + horizontal_bar
+    kind.header_height(bottom) + CONTENT_GAP + ui.min_size().y + margin + horizontal_bar
 }
 
 fn dock_bounds(available: Rect, dock: BrushPanelPosition, size: Vec2) -> Rect {
@@ -428,6 +510,7 @@ fn free_bounds(available: Rect, origin: Pos2, size: Vec2) -> Rect {
 
 fn snap_edge(
     screen: Rect,
+    available: Rect,
     pointer: Pos2,
     previous: Option<BrushPanelPosition>,
 ) -> Option<BrushPanelPosition> {
@@ -437,7 +520,8 @@ fn snap_edge(
     let edges = [
         (Left, (pointer.x - screen.left()).abs()),
         (Right, (screen.right() - pointer.x).abs()),
-        (Bottom, (screen.bottom() - pointer.y).abs()),
+        // 底边卡片停在缩放栏上方，拖到这条线附近即可进入吸附区。
+        (Bottom, (available.bottom() - pointer.y).max(0.0) + 12.0),
     ];
     if let Some((dock, _)) = edges
         .iter()
@@ -466,22 +550,26 @@ fn paint_snap_preview(
     .intersect(available);
     let theme = Theme::light();
     let brand = ui_style::color(theme.palette.brand);
+    // 预览层不接管指针，目标框也不会被拖动中的卡片遮住。
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::new("tool_panel_snap"),
     ));
+    let mut shadow = ui_style::shadow();
+    shadow.color = brand.gamma_multiply(0.34);
+    painter.add(shadow.as_shape(target, 12));
     painter.rect(
         zone,
         12.0,
-        brand.gamma_multiply(0.07),
-        egui::Stroke::new(1.0, brand.gamma_multiply(0.28)),
+        brand.gamma_multiply(0.09),
+        egui::Stroke::new(1.0, brand.gamma_multiply(0.40)),
         egui::StrokeKind::Inside,
     );
     painter.rect(
         target,
         12.0,
-        brand.gamma_multiply(0.12),
-        egui::Stroke::new(1.5, brand.gamma_multiply(0.72)),
+        brand.gamma_multiply(0.27),
+        egui::Stroke::new(2.0, brand),
         egui::StrokeKind::Inside,
     );
 

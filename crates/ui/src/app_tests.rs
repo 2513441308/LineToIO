@@ -1583,7 +1583,7 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     frame(&mut app, pos2(1038.0, 710.0), None);
     let bottom = snap_target().ok_or("离开右侧后应切换到底边")?;
     assert!((bottom.center().x - screen.x / 2.0).abs() < 1.0);
-    frame(&mut app, pos2(600.0, 660.0), None);
+    frame(&mut app, pos2(600.0, 600.0), None);
     assert!(snap_target().is_none(), "离开吸附距离以后预览应消失");
     let middle = pos2(500.0, 300.0);
     frame(&mut app, middle, None);
@@ -1597,7 +1597,7 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     );
 
     let start = header(&app, "brush_properties");
-    let bottom_edge = pos2(600.0, 710.0);
+    let bottom_edge = pos2(600.0, app.canvas.controls.zoom.top() - 18.0);
     frame(&mut app, start, Some(true));
     frame(&mut app, bottom_edge, None);
     let preview = snap_target().ok_or("缺少横向卡片落点")?;
@@ -1676,6 +1676,153 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
         1,
         "拖动或拉伸橡皮卡片时不能擦到画布"
     );
+    Ok(())
+}
+
+#[test]
+fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(), String> {
+    use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+    use lineto_io::settings::BrushPanelPosition::Bottom;
+
+    for (tool, panel_name, size) in [
+        (
+            Tool::Place(ShapeKind::Rect),
+            "object_properties",
+            vec2(1100.0, 720.0),
+        ),
+        (Tool::Connect, "object_properties", vec2(640.0, 400.0)),
+        (Tool::Text, "object_properties", vec2(1100.0, 720.0)),
+        (Tool::Select, "object_properties", vec2(640.0, 400.0)),
+        (Tool::Pen, "brush_properties", vec2(1100.0, 720.0)),
+        (Tool::Eraser, "eraser_properties", vec2(640.0, 400.0)),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.ensure_fonts(&ctx);
+        if tool == Tool::Select {
+            app.session.execute(lineto_engine::Command::AddShape {
+                kind: ShapeKind::Rect,
+                bounds: lineto_geom::Rect::new(285.0, 110.0, 395.0, 208.0),
+                style: Default::default(),
+            });
+        }
+        let before = app.session.doc_version();
+        app.preferences.canvas.brush_panel_position = Bottom;
+        app.toolbar.active = tool;
+        let frame = |app: &mut LineToIoApp, pos, pressed| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            workspace_frame_at_size(&ctx, app, size, events)
+        };
+        let header = || {
+            ctx.read_response(egui::Id::new(panel_name).with("move"))
+                .map(|response| response.rect.center())
+                .ok_or_else(|| format!("{tool:?} 缺少标题拖动区"))
+        };
+        let rendered_target = |out: &egui::FullOutput| {
+            let brand = crate::ui_style::color(lineto_theme::Theme::light().palette.brand);
+            let target = out.shapes.iter().rev().find_map(|item| match &item.shape {
+                egui::Shape::Rect(shape)
+                    if shape.stroke == egui::Stroke::new(2.0, brand)
+                        && shape.fill == brand.gamma_multiply(0.27)
+                        && item.clip_rect.contains_rect(shape.rect) =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            });
+            target.filter(|target| {
+                out.shapes.iter().any(|item| {
+                    matches!(&item.shape, egui::Shape::Rect(shape)
+                    if shape.blur_width > 0.0 && shape.rect.contains(target.center())
+                        && shape.fill == brand.gamma_multiply(0.34))
+                })
+            })
+        };
+        let blank = pos2(size.x / 2.0, size.y / 2.0);
+        for _ in 0..3 {
+            frame(&mut app, blank, None).drop_without_applying_deltas();
+        }
+        let bottom = app.canvas.controls.panel;
+        let floor = app.canvas.controls.zoom.top() - 12.0;
+        assert!((bottom.bottom() - floor).abs() < 2.0, "{tool:?} {bottom:?}");
+        assert!(
+            (bottom.center().x - blank.x).abs() < 1.0,
+            "{tool:?} {bottom:?}"
+        );
+
+        let start = header()?;
+        frame(&mut app, start, Some(true)).drop_without_applying_deltas();
+        let right_edge = pos2(size.x - 8.0, size.y * 0.4);
+        let out = frame(&mut app, right_edge, None);
+        let target = rendered_target(&out);
+        out.drop_without_applying_deltas();
+        let target = target.ok_or_else(|| format!("{tool:?} 右侧没有画出阴影预览"))?;
+        frame(&mut app, right_edge, Some(false)).drop_without_applying_deltas();
+        let out = frame(&mut app, right_edge, None);
+        assert!(rendered_target(&out).is_none(), "{tool:?} 松手后预览仍在");
+        out.drop_without_applying_deltas();
+        let right = app.canvas.controls.panel;
+        assert!(
+            (right.min - target.min).length() < 2.5,
+            "{tool:?} {right:?} / {target:?}"
+        );
+        assert!(
+            (right.size() - target.size()).length() < 2.5,
+            "{tool:?} {right:?} / {target:?}"
+        );
+
+        let grip = right.left_bottom() + vec2(5.0, -5.0);
+        let resize = grip + vec2(-24.0, -28.0);
+        for (point, button) in [
+            (grip, Some(true)),
+            (resize, None),
+            (resize, Some(false)),
+            (resize, None),
+        ] {
+            frame(&mut app, point, button).drop_without_applying_deltas();
+        }
+        let adjusted = app.canvas.controls.panel;
+        assert!(
+            adjusted.width() > right.width() + 8.0,
+            "{tool:?}: {right:?} → {adjusted:?}"
+        );
+        assert!(
+            adjusted.height() < right.height() - 5.0,
+            "{tool:?}: {right:?} → {adjusted:?}"
+        );
+
+        let start = header()?;
+        frame(&mut app, start, Some(true)).drop_without_applying_deltas();
+        let bottom_edge = pos2(size.x * 0.43, floor - 6.0);
+        let out = frame(&mut app, bottom_edge, None);
+        let target = rendered_target(&out);
+        out.drop_without_applying_deltas();
+        let target = target.ok_or_else(|| format!("{tool:?} 到缩放栏上方时没有画出底部阴影"))?;
+        frame(&mut app, bottom_edge, Some(false)).drop_without_applying_deltas();
+        frame(&mut app, bottom_edge, None).drop_without_applying_deltas();
+        let landed = app.canvas.controls.panel;
+        assert!(
+            (landed.min - target.min).length() < 2.5,
+            "{tool:?} {landed:?} / {target:?}"
+        );
+        assert!(
+            (landed.size() - target.size()).length() < 2.5,
+            "{tool:?} {landed:?} / {target:?}"
+        );
+        assert_eq!(
+            app.session.doc_version(),
+            before,
+            "{tool:?} 拖卡片影响了文档"
+        );
+    }
     Ok(())
 }
 
