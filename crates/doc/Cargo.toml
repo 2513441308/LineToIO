@@ -7,4 +7,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+url = "2.5"
 lineto-geom.workspace = true

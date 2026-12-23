@@ -11,11 +11,15 @@ lineto-ui.workspace = true
 lineto-log.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, features = ["links"] }
 egui.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winit.workspace = true
+wry = { version = "0.57.1", default-features = false }
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+lineto-doc.workspace = true
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

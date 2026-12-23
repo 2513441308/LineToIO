@@ -54,6 +54,12 @@ pub struct ArrowDisplay {
 /// 单条绘制指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
+    Webpage {
+        id: lineto_doc::ElementId,
+        bounds: Rect,
+        url: String,
+        selected: bool,
+    },
     Frame {
         bounds: Rect,
         name: String,
@@ -126,7 +132,8 @@ impl Scene {
                 let selected = match item {
                     DisplayItem::Shape(s) => &mut s.selected,
                     DisplayItem::Arrow(a) => &mut a.selected,
-                    DisplayItem::Frame { selected, .. }
+                    DisplayItem::Webpage { selected, .. }
+                    | DisplayItem::Frame { selected, .. }
                     | DisplayItem::Image { selected, .. }
                     | DisplayItem::Stroke { selected, .. }
                     | DisplayItem::Text { selected, .. } => selected,
@@ -147,6 +154,12 @@ impl Scene {
         for element in doc.elements().iter() {
             let selected = false;
             match &element.kind {
+                ElementKind::Webpage { bounds, url } => items.push(DisplayItem::Webpage {
+                    id: element.id,
+                    bounds: *bounds,
+                    url: url.clone(),
+                    selected,
+                }),
                 ElementKind::Frame { bounds, .. } => items.push(DisplayItem::Frame {
                     bounds: *bounds,
                     name: element.display_name().into(),

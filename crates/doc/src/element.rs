@@ -286,6 +286,10 @@ impl ArrowEndpoint {
 /// 一套端点模型同时覆盖自由、单端绑定与双端绑定箭头。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementKind {
+    Webpage {
+        bounds: Rect,
+        url: String,
+    },
     Frame {
         bounds: Rect,
         members: Vec<ElementId>,
@@ -353,6 +357,7 @@ impl Element {
             ElementKind::Stroke { .. } => "笔迹",
             ElementKind::Image { .. } => "图像",
             ElementKind::Frame { .. } => "画框",
+            ElementKind::Webpage { .. } => "网页",
         }
     }
 
@@ -370,7 +375,8 @@ impl Element {
             ElementKind::Shape { bounds, .. }
             | ElementKind::Text { bounds, .. }
             | ElementKind::Image { bounds, .. }
-            | ElementKind::Frame { bounds, .. } => *bounds,
+            | ElementKind::Frame { bounds, .. }
+            | ElementKind::Webpage { bounds, .. } => *bounds,
             ElementKind::Stroke { points } => points
                 .iter()
                 .map(|&p| Rect::from_points(p, p))

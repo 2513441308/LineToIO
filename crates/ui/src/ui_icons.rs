@@ -99,6 +99,7 @@ pub(crate) enum Icon {
     Image,
     Frame,
     Flowchart,
+    Webpage,
     Save,
 }
 impl Icon {
@@ -325,6 +326,11 @@ impl Icon {
                 path(&[(0., 2.5), (5., 2.5), (5., 4.5)]);
                 line((-7., 6.5), (-3., 6.5));
                 line((3., 6.5), (7., 6.5));
+            }
+            Self::Webpage => {
+                path(&[(-7., -6.), (7., -6.), (7., 6.), (-7., 6.), (-7., -6.)]);
+                line((-7., -2.5), (7., -2.5));
+                line((-5., -4.25), (-4., -4.25));
             }
             Self::Save => {
                 path(&[

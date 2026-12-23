@@ -20,10 +20,12 @@ mod toolbar;
 mod ui_diagnostics;
 mod ui_icons;
 mod ui_style;
+mod webpage;
 
 pub use app::LineToIoApp;
 pub use canvas::CanvasView;
 pub use toolbar::{Tool, Toolbar};
+pub use webpage::{WebPreview, WebPreviewEvent, WebPreviewHost};
 
 /// 弹出打开对话框。非 Windows 平台暂无原生对话框，返回 `None`。
 pub fn file_dialog_open() -> Option<std::path::PathBuf> {

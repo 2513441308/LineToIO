@@ -24,6 +24,7 @@ pub(super) enum Action {
     InsertImage,
     RenameFrame,
     ImportMermaid,
+    EmbedWebpage,
 }
 #[derive(Clone, Copy)]
 struct Shortcut {
@@ -297,6 +298,13 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "流程图 flowchart graph",
     },
     Entry {
+        action: Action::EmbedWebpage,
+        label: "嵌入网页",
+        icon: Icon::Webpage,
+        group: "文件",
+        keywords: "网址 链接 url https web",
+    },
+    Entry {
         action: Action::Delete,
         label: "删除所选对象",
         icon: Icon::Delete,
@@ -379,6 +387,7 @@ pub(super) enum Dialog {
     Settings,
     RenameFrame(lineto_doc::ElementId),
     ImportMermaid,
+    EmbedWebpage,
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -391,6 +400,7 @@ pub(super) struct WorkspaceDialogs {
     frame_rename: Option<(lineto_doc::ElementId, String)>,
     mermaid_preview: Option<Result<(lineto_doc::Document, lineto_render::Display), String>>,
     mermaid_import: Option<lineto_doc::Document>,
+    webpage_url: Option<String>,
 }
 impl WorkspaceDialogs {
     pub fn open_frame_name(&mut self, ctx: &egui::Context, session: &Session) {
@@ -406,6 +416,10 @@ impl WorkspaceDialogs {
 
     pub fn take_mermaid_import(&mut self) -> Option<lineto_doc::Document> {
         self.mermaid_import.take()
+    }
+
+    pub fn take_webpage_url(&mut self) -> Option<String> {
+        self.webpage_url.take()
     }
 
     pub fn is_open(&self) -> bool {
@@ -427,6 +441,7 @@ impl WorkspaceDialogs {
             m.surrender_focus(egui::Id::new("workspace_command_query"));
             m.surrender_focus(egui::Id::new("workspace_frame_name"));
             m.surrender_focus(egui::Id::new("workspace_mermaid_input"));
+            m.surrender_focus(egui::Id::new("workspace_webpage_url"));
         });
     }
     pub fn restore_focus(&mut self, ctx: &egui::Context, editing: bool) {
@@ -488,6 +503,7 @@ impl WorkspaceDialogs {
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
             Dialog::RenameFrame(_) => 112.0,
             Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
+            Dialog::EmbedWebpage => 133.0,
         }
         .min(screen.height() - margins.y - spacing.sm * 2.0);
         let outer = egui::vec2(width, height) + margins;
@@ -504,6 +520,47 @@ impl WorkspaceDialogs {
             ui.set_width(width);
             ui.set_height(height);
             match dialog {
+                Dialog::EmbedWebpage => {
+                    ui.heading("嵌入网页");
+                    let response = ui.add_sized(
+                        [width, ui_style::CONTROL_HEIGHT],
+                        egui::TextEdit::singleline(&mut self.query)
+                            .id(egui::Id::new("workspace_webpage_url"))
+                            .return_key(None)
+                            .hint_text("https://example.com"),
+                    );
+                    if self.focus {
+                        response.request_focus();
+                        self.focus = false;
+                    }
+                    let url = lineto_doc::webpage_url(&self.query);
+                    if !self.query.is_empty() && url.is_none() {
+                        ui.label("请输入有效的 HTTPS 地址");
+                    } else {
+                        ui.add_space(19.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let place = ui
+                            .add_enabled_ui(url.is_some(), |ui| {
+                                ui_style::button(ui, "放置网页", true, egui::vec2(96.0, 32.0))
+                            })
+                            .inner
+                            .clicked();
+                        let enter = !composing_this_frame
+                            && response.has_focus()
+                            && ui.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            });
+                        if (place || enter)
+                            && let Some(url) = url
+                        {
+                            self.webpage_url = Some(url.into());
+                            close = true;
+                        }
+                        close |=
+                            ui_style::button(ui, "取消", false, egui::vec2(64.0, 32.0)).clicked();
+                    });
+                }
                 Dialog::ImportMermaid => {
                     close = self.show_mermaid(ui, width, height);
                 }

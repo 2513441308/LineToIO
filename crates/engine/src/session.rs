@@ -150,6 +150,7 @@ impl Session {
                             | lineto_doc::ElementKind::Stroke { .. }
                             | lineto_doc::ElementKind::Image { .. }
                             | lineto_doc::ElementKind::Frame { .. }
+                            | lineto_doc::ElementKind::Webpage { .. }
                             | lineto_doc::ElementKind::Arrow {
                                 start: ArrowEndpoint::Free(_),
                                 ..
@@ -266,6 +267,24 @@ impl Session {
             self.history.advance_revision();
         }
         match command {
+            Command::AddWebpage { bounds, url } => {
+                if let Some(url) = lineto_doc::webpage_url(&url) {
+                    let id = self.doc.alloc_id();
+                    let name = self.doc.next_name("网页");
+                    self.doc.add(Element {
+                        id,
+                        name,
+                        kind: ElementKind::Webpage {
+                            bounds,
+                            url: url.into(),
+                        },
+                        style: lineto_doc::Style::default(),
+                        locked: false,
+                        z: 0,
+                    });
+                    self.selection.set(vec![id]);
+                }
+            }
             Command::AddFrame { bounds } => {
                 let id = self.doc.alloc_id();
                 let clips = self.doc.elements().frame_clips();
@@ -402,6 +421,9 @@ impl Session {
                     }
                     | ElementKind::Frame {
                         bounds: existing, ..
+                    }
+                    | ElementKind::Webpage {
+                        bounds: existing, ..
                     } = &mut element.kind
                 {
                     *existing = bounds;
@@ -460,6 +482,7 @@ impl Session {
                             lineto_doc::ElementKind::Shape { bounds, .. }
                             | lineto_doc::ElementKind::Text { bounds, .. }
                             | ElementKind::Image { bounds, .. }
+                            | ElementKind::Webpage { bounds, .. }
                             | ElementKind::Frame { bounds, .. } => {
                                 bounds.min_x += dx;
                                 bounds.max_x += dx;
@@ -797,6 +820,12 @@ impl Session {
             self.ensure_unlocked(*id)?;
         }
         match command {
+            Command::AddWebpage { bounds, url } => (valid_frame_bounds(*bounds)
+                && bounds.width() >= ShapeKind::MIN_INTERACTIVE_SIZE
+                && bounds.height() >= ShapeKind::MIN_INTERACTIVE_SIZE
+                && lineto_doc::webpage_url(url).is_some())
+            .then_some(())
+            .ok_or("invalid_webpage"),
             Command::AddFrame { bounds } => {
                 let size = ShapeKind::MIN_INTERACTIVE_SIZE;
                 (bounds.width().is_finite()
@@ -887,9 +916,14 @@ impl Session {
                     None => Err("missing_target"),
                     Some(
                         ElementKind::Shape { bounds: old, .. }
-                        | ElementKind::Frame { bounds: old, .. },
+                        | ElementKind::Frame { bounds: old, .. }
+                        | ElementKind::Webpage { bounds: old, .. },
                     ) if old == bounds => Err("unchanged"),
-                    Some(ElementKind::Shape { .. } | ElementKind::Frame { .. }) => Ok(()),
+                    Some(
+                        ElementKind::Shape { .. }
+                        | ElementKind::Frame { .. }
+                        | ElementKind::Webpage { .. },
+                    ) => Ok(()),
                     Some(_) => Err("wrong_kind"),
                 }
             }
@@ -1002,7 +1036,9 @@ impl Session {
                             }
                             changed |= next != *bounds;
                         }
-                        Some(ElementKind::Frame { bounds, .. }) => {
+                        Some(
+                            ElementKind::Frame { bounds, .. } | ElementKind::Webpage { bounds, .. },
+                        ) => {
                             found = true;
                             let next = offset_rect(*bounds, *dx, *dy);
                             if !valid_frame_bounds(next) {
@@ -1116,6 +1152,12 @@ impl Session {
         for mut element in elements {
             element.id = remap[&element.id];
             match &mut element.kind {
+                ElementKind::Webpage { bounds, url } => {
+                    *bounds = offset_rect(*bounds, dx, dy);
+                    if !valid_frame_bounds(*bounds) || lineto_doc::webpage_url(url).is_none() {
+                        return Err("invalid_webpage");
+                    }
+                }
                 ElementKind::Frame { bounds, members } => {
                     *bounds = offset_rect(*bounds, dx, dy);
                     if !valid_frame_bounds(*bounds) {

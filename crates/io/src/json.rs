@@ -108,7 +108,13 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         .elements()
         .iter()
         .any(|e| matches!(e.kind, ElementKind::Frame { .. }));
-    out.push_str(if has_frames {
+    let has_webpages = doc
+        .elements()
+        .iter()
+        .any(|e| matches!(e.kind, ElementKind::Webpage { .. }));
+    out.push_str(if has_webpages {
+        "8"
+    } else if has_frames {
         "7"
     } else if has_images {
         "6"
@@ -166,6 +172,16 @@ fn write_element(
     write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
+        ElementKind::Webpage { bounds, url } => {
+            if lineto_doc::webpage_url(url).is_none() || !valid_webpage_bounds(*bounds) {
+                return Err(invalid("网页地址或边界无效"));
+            }
+            out.push_str("{\"webpage\":{\"bounds\":");
+            write_rect(out, *bounds)?;
+            out.push_str(",\"url\":");
+            write_string(out, url);
+            out.push_str("}}");
+        }
         ElementKind::Frame { bounds, members } => {
             out.push_str("{\"frame\":{\"bounds\":");
             write_rect(out, *bounds)?;
@@ -638,7 +654,27 @@ fn read_element<'a>(
         Some(Value::Bool(locked)) if version >= 4 => *locked,
         _ => return Err(invalid("locked 必须是版本 4 的布尔值")),
     };
-    let kind = if let Some(frame) = kind_obj.get("frame") {
+    let kind = if let Some(page) = kind_obj.get("webpage") {
+        if version < 8 {
+            return Err(invalid("网页卡片需要版本 8 或更高"));
+        }
+        let obj = page
+            .as_object()
+            .ok_or_else(|| invalid("webpage 必须是对象"))?;
+        let bounds = read_rect(
+            obj.get("bounds")
+                .ok_or_else(|| invalid("webpage 缺少 bounds"))?,
+        )?;
+        if !valid_webpage_bounds(bounds) {
+            return Err(invalid("网页边界无效"));
+        }
+        let url =
+            lineto_doc::webpage_url(get_str(obj, "url")?).ok_or_else(|| invalid("网页地址无效"))?;
+        ElementKind::Webpage {
+            bounds,
+            url: url.into(),
+        }
+    } else if let Some(frame) = kind_obj.get("frame") {
         if version < 7 {
             return Err(invalid("画框需要版本 7 或更高"));
         }
@@ -913,6 +949,13 @@ fn read_text_runs(version: u32, value: Option<&Value>) -> Result<Vec<TextRun>, E
         });
     }
     Ok(runs)
+}
+
+fn valid_webpage_bounds(bounds: Rect) -> bool {
+    bounds.width().is_finite()
+        && bounds.height().is_finite()
+        && bounds.width() >= 32.0
+        && bounds.height() >= 32.0
 }
 
 fn read_rect(value: &Value) -> Result<Rect, Error> {

@@ -1,6 +1,8 @@
 //! LineToIO 桌面程序入口。
 
 mod log;
+#[cfg(windows)]
+mod web_preview;
 
 use lineto_ui::LineToIoApp;
 
@@ -56,7 +58,14 @@ fn main() -> eframe::Result<()> {
                 }
             }
             let _ = cc;
-            Ok(Box::new(LineToIoApp::with_user_settings()))
+            let app = LineToIoApp::with_user_settings();
+            #[cfg(windows)]
+            let app = {
+                let mut app = app;
+                app.set_web_preview_host(web_preview::NativeWebPreview::new(cc.egui_ctx.clone()));
+                app
+            };
+            Ok(Box::new(app))
         }),
     );
     if result.is_err() {

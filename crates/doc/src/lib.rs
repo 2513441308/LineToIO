@@ -23,6 +23,28 @@ pub use element::{
 };
 pub use id::{ElementId, IdGen};
 pub use raster::{MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, RasterImage, valid_image_bounds};
+
+/// Accept canonical, credential-free HTTPS addresses for webpage cards.
+pub fn webpage_url(input: &str) -> Option<url::Url> {
+    let input = input.trim();
+    if input.len() > 2048
+        || input
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let (scheme, _) = input.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    (url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= 2048)
+        .then_some(url)
+}
 pub use store::ElementStore;
 
 mod outline;

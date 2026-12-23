@@ -2,7 +2,7 @@
 use super::workspace_dialogs::Action;
 use crate::{ui_icons::Icon, ui_style};
 
-fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 11] {
+fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 12] {
     [
         (Icon::File, "新建画布", Action::New.shortcut_text()),
         (Icon::Open, "打开…", Action::Open.shortcut_text()),
@@ -11,6 +11,7 @@ fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 11] {
         (Icon::Image, "插入图像…", None),
         (Icon::Frame, "画框工具", None),
         (Icon::Flowchart, "导入 Mermaid…", None),
+        (Icon::Webpage, "嵌入网页…", None),
         (Icon::Search, "命令查找", Action::Commands.shortcut_text()),
         (Icon::View, "视图", Some("›")),
         (Icon::Help, "操作说明", None),
@@ -77,7 +78,7 @@ impl MainMenu {
             .show(|ui| {
                 rows(ui, content_width(ui.ctx(), &root), remaining, |ui| {
                     // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
-                    for (entry, value) in root[..7].iter().copied().zip([
+                    for (entry, value) in root[..8].iter().copied().zip([
                         Action::New,
                         Action::Open,
                         Action::Save,
@@ -85,6 +86,7 @@ impl MainMenu {
                         Action::InsertImage,
                         Action::Tool(crate::toolbar::Tool::Frame),
                         Action::ImportMermaid,
+                        Action::EmbedWebpage,
                     ]) {
                         let enabled = !editing && (value != Action::InsertImage || cfg!(windows));
                         if ui_style::main_menu_item(ui, entry.0, entry.1, entry.2, enabled)
@@ -100,8 +102,9 @@ impl MainMenu {
                     if ui_style::main_menu_item(ui, search.0, search.1, search.2, true).clicked() {
                         action = Some(Action::Commands);
                     }
-                    let view = ui_style::main_menu_item(ui, view.0, view.1, view.2, true);
-                    // egui 的子菜单自动选择贴近可视区的方向；其内部锚点是行，非外框。
+                    let mut view = ui_style::main_menu_item(ui, view.0, view.1, view.2, true);
+                    // 子菜单以该行的交互范围为锚点，向两侧补齐滚动区占用的间距。
+                    view.interact_rect = view.interact_rect.expand2(egui::vec2(gap / 2.0, 0.0));
                     egui::containers::menu::SubMenu::new().show(ui, &view, |ui| {
                         rows(
                             ui,

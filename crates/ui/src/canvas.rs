@@ -100,6 +100,7 @@ pub struct CanvasView {
     frame_creation: Option<Marquee>,
     pub(crate) rename_frame_requested: bool,
     image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
+    pub(crate) webpage: crate::webpage::WebpageState,
     image_textures: ImageTextures,
     ink: Option<InkGesture>,
     smart_pen: Option<smart_pen::Draft>,
@@ -293,6 +294,7 @@ impl CanvasView {
             frame_creation: None,
             rename_frame_requested: false,
             image_placement: None,
+            webpage: Default::default(),
             image_textures: Default::default(),
             ink: None,
             smart_pen: None,
@@ -395,7 +397,72 @@ impl CanvasView {
     /// 文档，则记 `aborted_kept_changes`，避免把已落盘到文档的修改误报为取消。
     pub(crate) fn cancel_drag_drafts(&mut self) {
         self.image_placement = None;
+        self.webpage.placement = None;
         self.cancel_drag_drafts_with("user_action");
+    }
+
+    pub(crate) fn begin_webpage_placement(&mut self, url: String) {
+        self.webpage.placement = Some(url);
+        self.cancel_placement_until_release = true;
+    }
+
+    fn webpage_placement_bounds(&self, center: Point) -> Rect {
+        let half_width = (self.viewport_size.0 * 0.36).min(330.0) / self.zoom;
+        let half_height = (self.viewport_size.1 * 0.34).min(222.0) / self.zoom;
+        Rect::new(
+            center.x - half_width,
+            center.y - half_height,
+            center.x + half_width,
+            center.y + half_height,
+        )
+    }
+
+    pub(crate) fn webpage_preview<'a>(
+        &self,
+        session: &'a Session,
+        ctx: &egui::Context,
+    ) -> Option<crate::WebPreview<'a>> {
+        let id = self.webpage.active?;
+        let viewport = self.webpage.viewport?;
+        let ElementKind::Webpage { bounds, url } = &session.doc().elements().get(id)?.kind else {
+            return None;
+        };
+        let bounds = self.edited_shape_bounds(id, *bounds);
+        let card = self.screen_rect(viewport.min, bounds);
+        let body = crate::webpage::body(card);
+        let mut clip = body.intersect(viewport);
+        if let Some((_, frame)) = session.doc().elements().frame_of(id) {
+            clip = clip.intersect(self.screen_rect(viewport.min, frame));
+        }
+        for control in [
+            self.controls.tools,
+            self.controls.menu,
+            self.controls.history,
+            self.controls.zoom,
+            self.controls.panel,
+        ] {
+            if clip.intersects(control) {
+                let candidates = [
+                    ERect::from_min_max(clip.min, Pos2::new(clip.max.x, control.min.y)),
+                    ERect::from_min_max(Pos2::new(clip.min.x, control.max.y), clip.max),
+                    ERect::from_min_max(clip.min, Pos2::new(control.min.x, clip.max.y)),
+                    ERect::from_min_max(Pos2::new(control.max.x, clip.min.y), clip.max),
+                ];
+                if let Some(best) = candidates.into_iter().max_by(|a, b| {
+                    let area = |r: &ERect| r.width().max(0.0) * r.height().max(0.0);
+                    area(a).total_cmp(&area(b))
+                }) {
+                    clip = best;
+                }
+            }
+        }
+        Some(crate::WebPreview {
+            id,
+            url,
+            bounds: body,
+            clip,
+            pixels_per_point: ctx.pixels_per_point(),
+        })
     }
 
     pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
@@ -470,6 +537,7 @@ impl CanvasView {
         self.suppress_click = true;
         self.last_pointer = None;
         self.style_preview = None;
+        self.webpage = Default::default();
         self.reset_view();
     }
 
@@ -591,12 +659,14 @@ impl CanvasView {
         if self.document_generation != session.document_generation() {
             self.document_generation = session.document_generation();
             self.cancel_drag_drafts();
+            self.webpage = Default::default();
             self.laser.clear();
             self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
             self.suppress_click = true;
             self.last_pointer = None;
         }
         let viewport = ui.available_rect_before_wrap();
+        self.webpage.viewport = Some(viewport);
         self.blank_clicked = false;
         let response = ui.allocate_rect(viewport, Sense::click_and_drag());
         let origin = viewport.min;
@@ -719,6 +789,8 @@ impl CanvasView {
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escape {
             self.image_placement = None;
+            self.webpage.placement = None;
+            self.webpage.active = None;
             if toolbar.active == Tool::Frame && self.frame_creation.is_none() {
                 toolbar.active = Tool::Select;
             }
@@ -807,9 +879,26 @@ impl CanvasView {
             self.suppress_click = true;
             repaint = true;
         }
+        if self.webpage.placement.is_some()
+            && !interrupted
+            && !self.suppress_click
+            && !self.cancel_placement_until_release
+            && response.clicked_by(egui::PointerButton::Primary)
+            && let Some(pointer) = pointer_pos.filter(|&pos| on_canvas(pos))
+            && let Some(url) = self.webpage.placement.take()
+        {
+            let (x, y) = self.to_doc(
+                f64::from(pointer.x - origin.x),
+                f64::from(pointer.y - origin.y),
+            );
+            let bounds = self.webpage_placement_bounds(Point::new(x, y));
+            commit_gesture(session, Command::AddWebpage { bounds, url });
+            self.suppress_click = true;
+            repaint = true;
+        }
         let release_pointer = pointer_pos
             .or(self.last_pointer)
-            .filter(|_| self.image_placement.is_none());
+            .filter(|_| self.image_placement.is_none() && self.webpage.placement.is_none());
         if !interrupted
             && !self.panning
             && let Some(pointer) = release_pointer
@@ -1160,6 +1249,21 @@ impl CanvasView {
                 self.blank_clicked = hit.is_none();
                 match toolbar.active {
                     Tool::Select => {
+                        if let Some(id) = hit
+                            && let Some(element) = session.doc().elements().get(id)
+                            && let ElementKind::Webpage { bounds, url } = &element.kind
+                        {
+                            let active = self.webpage.active == Some(id);
+                            let (primary, browser) =
+                                crate::webpage::buttons(self.screen_rect(origin, *bounds), active);
+                            if primary.contains(pointer) {
+                                self.webpage.active = if active { None } else { Some(id) };
+                                self.webpage.loading = !active;
+                                self.webpage.error = None;
+                            } else if browser.is_some_and(|button| button.contains(pointer)) {
+                                self.webpage.open_external = Some(url.clone());
+                            }
+                        }
                         match hit {
                             Some(id) => session.selection_mut().set(vec![id]),
                             None => session.selection_mut().clear(),
@@ -1287,6 +1391,24 @@ impl CanvasView {
         if let Some(draft) = &self.frame_creation {
             self.paint_frame(&painter, origin, draft.rect(), "画框", true);
         }
+        if !interrupted
+            && let Some(url) = &self.webpage.placement
+            && let Some(pointer) = pointer_hover.filter(|&pos| on_canvas(pos))
+        {
+            let (x, y) = self.to_doc(
+                f64::from(pointer.x - origin.x),
+                f64::from(pointer.y - origin.y),
+            );
+            self.paint_webpage(
+                &painter,
+                origin,
+                self.webpage_placement_bounds(Point::new(x, y)),
+                url,
+                None,
+                true,
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         if let Some(marquee) = &self.marquee {
             let rect = self.screen_rect(origin, marquee.rect());
             let accent = color32(self.theme.palette.selection);
@@ -1297,7 +1419,10 @@ impl CanvasView {
             );
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, accent), StrokeKind::Inside);
         }
-        if matches!(toolbar.active, Tool::Select) && self.image_placement.is_none() {
+        if matches!(toolbar.active, Tool::Select)
+            && self.image_placement.is_none()
+            && self.webpage.placement.is_none()
+        {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
             self.draw_arrow_handles(&painter, origin, session, edited_arrow.as_ref());
         }
@@ -1323,7 +1448,10 @@ impl CanvasView {
     }
 
     pub(crate) fn has_creation_preview(&self) -> bool {
-        self.placement.is_some() || self.frame_creation.is_some() || self.image_placement.is_some()
+        self.placement.is_some()
+            || self.frame_creation.is_some()
+            || self.image_placement.is_some()
+            || self.webpage.placement.is_some()
     }
 
     pub(crate) fn has_smart_pen_draft(&self) -> bool {
@@ -1610,6 +1738,7 @@ impl CanvasView {
             ElementKind::Shape { kind, bounds, .. } => (bounds, kind == ShapeKind::Circle),
             ElementKind::Image { bounds, .. } => (bounds, true),
             ElementKind::Frame { bounds, .. } => (bounds, false),
+            ElementKind::Webpage { bounds, .. } => (bounds, false),
             _ => return None,
         };
         resize::hit(self.screen_rect(origin, bounds), pointer)
@@ -1646,7 +1775,9 @@ impl CanvasView {
                     && (e.is_shape()
                         || matches!(
                             e.kind,
-                            ElementKind::Image { .. } | ElementKind::Frame { .. }
+                            ElementKind::Image { .. }
+                                | ElementKind::Frame { .. }
+                                | ElementKind::Webpage { .. }
                         ))
             })
         else {
@@ -1719,6 +1850,7 @@ impl CanvasView {
                 }
                 ElementKind::Shape { bounds, .. }
                 | ElementKind::Text { bounds, .. }
+                | ElementKind::Webpage { bounds, .. }
                 | ElementKind::Image { bounds, .. } => {
                     if bounds.contains(lineto_geom::Point::new(x, y)) {
                         return Some(element.id);
@@ -1908,6 +2040,7 @@ impl CanvasView {
                 && let Some(e) = preview.elements_mut().get_mut(draft.id)
                 && let ElementKind::Shape { bounds, .. }
                 | ElementKind::Image { bounds, .. }
+                | ElementKind::Webpage { bounds, .. }
                 | ElementKind::Frame { bounds, .. } = &mut e.kind
             {
                 *bounds = draft.bounds;
@@ -1949,6 +2082,14 @@ impl CanvasView {
                 painter
             };
             match item {
+                DisplayItem::Webpage {
+                    id,
+                    bounds,
+                    url,
+                    selected,
+                } => {
+                    self.paint_webpage(painter, origin, *bounds, url, Some(*id), *selected);
+                }
                 DisplayItem::Frame {
                     bounds,
                     name,
@@ -2066,6 +2207,99 @@ impl CanvasView {
                         arrow.selected.then_some(accent.gamma_multiply(0.25)),
                     );
                 }
+            }
+        }
+    }
+
+    fn paint_webpage(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        bounds: Rect,
+        url: &str,
+        id: Option<ElementId>,
+        selected: bool,
+    ) {
+        let rect = self.screen_rect(origin, bounds);
+        let palette = self.theme.palette;
+        let color = color32(palette.on_surface);
+        let border = color32(if selected {
+            palette.selection
+        } else {
+            palette.border
+        });
+        painter.rect(
+            rect,
+            6.0,
+            color32(palette.island),
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let painter = painter.with_clip_rect(rect.shrink(1.0));
+        let font = crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size);
+        painter.text(
+            rect.min + Vec2::new(10.0, 8.0),
+            egui::Align2::LEFT_TOP,
+            url,
+            font.clone(),
+            color,
+        );
+        if let Some(id) = id {
+            let active = self.webpage.active == Some(id);
+            let (primary, browser) = crate::webpage::buttons(rect, active);
+            for (button, label) in [
+                (
+                    Some(primary),
+                    if active {
+                        "退出网页"
+                    } else {
+                        "加载网页"
+                    },
+                ),
+                (browser, "在浏览器中打开"),
+            ] {
+                if let Some(button) = button {
+                    let hover = painter
+                        .ctx()
+                        .pointer_hover_pos()
+                        .is_some_and(|p| button.contains(p));
+                    painter.rect(
+                        button,
+                        4.0,
+                        color32(if hover {
+                            palette.surface_high
+                        } else {
+                            palette.surface_mid
+                        }),
+                        Stroke::new(1.0, color32(palette.border)),
+                        StrokeKind::Inside,
+                    );
+                    painter.text(
+                        button.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        font.clone(),
+                        color,
+                    );
+                }
+            }
+            let message = if active && self.webpage.loading {
+                Some("正在加载网页…")
+            } else {
+                self.webpage
+                    .error
+                    .as_ref()
+                    .filter(|(page, _)| *page == id)
+                    .map(|(_, message)| message.as_str())
+            };
+            if let Some(message) = message {
+                painter.text(
+                    rect.min + Vec2::new(10.0, 76.0),
+                    egui::Align2::LEFT_TOP,
+                    message,
+                    font,
+                    color,
+                );
             }
         }
     }

@@ -83,6 +83,7 @@ struct PasteChord {
 pub struct LineToIoApp {
     session: Session,
     canvas: CanvasView,
+    web_host: Option<Box<dyn crate::WebPreviewHost>>,
     toolbar: Toolbar,
     /// 三类形状槽位各自记住的变体。
     shape_variants: ShapeVariants,
@@ -153,6 +154,7 @@ impl LineToIoApp {
         LineToIoApp {
             session: Session::new(),
             canvas,
+            web_host: None,
             toolbar,
             shape_variants: ShapeVariants::default(),
             pen_variant: Tool::Pen,
@@ -783,6 +785,7 @@ impl LineToIoApp {
             Action::Open => self.open(ctx),
             Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
             Action::ImportMermaid => self.dialogs.open(ctx, Dialog::ImportMermaid, return_focus),
+            Action::EmbedWebpage => self.dialogs.open(ctx, Dialog::EmbedWebpage, return_focus),
             Action::InsertImage =>
             {
                 #[cfg(windows)]
@@ -1199,10 +1202,55 @@ impl eframe::App for LineToIoApp {
         self.ensure_fonts(ui.ctx());
         self.tint_titlebar(frame);
         self.show_contents(ui);
+        self.update_web_preview(ui.ctx(), frame);
     }
 }
 
 impl LineToIoApp {
+    pub fn set_web_preview_host(&mut self, host: impl crate::WebPreviewHost + 'static) {
+        self.web_host = Some(Box::new(host));
+    }
+
+    fn update_web_preview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let blocked = self.dialogs.is_open()
+            || self.pending_document_change.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || self.canvas.text_editor.is_open();
+        let request = (!blocked)
+            .then(|| self.canvas.webpage_preview(&self.session, ctx))
+            .flatten();
+        let active = self.canvas.webpage.active;
+        let event = match self.web_host.as_mut() {
+            Some(host) => host.update(frame, request),
+            None if request.is_some() => {
+                crate::WebPreviewEvent::Failed("当前平台无法嵌入网页".into())
+            }
+            None => return,
+        };
+        if let Some(id) = active {
+            match event {
+                crate::WebPreviewEvent::Loading => {
+                    self.canvas.webpage.loading = true;
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                crate::WebPreviewEvent::Loaded => {
+                    if std::mem::take(&mut self.canvas.webpage.loading) {
+                        ctx.request_repaint();
+                    }
+                }
+                crate::WebPreviewEvent::Exit => {
+                    self.canvas.webpage.active = None;
+                    ctx.request_repaint();
+                }
+                crate::WebPreviewEvent::Failed(error) => {
+                    self.canvas.webpage.active = None;
+                    self.canvas.webpage.error = Some((id, error));
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
     /// 实际窗口与输入回归共用完整工作区入口。
     fn show_contents(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1642,6 +1690,16 @@ impl LineToIoApp {
             });
             self.toolbar.active = Tool::Select;
             ctx.request_repaint();
+        }
+        if let Some(url) = self.dialogs.take_webpage_url() {
+            self.toolbar.active = Tool::Select;
+            self.canvas.begin_webpage_placement(url);
+            ctx.request_repaint();
+        }
+        if let Some(url) = self.canvas.webpage.open_external.take()
+            && let Some(url) = lineto_doc::webpage_url(&url)
+        {
+            ctx.open_url(egui::OpenUrl::new_tab(url.as_str()));
         }
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);

@@ -101,6 +101,21 @@ impl Scene {
                 )?;
             }
             let s = match item {
+                DisplayItem::Webpage { bounds, url, .. } => {
+                    writeln!(
+                        out,
+                        r##"<rect x="{}" y="{}" width="{}" height="{}" fill="white" stroke="#8b7560"/>"##,
+                        bounds.min_x,
+                        bounds.min_y,
+                        bounds.width(),
+                        bounds.height()
+                    )?;
+                    label(&mut out, *bounds, url, &Style::default())?;
+                    if clip.is_some() {
+                        writeln!(out, "</g>")?;
+                    }
+                    continue;
+                }
                 DisplayItem::Frame {
                     bounds: b, name, ..
                 } => {
@@ -154,7 +169,9 @@ impl Scene {
             pad = pad.max(f64::from(w));
             let stroke = format!(r#"{} stroke-width="{w}""#, color("stroke", s.stroke));
             match item {
-                DisplayItem::Frame { .. } | DisplayItem::Image { .. } => {
+                DisplayItem::Webpage { .. }
+                | DisplayItem::Frame { .. }
+                | DisplayItem::Image { .. } => {
                     unreachable!("already emitted")
                 }
                 DisplayItem::Shape(v) => {
