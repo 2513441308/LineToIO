@@ -267,7 +267,9 @@ impl Card {
         let geometry = self.geometry(ui);
         let frame = frame().inner_margin(egui::Margin::same(self.padding));
         let mut prepared = frame.begin(ui);
-        prepared.content_ui.set_clip_rect(geometry.content);
+        prepared
+            .content_ui
+            .set_clip_rect(geometry.content.intersect(ui.clip_rect()));
         if let Some(width) = self.width {
             prepared.content_ui.set_width(width);
         }

@@ -1902,7 +1902,7 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
 #[test]
 fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(), String> {
     use egui::{Event, Modifiers, PointerButton, pos2, vec2};
-    use lineto_io::settings::BrushPanelPosition::Bottom;
+    use lineto_io::settings::BrushPanelPosition::{Bottom, Left, Right};
 
     for (tool, panel_name, size) in [
         (
@@ -1974,6 +1974,7 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
         for _ in 0..3 {
             frame(&mut app, blank, None).drop_without_applying_deltas();
         }
+        let notice_before_drag = app.file_notice.clone();
         let bottom = app.canvas.controls.panel;
         let floor = app.canvas.controls.zoom.top() - 12.0;
         assert!((bottom.bottom() - floor).abs() < 2.0, "{tool:?} {bottom:?}");
@@ -2002,6 +2003,18 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
             (right.size() - target.size()).length() < 2.5,
             "{tool:?} {right:?} / {target:?}"
         );
+
+        let start = header()?;
+        let over_bottom_controls = app.canvas.controls.zoom.center();
+        frame(&mut app, start, Some(true)).drop_without_applying_deltas();
+        frame(&mut app, over_bottom_controls, None).drop_without_applying_deltas();
+        assert!(
+            app.layout_warning_shown.is_none(),
+            "{tool:?} 快速拖过底栏: {:?}",
+            app.layout_warning_shown
+        );
+        frame(&mut app, right_edge, Some(false)).drop_without_applying_deltas();
+        frame(&mut app, right_edge, None).drop_without_applying_deltas();
 
         let grip = right.left_bottom() + vec2(5.0, -5.0);
         let resize = grip + vec2(-24.0, -28.0);
@@ -2041,6 +2054,107 @@ fn all_property_cards_resize_drag_and_paint_the_actual_snap_target() -> Result<(
             (landed.size() - target.size()).length() < 2.5,
             "{tool:?} {landed:?} / {target:?}"
         );
+        let corner = landed.right_top() + vec2(-5.0, 5.0);
+        for (point, button) in [
+            (corner, Some(true)),
+            (corner + vec2(-190.0, -240.0), None),
+            (corner + vec2(95.0, 100.0), None),
+            (corner + vec2(-190.0, -260.0), None),
+            (corner + vec2(95.0, 50.0), Some(false)),
+            (blank, None),
+        ] {
+            frame(&mut app, point, button).drop_without_applying_deltas();
+            assert!(
+                app.layout_warning_shown.is_none(),
+                "{tool:?} {point:?}: {:?}",
+                app.layout_warning_shown
+            );
+            let panel = app.canvas.controls.panel;
+            assert!(panel.bottom() <= floor + 0.5, "{tool:?} {panel:?}");
+        }
+        let mode_button = |app: &mut LineToIoApp, label: &str| {
+            let out = frame(app, blank, None);
+            let point = out.shapes.iter().find_map(|item| {
+                let egui::Shape::Text(text) = &item.shape else {
+                    return None;
+                };
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                (text.galley.text() == label && item.clip_rect.contains_rect(rect))
+                    .then_some(rect.center())
+            });
+            out.drop_without_applying_deltas();
+            point.ok_or_else(|| format!("{tool:?} 缺少 {label} 按钮"))
+        };
+        let click = |app: &mut LineToIoApp, at| {
+            frame(app, at, Some(true)).drop_without_applying_deltas();
+            frame(app, at, Some(false)).drop_without_applying_deltas();
+            for _ in 0..3 {
+                frame(app, blank, None).drop_without_applying_deltas();
+            }
+        };
+        for position in [Bottom, Left, Right] {
+            app.preferences.canvas.brush_panel_position = position;
+            for _ in 0..3 {
+                frame(&mut app, blank, None).drop_without_applying_deltas();
+            }
+            if let Ok(wide) = mode_button(&mut app, "宽版") {
+                click(&mut app, wide);
+            }
+            let wide = app.canvas.controls.panel;
+            let compact = mode_button(&mut app, "细长")?;
+            click(&mut app, compact);
+            let slim = app.canvas.controls.panel;
+            assert!(
+                slim.width() + 8.0 < wide.width(),
+                "{tool:?} {position:?}: {wide:?} → {slim:?}"
+            );
+            assert!(
+                app.layout_warning_shown.is_none(),
+                "{tool:?} {position:?}: {:?}",
+                app.layout_warning_shown
+            );
+            let expand = mode_button(&mut app, "宽版")?;
+            click(&mut app, expand);
+            assert!((app.canvas.controls.panel.width() - wide.width()).abs() < 1.0);
+
+            if position != Bottom {
+                let panel = app.canvas.controls.panel;
+                let dir = if position == Left { 1.0 } else { -1.0 };
+                let edge = if position == Left {
+                    panel.right()
+                } else {
+                    panel.left()
+                };
+                let grip = pos2(edge - dir * 5.0, panel.center().y);
+                let min = grip - vec2(dir * (panel.width() - 145.0), 0.0);
+                frame(&mut app, grip, Some(true)).drop_without_applying_deltas();
+                frame(&mut app, min, None).drop_without_applying_deltas();
+                assert!(
+                    app.canvas.controls.panel.width() <= 146.0,
+                    "{tool:?} {position:?}"
+                );
+                frame(&mut app, min + vec2(dir * 3.0, 0.0), Some(false))
+                    .drop_without_applying_deltas();
+                assert!((app.canvas.controls.panel.width() - 148.0).abs() < 1.0);
+                assert!(
+                    app.layout_warning_shown.is_none(),
+                    "{tool:?} {position:?}: {:?}",
+                    app.layout_warning_shown
+                );
+                if tool == Tool::Place(ShapeKind::Rect) && position == Left {
+                    let stroke = mode_button(&mut app, "粗")?;
+                    click(&mut app, stroke);
+                    assert_eq!(
+                        app.canvas.new_style.stroke_width,
+                        lineto_io::settings::DEFAULT_STROKE_SHORTCUTS[2],
+                    );
+                }
+                let expand = mode_button(&mut app, "宽版")?;
+                click(&mut app, expand);
+                assert!((app.canvas.controls.panel.width() - wide.width()).abs() < 1.0);
+            }
+        }
+        assert_eq!(app.file_notice, notice_before_drag, "{tool:?}");
         assert_eq!(
             app.session.doc_version(),
             before,

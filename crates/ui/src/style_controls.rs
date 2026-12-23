@@ -120,16 +120,22 @@ pub(super) fn text(
             .and_then(|s| s.font_size)
             .unwrap_or(style.font_size);
         let original_size = size;
+        let field_width = ui.spacing().interact_size.x * 2.0;
+        let inline = ui.available_width()
+            >= field_width + 3.0 * (ui.spacing().interact_size.x + ui.spacing().item_spacing.x);
         let mut options = shortcuts.font_sizes.chunks(3);
         ui.horizontal(|ui| {
             ui.add_sized(
-                [ui.spacing().interact_size.x * 2.0, ui_style::CONTROL_HEIGHT],
+                [
+                    field_width.min(ui.available_width()),
+                    ui_style::CONTROL_HEIGHT,
+                ],
                 egui::DragValue::new(&mut size)
                     .range(FONT_RANGE)
                     .speed(1.0)
                     .suffix(" px"),
             );
-            if let Some(first) = options.next() {
+            if inline && let Some(first) = options.next() {
                 font_size_options(ui, &mut size, first);
             }
         });
