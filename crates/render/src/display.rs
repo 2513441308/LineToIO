@@ -88,71 +88,109 @@ impl Display {
 
 /// 把文档转换成显示列表。`selection` 用于高亮当前选中元素。
 pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
-    let mut items = Vec::with_capacity(doc.elements().len());
-    for element in doc.elements().iter() {
-        let selected = selection.contains(&element.id);
-        match &element.kind {
-            ElementKind::Stroke { points } => {
-                items.push(DisplayItem::Stroke {
-                    id: element.id,
-                    points: points.clone(),
-                    bounds: element.bounds(),
-                    style: element.style.clone(),
-                    selected,
-                });
-            }
-            ElementKind::Shape {
-                kind,
-                bounds,
-                text,
-                text_runs,
-            } => {
-                items.push(DisplayItem::Shape(ShapeDisplay {
-                    bounds: *bounds,
-                    style: element.style.clone(),
-                    kind: *kind,
-                    text: text.clone(),
-                    text_runs: text_runs.clone(),
-                    selected,
-                    corner_radius: element.style.corner_radius,
-                }));
-            }
-            ElementKind::Text {
-                bounds,
-                text,
-                text_runs,
-            } => {
-                items.push(DisplayItem::Text {
-                    bounds: *bounds,
-                    text: text.clone(),
-                    text_runs: text_runs.clone(),
-                    style: element.style.clone(),
-                    selected,
-                });
-            }
-            ElementKind::Arrow { start, end, label } => {
-                let Some(route) = doc.elements().arrow_route_for(element.id, *start, *end) else {
-                    continue;
+    Scene::from_document(doc).with_selection(selection)
+}
+
+/// 正式绘制数据不持有任何视图状态。对象编号随有效指令收集，跳过无效连线也不会错位。
+pub struct Scene {
+    display: Display,
+    ids: Vec<lineto_doc::ElementId>,
+}
+
+impl Scene {
+    pub fn display(&self) -> &Display {
+        &self.display
+    }
+
+    pub fn with_selection(mut self, selection: &[lineto_doc::ElementId]) -> Display {
+        if !selection.is_empty() {
+            for (item, id) in self.display.items.iter_mut().zip(self.ids) {
+                let selected = match item {
+                    DisplayItem::Shape(s) => &mut s.selected,
+                    DisplayItem::Arrow(a) => &mut a.selected,
+                    DisplayItem::Stroke { selected, .. } | DisplayItem::Text { selected, .. } => {
+                        selected
+                    }
                 };
-                let (Some(&start), Some(&end)) = (route.first(), route.last()) else {
-                    continue;
-                };
-                items.push(DisplayItem::Arrow(ArrowDisplay {
-                    start,
-                    end,
-                    route,
-                    style: element.style.clone(),
-                    selected,
-                    arrow_head: element.style.arrow_head,
-                    stroke_style: element.style.stroke_style,
-                    label: label.clone(),
-                }));
+                *selected = selection.contains(&id);
             }
         }
+        self.display
     }
-    Display {
-        items,
-        bounds: doc.elements().bounds(),
+
+    pub fn from_document(doc: &Document) -> Self {
+        let mut ids = Vec::with_capacity(doc.elements().len());
+        let mut items = Vec::with_capacity(doc.elements().len());
+        for element in doc.elements().iter() {
+            let selected = false;
+            match &element.kind {
+                ElementKind::Stroke { points } => {
+                    items.push(DisplayItem::Stroke {
+                        id: element.id,
+                        points: points.clone(),
+                        bounds: element.bounds(),
+                        style: element.style.clone(),
+                        selected,
+                    });
+                }
+                ElementKind::Shape {
+                    kind,
+                    bounds,
+                    text,
+                    text_runs,
+                } => {
+                    items.push(DisplayItem::Shape(ShapeDisplay {
+                        bounds: *bounds,
+                        style: element.style.clone(),
+                        kind: *kind,
+                        text: text.clone(),
+                        text_runs: text_runs.clone(),
+                        selected,
+                        corner_radius: element.style.corner_radius,
+                    }));
+                }
+                ElementKind::Text {
+                    bounds,
+                    text,
+                    text_runs,
+                } => {
+                    items.push(DisplayItem::Text {
+                        bounds: *bounds,
+                        text: text.clone(),
+                        text_runs: text_runs.clone(),
+                        style: element.style.clone(),
+                        selected,
+                    });
+                }
+                ElementKind::Arrow { start, end, label } => {
+                    let Some(route) = doc.elements().arrow_route_for(element.id, *start, *end)
+                    else {
+                        continue;
+                    };
+                    let (Some(&start), Some(&end)) = (route.first(), route.last()) else {
+                        continue;
+                    };
+                    items.push(DisplayItem::Arrow(ArrowDisplay {
+                        start,
+                        end,
+                        route,
+                        style: element.style.clone(),
+                        selected,
+                        arrow_head: element.style.arrow_head,
+                        stroke_style: element.style.stroke_style,
+                        label: label.clone(),
+                    }));
+                }
+            }
+            ids.push(element.id);
+        }
+        Self {
+            ids,
+            display: Display {
+                items,
+                bounds: doc.elements().bounds(),
+            },
+        }
     }
 }
 
@@ -184,6 +222,16 @@ mod tests {
         assert_eq!(display.bounds, Some(Rect::new(50.0, 60.0, 210.0, 140.0)));
         assert!(
             matches!(&display.items[..],[DisplayItem::Text{ text,selected:true,.. }] if text=="中文 English\n第二行")
+        );
+        if let Some(e) = d.elements_mut().get_mut(id)
+            && let ElementKind::Text { text, .. } = &mut e.kind
+        {
+            *text = "A\0<&B".into();
+        }
+        assert!(
+            Scene::from_document(&d)
+                .svg_sample()
+                .is_ok_and(|s| s.contains("A�&lt;&amp;B"))
         );
         d.delete(id);
         assert!(build(&d, &[]).is_empty());

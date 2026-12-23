@@ -1633,17 +1633,25 @@ impl CanvasView {
         session: &Session,
         arrow_doc: Option<&Document>,
     ) {
+        let (display, preview) = self.screen_display(session, arrow_doc);
+        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
+        self.paint_display(painter, origin, &display);
+    }
+
+    fn screen_display(
+        &self,
+        session: &Session,
+        arrow_doc: Option<&Document>,
+    ) -> (lineto_render::Display, bool) {
         let other_preview = self.style_preview.is_some()
             || self.resizing.is_some()
             || self.shape_drag.is_some()
             || self.text_editor.is_open();
-        let preview = other_preview
+        let has_preview = other_preview
             || self.ink.is_some()
             || arrow_doc.is_some()
             || self.arrow_edit.is_some()
             || self.arrow_body.is_some();
-        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
-
         let base_doc = arrow_doc.unwrap_or_else(|| session.doc());
         let mut preview;
         let doc = if other_preview {
@@ -1679,7 +1687,18 @@ impl CanvasView {
         } else {
             base_doc
         };
-        let display = lineto_render::build(doc, session.selection().ids());
+        (
+            lineto_render::build(doc, session.selection().ids()),
+            has_preview,
+        )
+    }
+
+    fn paint_display(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        display: &lineto_render::Display,
+    ) {
         let accent = color32(self.theme.palette.selection);
 
         for item in &display.items {

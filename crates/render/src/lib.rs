@@ -9,3 +9,8 @@
 mod display;
 
 pub use display::{ArrowDisplay, DashPattern, Display, DisplayItem, FillRule, ShapeDisplay, build};
+
+mod stroke;
+mod svg;
+pub use display::Scene;
+pub use stroke::stroke_samples;
