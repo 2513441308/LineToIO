@@ -86,6 +86,7 @@ pub struct LineToIoApp {
     toolbar: Toolbar,
     /// 三类形状槽位各自记住的变体。
     shape_variants: ShapeVariants,
+    pen_variant: Tool,
     tool_styles: ToolStyles,
     preferences: Preferences,
     settings: SettingsEditor,
@@ -154,6 +155,7 @@ impl LineToIoApp {
             canvas,
             toolbar,
             shape_variants: ShapeVariants::default(),
+            pen_variant: Tool::Pen,
             tool_styles,
             preferences,
             settings,
@@ -626,20 +628,30 @@ impl LineToIoApp {
                                     self.toolbar.active = Tool::Text;
                                 }
                                 for (tool, icon, label) in [
-                                    (Tool::Pen, ToolbarIcon::Pen, "画笔"),
+                                    (
+                                        self.pen_variant,
+                                        pen_icon(self.pen_variant),
+                                        self.pen_variant.pen_label(),
+                                    ),
                                     (Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
                                 ] {
-                                    if tool_button(
+                                    let response = tool_button(
                                         ui,
                                         &theme,
                                         icon,
                                         label,
                                         self.toolbar.active == tool,
                                         tool.shortcut_text(&self.preferences.tool_keys),
-                                    )
-                                    .clicked()
+                                    );
+                                    let variant = if matches!(tool, Tool::Pen | Tool::SmartPen) {
+                                        pen_variant_menu(&response, self.pen_variant)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(chosen) =
+                                        variant.or_else(|| response.clicked().then_some(tool))
                                     {
-                                        self.execute_action(ctx, Action::Tool(tool));
+                                        self.execute_action(ctx, Action::Tool(chosen));
                                     }
                                 }
                             },
@@ -694,6 +706,11 @@ impl LineToIoApp {
 
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
         if self.pending_document_change.is_some()
+            || (self.canvas.has_smart_pen_draft()
+                && matches!(
+                    action,
+                    Action::Undo | Action::Redo | Action::Delete | Action::ToggleLock
+                ))
             || !action.enabled(&self.session, self.canvas.text_editor.is_open())
         {
             return;
@@ -711,6 +728,9 @@ impl LineToIoApp {
                 if let Tool::Place(kind) = tool {
                     self.shape_variants
                         .set(crate::toolbar::shape_tool(kind).group, kind);
+                }
+                if matches!(tool, Tool::Pen | Tool::SmartPen) {
+                    self.pen_variant = tool;
                 }
                 self.toolbar.active = tool;
             }
@@ -806,7 +826,9 @@ impl LineToIoApp {
 
     fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) -> Rect {
         let mut action = None;
-        let enabled = self.pending_document_change.is_none() && !self.dialogs.is_open();
+        let enabled = self.pending_document_change.is_none()
+            && !self.dialogs.is_open()
+            && !self.canvas.has_smart_pen_draft();
         let history = egui::Area::new(egui::Id::new("history_controls"))
             .fixed_pos(egui::pos2(left, screen.bottom() - self.theme.spacing.md))
             .pivot(egui::Align2::LEFT_BOTTOM)
@@ -940,6 +962,43 @@ fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<Arro
         Some(head)
     } else {
         None
+    }
+}
+
+fn pen_variant_menu(response: &Response, current: Tool) -> Option<Tool> {
+    let open = response
+        .secondary_clicked()
+        .then_some(egui::SetOpenCommand::Bool(true));
+    let mut chosen = None;
+    let _ = crate::ui_style::anchored_menu(response, open, |ui| {
+        ui.set_width(150.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for tool in [Tool::Pen, Tool::SmartPen] {
+            if crate::ui_style::menu_item_with(
+                ui,
+                |painter, center, color| pen_icon(tool).paint(painter, center, color),
+                tool.pen_label(),
+                (current == tool).then_some("✓"),
+                true,
+                current == tool,
+            )
+            .clicked()
+            {
+                chosen = Some(tool);
+            }
+        }
+    });
+    if chosen.is_some() {
+        egui::Popup::close_id(&response.ctx, egui::Popup::default_response_id(response));
+    }
+    chosen
+}
+
+fn pen_icon(tool: Tool) -> ToolbarIcon {
+    if tool == Tool::SmartPen {
+        ToolbarIcon::SmartPen
+    } else {
+        ToolbarIcon::Pen
     }
 }
 
@@ -1166,7 +1225,7 @@ impl LineToIoApp {
                         ..
                     } if modifiers.is_none() => self
                         .shape_variants
-                        .tools()
+                        .tools(self.pen_variant)
                         .into_iter()
                         .find(|tool| tool.shortcut(&self.preferences.tool_keys) == Some(*key)),
                     _ => None,
@@ -1185,7 +1244,7 @@ impl LineToIoApp {
             });
             for action in [history, delete].into_iter().flatten() {
                 // 禁用的快捷键仍须中断拖动，避免松手误提交。
-                if !action.enabled(&self.session, false) {
+                if !self.canvas.has_smart_pen_draft() && !action.enabled(&self.session, false) {
                     self.canvas.cancel_drag_drafts();
                 }
                 self.execute_action(&ctx, action);
@@ -1321,7 +1380,8 @@ impl LineToIoApp {
                 )
             });
             self.paste_chord = chord;
-            if pointer_release_with_command {
+            let smart_pen_draft = self.canvas.has_smart_pen_draft();
+            if pointer_release_with_command && !smart_pen_draft {
                 self.canvas.cancel_drag_drafts();
             }
             for action in [
@@ -1342,16 +1402,20 @@ impl LineToIoApp {
                 self.copy_selection(&ctx);
             }
             let paste = paste_event || paste_pressed;
-            if self.pending_document_change.is_none() && paste {
+            if !smart_pen_draft && self.pending_document_change.is_none() && paste {
                 self.canvas.cancel_drag_drafts();
                 self.paste_clipboard();
                 self.paste_chord.paste_handled = true;
             }
-            if self.pending_document_change.is_none() && fallback_v_release && !paste {
+            if !smart_pen_draft
+                && self.pending_document_change.is_none()
+                && fallback_v_release
+                && !paste
+            {
                 self.canvas.cancel_drag_drafts();
                 self.paste_clipboard();
             }
-            if self.pending_document_change.is_none() && select_all {
+            if !smart_pen_draft && self.pending_document_change.is_none() && select_all {
                 self.canvas.cancel_drag_drafts();
                 let all: Vec<_> = self.session.doc().elements().iter().map(|e| e.id).collect();
                 self.session.selection_mut().set(all);
@@ -1377,6 +1441,14 @@ impl LineToIoApp {
         let panel_bounds = controls.property_bounds(&ctx, screen, self.theme.spacing.md);
         let panel_space = controls.property_space(screen, self.theme.spacing.md);
         let property_tool = self.toolbar.active;
+        if property_tool == Tool::SmartPen {
+            self.canvas.smart_pen_styles = [
+                lineto_doc::ShapeKind::Rect,
+                lineto_doc::ShapeKind::Ellipse,
+                lineto_doc::ShapeKind::Diamond,
+            ]
+            .map(|kind| self.tool_styles.get(Tool::Place(kind)));
+        }
         self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
             .sync_context(&self.session, &self.canvas.new_style, property_tool);
@@ -1511,7 +1583,7 @@ impl LineToIoApp {
             self.canvas.text_editor.is_open(),
             &mut self.settings,
             &self.preferences.tool_keys,
-            &self.shape_variants.tools(),
+            &self.shape_variants.tools(self.pen_variant),
         ) {
             self.execute_action(&ctx, action);
         }

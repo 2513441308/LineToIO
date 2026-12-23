@@ -25,6 +25,8 @@ mod placement;
 mod resize;
 #[path = "shape_drag.rs"]
 mod shape_drag;
+#[path = "smart_pen.rs"]
+mod smart_pen;
 #[path = "text_editor.rs"]
 pub(crate) mod text_editor;
 
@@ -77,6 +79,8 @@ pub struct CanvasView {
     document_generation: u64,
     placement: Option<placement::Placement>,
     ink: Option<InkGesture>,
+    smart_pen: Option<smart_pen::Draft>,
+    pub(crate) smart_pen_styles: [Style; 3],
     laser: VecDeque<LaserTrail>,
     pub(crate) eraser_radius: f32,
     cancel_placement_until_release: bool,
@@ -264,6 +268,8 @@ impl CanvasView {
             document_generation: 0,
             placement: None,
             ink: None,
+            smart_pen: None,
+            smart_pen_styles: std::array::from_fn(|_| Style::default()),
             laser: VecDeque::new(),
             eraser_radius: brush::DEFAULT_ERASER_RADIUS,
             cancel_placement_until_release: false,
@@ -327,6 +333,7 @@ impl CanvasView {
         if self.shape_drag.is_some() {
             return;
         }
+        self.smart_pen = None;
         self.zoom = 1.0;
         self.zoom_target = 1.0;
         self.offset_x = 0.0;
@@ -374,6 +381,7 @@ impl CanvasView {
         self.resizing = None;
         self.placement = None;
         self.ink = None;
+        self.smart_pen = None;
         self.placement_moved = false;
         self.dragging = None;
         self.marquee = None;
@@ -640,6 +648,10 @@ impl CanvasView {
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let interrupted = want_pan || !focused || escape;
         if interrupted {
+            if escape && focused && toolbar.active == Tool::SmartPen && !self.has_smart_pen_draft()
+            {
+                toolbar.active = Tool::Select;
+            }
             self.interrupt_gesture(session, primary_down);
             self.suppress_click = true;
         }
@@ -679,6 +691,7 @@ impl CanvasView {
                 .ink
                 .as_ref()
                 .is_some_and(|ink| ink.tool() != toolbar.active)
+            || (self.has_smart_pen_draft() && toolbar.active != Tool::SmartPen)
         {
             self.interrupt_gesture(session, primary_down);
         }
@@ -688,6 +701,17 @@ impl CanvasView {
             && matches!(toolbar.active, Tool::Pen | Tool::Eraser)
         {
             repaint |= self.update_ink(ui, session, toolbar.active, origin, on_canvas);
+        }
+        if toolbar.active == Tool::SmartPen && !interrupted && !self.panning {
+            if (self.zoom_target - self.zoom).abs() > 1e-5 {
+                self.smart_pen = None;
+                self.cancel_placement_until_release |= primary_down;
+            } else if !self.cancel_placement_until_release {
+                let mut draft = self.smart_pen.take();
+                repaint |=
+                    smart_pen::Draft::update(&mut draft, ui, self, session, origin, on_canvas);
+                self.smart_pen = draft;
+            }
         }
 
         let release_pointer = pointer_pos.or(self.last_pointer);
@@ -829,7 +853,12 @@ impl CanvasView {
                                 Some(placement::Placement::new(kind, start_x, start_y));
                         }
                     }
-                    Tool::Place(_) | Tool::Text | Tool::Connect | Tool::Pen | Tool::Eraser => {}
+                    Tool::Place(_)
+                    | Tool::Text
+                    | Tool::Connect
+                    | Tool::Pen
+                    | Tool::SmartPen
+                    | Tool::Eraser => {}
                 }
             }
 
@@ -1035,7 +1064,7 @@ impl CanvasView {
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
                     }
-                    Tool::Connect | Tool::Pen | Tool::Eraser => {}
+                    Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser => {}
                 }
             }
         }
@@ -1061,7 +1090,7 @@ impl CanvasView {
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !focused {
-            self.interrupt_gesture(session, ui.input(|i| i.pointer.primary_down()));
+            self.interrupt_gesture(session, primary_down);
         }
         if !primary_down {
             self.cancel_placement_until_release = false;
@@ -1091,6 +1120,9 @@ impl CanvasView {
         repaint |= self.draw_laser_trails(&painter, origin, ui.input(|i| i.time));
         if let Some(InkGesture::Pen { points, style }) = &self.ink {
             self.paint_stroke(&painter, origin, points, style, 1.0);
+        }
+        if let Some(draft) = &self.smart_pen {
+            draft.paint(&painter, self, origin);
         }
         if let Some(draft) = &self.placement {
             crate::shape_paint::paint(
@@ -1142,6 +1174,10 @@ impl CanvasView {
 
     pub(crate) fn has_creation_preview(&self) -> bool {
         self.placement.is_some()
+    }
+
+    pub(crate) fn has_smart_pen_draft(&self) -> bool {
+        self.smart_pen.is_some()
     }
 
     fn draw_laser_trails(&mut self, painter: &egui::Painter, origin: Pos2, now: f64) -> bool {

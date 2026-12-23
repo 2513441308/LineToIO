@@ -6,9 +6,11 @@
 #![forbid(unsafe_code)]
 
 mod point;
+mod recognition;
 mod rect;
 mod segment;
 
 pub use point::{Point, Vec2};
+pub use recognition::{MAX_STROKE_POINTS, OutlineFit, OutlineKind, recognize_outline};
 pub use rect::Rect;
 pub use segment::Segment;

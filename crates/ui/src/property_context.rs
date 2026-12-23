@@ -29,6 +29,7 @@ impl PropertyContext {
             Tool::Connect => Self::NewArrow,
             Tool::Text => Self::NewText,
             Tool::Pen => Self::NewStroke,
+            Tool::SmartPen => Self::None,
             Tool::Eraser => Self::Eraser,
             Tool::Select => session
                 .selection()

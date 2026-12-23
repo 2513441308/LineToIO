@@ -16,6 +16,7 @@ pub enum Tool {
     /// 拉连线。
     Connect,
     Pen,
+    SmartPen,
     Eraser,
 }
 
@@ -30,7 +31,7 @@ impl Tool {
             },
             Self::Connect => keys.arrow,
             Self::Text => keys.text,
-            Self::Pen => keys.ink_keys()[0],
+            Self::Pen | Self::SmartPen => keys.ink_keys()[0],
             Self::Eraser => keys.ink_keys()[1],
         };
         egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
@@ -48,7 +49,16 @@ impl Tool {
             Tool::Text => "text",
             Tool::Connect => "connect",
             Tool::Pen => "pen",
+            Tool::SmartPen => "smart_pen",
             Tool::Eraser => "eraser",
+        }
+    }
+
+    pub(crate) fn pen_label(self) -> &'static str {
+        if self == Self::SmartPen {
+            "智能画笔"
+        } else {
+            "普通画笔"
         }
     }
 }
@@ -151,7 +161,7 @@ impl Default for ShapeVariants {
 }
 
 impl ShapeVariants {
-    pub(crate) fn tools(&self) -> [Tool; 8] {
+    pub(crate) fn tools(&self, pen: Tool) -> [Tool; 8] {
         let [rect, circle, polygon] = ShapeGroup::ALL.map(|group| Tool::Place(self.get(group)));
         [
             Tool::Select,
@@ -160,7 +170,7 @@ impl ShapeVariants {
             polygon,
             Tool::Connect,
             Tool::Text,
-            Tool::Pen,
+            pen,
             Tool::Eraser,
         ]
     }
@@ -217,7 +227,7 @@ impl ToolStyles {
             Tool::Connect => self.arrow.clone(),
             Tool::Text => self.text.clone(),
             Tool::Pen => self.pen.clone(),
-            Tool::Select | Tool::Eraser => lineto_doc::Style::default(),
+            Tool::Select | Tool::SmartPen | Tool::Eraser => lineto_doc::Style::default(),
         }
     }
     pub fn set(&mut self, tool: Tool, style: lineto_doc::Style) {
@@ -226,7 +236,7 @@ impl ToolStyles {
             Tool::Connect => self.arrow = style,
             Tool::Text => self.text = style,
             Tool::Pen => self.pen = style,
-            Tool::Select | Tool::Eraser => {}
+            Tool::Select | Tool::SmartPen | Tool::Eraser => {}
         }
     }
 }

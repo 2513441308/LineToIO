@@ -209,10 +209,17 @@ const OTHER_ENTRIES: &[Entry] = &[
     },
     Entry {
         action: Action::Tool(Tool::Pen),
-        label: "画笔工具",
+        label: "普通画笔",
         icon: Icon::Pen,
         group: "绘图",
-        keywords: "pen freehand brush",
+        keywords: "pen freehand brush 画笔工具",
+    },
+    Entry {
+        action: Action::Tool(Tool::SmartPen),
+        label: "智能画笔",
+        icon: Icon::Pen,
+        group: "绘图",
+        keywords: "smart pen autoshape 手绘转形状",
     },
     Entry {
         action: Action::Tool(Tool::Eraser),

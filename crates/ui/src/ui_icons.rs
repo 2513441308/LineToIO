@@ -10,6 +10,7 @@ pub(crate) enum ToolbarIcon {
     Arrow(lineto_doc::ArrowHead),
     Text,
     Pen,
+    SmartPen,
     Eraser,
     Lock(bool),
 }
@@ -31,6 +32,12 @@ impl ToolbarIcon {
             Self::Arrow(head) => crate::shape_paint::paint_arrow_icon(painter, head, center, color),
             Self::Text => paint_text(painter, center, stroke, 1.0),
             Self::Pen => Icon::Pen.paint(painter, center, color),
+            Self::SmartPen => {
+                Icon::Pen.paint(painter, center + Vec2::new(-1.5, 1.5), color);
+                let spark = center + Vec2::new(6.0, -6.0);
+                painter.line_segment([spark - Vec2::X * 3.0, spark + Vec2::X * 3.0], stroke);
+                painter.line_segment([spark - Vec2::Y * 3.0, spark + Vec2::Y * 3.0], stroke);
+            }
             Self::Eraser => Icon::Eraser.paint(painter, center, color),
             Self::Lock(locked) => Icon::Lock(locked).paint(painter, center, color),
         }

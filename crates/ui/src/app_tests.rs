@@ -1285,6 +1285,156 @@ pub(super) fn workspace_label(
 }
 
 #[test]
+fn smart_pen_previews_and_commits_once_on_release() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let toolbar = ctx
+        .data(|data| data.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
+        .ok_or("missing toolbar")?;
+    let pen = egui::pos2(toolbar.right() - 66.0, toolbar.center().y);
+    for pressed in [true, false] {
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pen),
+                egui::Event::PointerButton {
+                    pos: pen,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+    }
+    let smart = workspace_label(&ctx, &mut app, "智能画笔");
+    workspace_click(&ctx, &mut app, smart);
+    assert_eq!(app.toolbar.active, Tool::SmartPen);
+
+    let pointer = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let draw = |app: &mut LineToIoApp, points: &[egui::Pos2]| {
+        for (index, &point) in points.iter().enumerate() {
+            let mut events = vec![egui::Event::PointerMoved(point)];
+            if index == 0 {
+                events.push(pointer(point, true));
+            }
+            workspace_frame(&ctx, app, events).drop_without_applying_deltas();
+        }
+    };
+    let rect = [
+        (350.0, 250.0),
+        (510.0, 250.0),
+        (510.0, 340.0),
+        (350.0, 340.0),
+        (350.0, 250.0),
+    ]
+    .map(|(x, y)| egui::pos2(x, y));
+    draw(&mut app, &rect);
+    assert!(app.canvas.has_smart_pen_draft());
+    assert_eq!(app.session.doc().elements().iter().count(), 0);
+    workspace_frame(
+        &ctx,
+        &mut app,
+        app_key(egui::Modifiers::NONE, egui::Key::Escape),
+    )
+    .drop_without_applying_deltas();
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            pointer(rect[0], false),
+            app_key_release(egui::Modifiers::NONE, egui::Key::Escape),
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.canvas.has_smart_pen_draft());
+    assert!(!app.session.history().can_undo());
+    assert_eq!(app.toolbar.active, Tool::SmartPen);
+
+    draw(&mut app, &rect[..4]);
+    workspace_frame(&ctx, &mut app, vec![pointer(rect[3], false)]).drop_without_applying_deltas();
+    assert!(!app.canvas.has_smart_pen_draft());
+    assert_eq!(app.session.doc().elements().iter().count(), 0);
+
+    let crossed = [rect[0], rect[2], rect[1], rect[3], rect[0]];
+    draw(&mut app, &crossed);
+    workspace_frame(&ctx, &mut app, vec![pointer(crossed[4], false)])
+        .drop_without_applying_deltas();
+    assert!(!app.session.history().can_undo());
+
+    let diamond = [
+        (430.0, 240.0),
+        (510.0, 290.0),
+        (430.0, 340.0),
+        (350.0, 290.0),
+        (430.0, 240.0),
+    ]
+    .map(|(x, y)| egui::pos2(x, y));
+    let ellipse: Vec<_> = (0..=32)
+        .map(|step| {
+            let a = std::f32::consts::TAU * step as f32 / 32.0;
+            egui::pos2(430.0 + 80.0 * a.cos(), 290.0 + 45.0 * a.sin())
+        })
+        .collect();
+    for (index, (stroke, kind)) in [
+        (rect.as_slice(), ShapeKind::Rect),
+        (diamond.as_slice(), ShapeKind::Diamond),
+        (ellipse.as_slice(), ShapeKind::Ellipse),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        draw(&mut app, stroke);
+        assert_eq!(app.session.doc().elements().iter().count(), index);
+        let result = workspace_frame(&ctx, &mut app, vec![]);
+        assert!(!result.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if matches!(text.galley.text(), "创建" | "取消"))));
+        if index == 0 {
+            let width = rect[1].x - rect[0].x;
+            let height = rect[3].y - rect[0].y;
+            assert!(result.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(shape) if shape.rect.width() == width && shape.rect.height() == height)));
+        }
+        result.drop_without_applying_deltas();
+        let release = *stroke.last().ok_or("empty outline")?;
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![pointer(release, false), pointer(release, false)],
+        )
+        .drop_without_applying_deltas();
+        assert!(!app.canvas.has_smart_pen_draft());
+        assert_eq!(app.session.doc().elements().iter().count(), index + 1);
+        assert!(app.session.doc().elements().iter().any(|element| matches!(element.kind, lineto_doc::ElementKind::Shape { kind: actual, .. } if actual == kind)));
+    }
+    app.session.undo();
+    assert_eq!(app.session.doc().elements().iter().count(), 2);
+    app.session.redo();
+    let saved = lineto_io::json::to_string(app.session.doc())?;
+    let reopened = lineto_io::json::from_str(&saved)?;
+    assert_eq!(reopened.elements().iter().count(), 3);
+    assert_eq!(lineto_io::json::to_string(&reopened)?, saved);
+    app.execute_action(&ctx, Action::Tool(Tool::Pen));
+    draw(&mut app, &rect);
+    workspace_frame(&ctx, &mut app, vec![pointer(rect[4], false)]).drop_without_applying_deltas();
+    assert!(
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .any(|element| matches!(element.kind, lineto_doc::ElementKind::Stroke { .. }))
+    );
+    Ok(())
+}
+
+#[test]
 fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::error::Error>> {
     use egui::{Event, Key, Modifiers, PointerButton, pos2};
     use lineto_doc::ElementKind;
