@@ -1,6 +1,127 @@
 use super::*;
 
 #[test]
+fn mermaid_import_creates_editable_graph_in_one_undo() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, ShapeKind};
+    use lineto_engine::Command;
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.load(lineto_doc::Document::new());
+    let before = app.session.doc_version();
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+    let entry = workspace_label(&ctx, &mut app, "导入 Mermaid…");
+    workspace_click(&ctx, &mut app, entry);
+    let paste = |app: &mut LineToIoApp, source: &str| {
+        workspace_frame(
+            &ctx,
+            app,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(source.into()),
+            ],
+        )
+        .drop_without_applying_deltas();
+    };
+    paste(&mut app, "sequenceDiagram\nA->>B: Hello");
+    workspace_label(
+        &ctx,
+        &mut app,
+        "第 1 行：需要 flowchart 或 graph 和布局方向",
+    );
+    paste(
+        &mut app,
+        "flowchart LR\nA{检查通过} --> B[继续]\nA --> C[退回",
+    );
+    workspace_label(&ctx, &mut app, "第 3 行：节点缺少闭合括号");
+    assert_eq!(app.session.doc_version(), before);
+
+    let source = "flowchart LR\nA{检查通过} --> B(继续)\nA --> C[退回]";
+    paste(&mut app, source);
+    workspace_label(&ctx, &mut app, "检查通过");
+    assert_eq!(app.session.doc_version(), before);
+    let cancel = workspace_label(&ctx, &mut app, "取消");
+    workspace_click(&ctx, &mut app, cancel);
+    assert!(!app.dialogs.is_open());
+    assert_eq!(app.session.doc_version(), before);
+
+    app.execute_action(&ctx, Action::ImportMermaid);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    paste(&mut app, source);
+    let insert = workspace_label(&ctx, &mut app, "插入流程图");
+    workspace_click(&ctx, &mut app, insert);
+    assert_eq!(app.session.doc().elements().len(), 5);
+    app.session.undo();
+    assert!(app.session.doc().is_empty());
+    app.session.redo();
+    let graph = app.session.doc().elements();
+    let decision = graph
+        .iter()
+        .find(|e| {
+            matches!(&e.kind, ElementKind::Shape {
+        kind: ShapeKind::Diamond, text, ..
+    } if text == "检查通过")
+        })
+        .ok_or("缺少判断节点")?
+        .id;
+    let arrows: Vec<_> = graph
+        .iter()
+        .filter_map(|element| match &element.kind {
+            ElementKind::Arrow {
+                start: ArrowEndpoint::Bound(start),
+                end: ArrowEndpoint::Bound(end),
+                ..
+            } if *start == decision => graph
+                .arrow_route_for(
+                    element.id,
+                    ArrowEndpoint::Bound(*start),
+                    ArrowEndpoint::Bound(*end),
+                )
+                .map(|route| (element.id, *end, route)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arrows.len(), 2);
+    app.session.execute(Command::SetText {
+        id: decision,
+        text: "审核通过".into(),
+    });
+    app.session.execute(Command::Translate {
+        ids: vec![decision],
+        dx: -40.0,
+        dy: 18.0,
+    });
+    for (id, end, old_route) in arrows {
+        let route = app.session.doc().elements().arrow_route_for(
+            id,
+            ArrowEndpoint::Bound(decision),
+            ArrowEndpoint::Bound(end),
+        );
+        assert!(route.is_some_and(|route| route.first() != old_route.first()));
+    }
+    let path = app_temp_save_path("mermaid-round-trip");
+    lineto_io::save(&path, app.session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    assert!(
+        app.session
+            .doc()
+            .elements()
+            .iter()
+            .eq(reopened.elements().iter())
+    );
+    Ok(())
+}
+
+#[test]
 fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::{ArrowEndpoint, ElementKind, Style};

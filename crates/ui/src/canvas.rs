@@ -337,6 +337,28 @@ impl CanvasView {
         (x / self.zoom + self.offset_x, y / self.zoom + self.offset_y)
     }
 
+    pub(crate) fn viewport_center(&self) -> Point {
+        let (x, y) = self.to_doc(self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
+        Point::new(x, y)
+    }
+
+    pub(crate) fn paint_document_thumbnail(
+        painter: &egui::Painter,
+        rect: ERect,
+        display: &lineto_render::Display,
+    ) {
+        let Some(bounds) = display.bounds else { return };
+        let space = rect.shrink(14.0);
+        let zoom = (f64::from(space.width()) / bounds.width())
+            .min(f64::from(space.height()) / bounds.height())
+            .min(1.0);
+        let mut view = Self::new();
+        view.zoom = zoom;
+        view.offset_x = bounds.center().x - f64::from(rect.width()) / (2.0 * zoom);
+        view.offset_y = bounds.center().y - f64::from(rect.height()) / (2.0 * zoom);
+        view.paint_display(&painter.with_clip_rect(rect), rect.min, display);
+    }
+
     /// 平滑归位到 100%，保持当前可见视口中心的文档点不动。
     pub fn reset_zoom(&mut self) {
         if self.shape_drag.is_some() {

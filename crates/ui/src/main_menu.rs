@@ -2,7 +2,7 @@
 use super::workspace_dialogs::Action;
 use crate::{ui_icons::Icon, ui_style};
 
-fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 10] {
+fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 11] {
     [
         (Icon::File, "新建画布", Action::New.shortcut_text()),
         (Icon::Open, "打开…", Action::Open.shortcut_text()),
@@ -10,6 +10,7 @@ fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 10] {
         (Icon::Save, "另存为…", Action::SaveAs.shortcut_text()),
         (Icon::Image, "插入图像…", None),
         (Icon::Frame, "画框工具", None),
+        (Icon::Flowchart, "导入 Mermaid…", None),
         (Icon::Search, "命令查找", Action::Commands.shortcut_text()),
         (Icon::View, "视图", Some("›")),
         (Icon::Help, "操作说明", None),
@@ -76,13 +77,14 @@ impl MainMenu {
             .show(|ui| {
                 rows(ui, content_width(ui.ctx(), &root), remaining, |ui| {
                     // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
-                    for (entry, value) in root[..6].iter().copied().zip([
+                    for (entry, value) in root[..7].iter().copied().zip([
                         Action::New,
                         Action::Open,
                         Action::Save,
                         Action::SaveAs,
                         Action::InsertImage,
                         Action::Tool(crate::toolbar::Tool::Frame),
+                        Action::ImportMermaid,
                     ]) {
                         let enabled = !editing && (value != Action::InsertImage || cfg!(windows));
                         if ui_style::main_menu_item(ui, entry.0, entry.1, entry.2, enabled)

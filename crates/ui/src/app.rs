@@ -782,6 +782,7 @@ impl LineToIoApp {
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
             Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
+            Action::ImportMermaid => self.dialogs.open(ctx, Dialog::ImportMermaid, return_focus),
             Action::InsertImage =>
             {
                 #[cfg(windows)]
@@ -1628,6 +1629,18 @@ impl LineToIoApp {
         if let Some((id, name)) = self.dialogs.take_frame_rename() {
             self.session
                 .execute(lineto_engine::Command::RenameFrame { id, name });
+            ctx.request_repaint();
+        }
+        if let Some(doc) = self.dialogs.take_mermaid_import()
+            && let Some(bounds) = doc.elements().bounds()
+        {
+            let center = self.canvas.viewport_center();
+            self.session.execute(lineto_engine::Command::Paste {
+                elements: doc.elements().iter().cloned().collect(),
+                dx: center.x - bounds.center().x,
+                dy: center.y - bounds.center().y,
+            });
+            self.toolbar.active = Tool::Select;
             ctx.request_repaint();
         }
         if let Some(preferences) = self.settings.take_update() {

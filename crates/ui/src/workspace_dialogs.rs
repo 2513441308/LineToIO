@@ -23,6 +23,7 @@ pub(super) enum Action {
     SaveAs,
     InsertImage,
     RenameFrame,
+    ImportMermaid,
 }
 #[derive(Clone, Copy)]
 struct Shortcut {
@@ -289,6 +290,13 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "frame rename 改名",
     },
     Entry {
+        action: Action::ImportMermaid,
+        label: "导入 Mermaid",
+        icon: Icon::Flowchart,
+        group: "文件",
+        keywords: "流程图 flowchart graph",
+    },
+    Entry {
         action: Action::Delete,
         label: "删除所选对象",
         icon: Icon::Delete,
@@ -370,6 +378,7 @@ pub(super) enum Dialog {
     Help,
     Settings,
     RenameFrame(lineto_doc::ElementId),
+    ImportMermaid,
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -380,6 +389,8 @@ pub(super) struct WorkspaceDialogs {
     restore: Option<egui::Id>,
     composing: bool,
     frame_rename: Option<(lineto_doc::ElementId, String)>,
+    mermaid_preview: Option<Result<(lineto_doc::Document, lineto_render::Display), String>>,
+    mermaid_import: Option<lineto_doc::Document>,
 }
 impl WorkspaceDialogs {
     pub fn open_frame_name(&mut self, ctx: &egui::Context, session: &Session) {
@@ -393,6 +404,10 @@ impl WorkspaceDialogs {
         self.frame_rename.take()
     }
 
+    pub fn take_mermaid_import(&mut self) -> Option<lineto_doc::Document> {
+        self.mermaid_import.take()
+    }
+
     pub fn is_open(&self) -> bool {
         self.active.is_some()
     }
@@ -401,6 +416,7 @@ impl WorkspaceDialogs {
         self.composing = false;
         self.active = Some(dialog);
         self.query.clear();
+        self.mermaid_preview = None;
         self.selected = 0;
         self.focus = true;
         egui::Popup::close_all(ctx);
@@ -410,6 +426,7 @@ impl WorkspaceDialogs {
         ctx.memory_mut(|m| {
             m.surrender_focus(egui::Id::new("workspace_command_query"));
             m.surrender_focus(egui::Id::new("workspace_frame_name"));
+            m.surrender_focus(egui::Id::new("workspace_mermaid_input"));
         });
     }
     pub fn restore_focus(&mut self, ctx: &egui::Context, editing: bool) {
@@ -470,6 +487,7 @@ impl WorkspaceDialogs {
             Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
             Dialog::RenameFrame(_) => 112.0,
+            Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
         }
         .min(screen.height() - margins.y - spacing.sm * 2.0);
         let outer = egui::vec2(width, height) + margins;
@@ -486,6 +504,9 @@ impl WorkspaceDialogs {
             ui.set_width(width);
             ui.set_height(height);
             match dialog {
+                Dialog::ImportMermaid => {
+                    close = self.show_mermaid(ui, width, height);
+                }
                 Dialog::RenameFrame(id) => {
                     ui.heading("重命名画框");
                     let edit = ui.add_sized(
@@ -720,6 +741,90 @@ impl WorkspaceDialogs {
             self.close(ctx);
         }
         action
+    }
+
+    fn show_mermaid(&mut self, ui: &mut egui::Ui, width: f32, height: f32) -> bool {
+        let theme = lineto_theme::Theme::light();
+        ui.heading("导入 Mermaid");
+        let input_height = height * 0.37;
+        let input = egui::ScrollArea::vertical()
+            .id_salt("workspace_mermaid_source_scroll")
+            .max_height(input_height)
+            .show(ui, |ui| {
+                ui.add_sized(
+                    [width - 8.0, input_height],
+                    egui::TextEdit::multiline(&mut self.query)
+                        .id(egui::Id::new("workspace_mermaid_input"))
+                        .font(egui::TextStyle::Monospace)
+                        .char_limit(32 * 1024)
+                        .hint_text("flowchart LR\n    A{检查通过} --> B[继续]\n    A --> C[退回]"),
+                )
+            })
+            .inner;
+        if self.focus {
+            input.request_focus();
+            self.focus = false;
+        }
+        if input.changed() {
+            self.mermaid_preview = (!self.query.trim().is_empty()).then(|| {
+                lineto_engine::mermaid::parse(&self.query).map(|doc| {
+                    let display = lineto_render::build(&doc, &[]);
+                    (doc, display)
+                })
+            });
+        }
+        let preview_height = (height - input_height - 82.0).max(78.0);
+        let (rect, painter) =
+            ui.allocate_painter(egui::vec2(width, preview_height), egui::Sense::hover());
+        let rect = rect.rect;
+        let palette = theme.palette;
+        painter.rect(
+            rect,
+            8.0,
+            egui::Color32::from_rgba_unmultiplied(
+                palette.surface_mid[0],
+                palette.surface_mid[1],
+                palette.surface_mid[2],
+                palette.surface_mid[3],
+            ),
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        match &self.mermaid_preview {
+            Some(Ok((_, display))) => {
+                crate::canvas::CanvasView::paint_document_thumbnail(&painter, rect, display)
+            }
+            preview => {
+                let (message, color) = match preview {
+                    Some(Err(error)) => (error.as_str(), palette.danger),
+                    _ => ("输入流程图后显示预览", palette.text_muted),
+                };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    message,
+                    ui_style::font(ui.ctx(), theme.typography.ui_size),
+                    egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]),
+                );
+            }
+        }
+        let (insert, cancel) = ui
+            .horizontal(|ui| {
+                let enabled = matches!(self.mermaid_preview, Some(Ok(_)));
+                let insert = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        ui_style::button(ui, "插入流程图", true, egui::vec2(108.0, 32.0))
+                    })
+                    .inner
+                    .clicked();
+                let cancel = ui_style::button(ui, "取消", false, egui::vec2(64.0, 32.0)).clicked();
+                (insert, cancel)
+            })
+            .inner;
+        if insert && let Some(Ok((doc, _))) = self.mermaid_preview.take() {
+            self.mermaid_import = Some(doc);
+        }
+        insert || cancel
     }
 }
 

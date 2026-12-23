@@ -10,6 +10,7 @@
 
 mod command;
 mod history;
+pub mod mermaid;
 mod session;
 mod snap;
 
