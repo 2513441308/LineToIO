@@ -3,7 +3,7 @@ use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, Shape
 use lineto_geom::Rect;
 use std::collections::{HashMap, HashSet};
 
-const MAX_SOURCE: usize = 32 * 1024;
+pub const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const MAX_NODES: usize = 128;
 const MAX_EDGES: usize = 256;
 
@@ -31,7 +31,7 @@ struct Graph {
 
 /// 返回行号及错误原因。输入不会交给浏览器或脚本运行时。
 pub fn parse(source: &str) -> Result<Document, String> {
-    if source.len() > MAX_SOURCE {
+    if source.len() > MAX_SOURCE_BYTES {
         return Err("Mermaid 文本超过 32 KiB".into());
     }
     let mut lines = source.lines().enumerate().filter_map(|(index, line)| {
@@ -240,5 +240,20 @@ impl Graph {
             });
         }
         Ok(doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_sources_over_byte_limit() {
+        let mut source = "flowchart LR\nA --> B\n%% ".to_owned();
+        source.push_str(&"中".repeat(MAX_SOURCE_BYTES / 3 + 2));
+        assert_eq!(
+            parse(&source).err().as_deref(),
+            Some("Mermaid 文本超过 32 KiB")
+        );
     }
 }

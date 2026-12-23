@@ -77,7 +77,11 @@ impl ResizeDraft {
         } else {
             1.0 + vertical / height
         }
-        .max((ShapeKind::MIN_INTERACTIVE_SIZE / width.max(height)).min(1.0));
+        .max(
+            (ShapeKind::MIN_INTERACTIVE_SIZE / width)
+                .max(ShapeKind::MIN_INTERACTIVE_SIZE / height)
+                .min(1.0),
+        );
         let axis = |min, max, side, handle| match handle {
             -1 => (max - side, max),
             1 => (min, min + side),
@@ -91,5 +95,27 @@ impl ResizeDraft {
         if [left, right, top, bottom].into_iter().all(f64::is_finite) {
             self.bounds = Rect::new(left, top, right, bottom);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proportional_resize_keeps_short_side_at_minimum() {
+        let mut draft = ResizeDraft {
+            id: ElementId(1),
+            preserve_ratio: true,
+            original: Rect::new(0.0, 0.0, 300.0, 100.0),
+            bounds: Rect::new(0.0, 0.0, 300.0, 100.0),
+            handle: (1, 0),
+            start: (300.0, 50.0),
+        };
+        draft.update(-700.0, 50.0);
+        assert!((draft.bounds.height() - ShapeKind::MIN_INTERACTIVE_SIZE).abs() < 1e-9);
+        assert!(draft.bounds.width() >= ShapeKind::MIN_INTERACTIVE_SIZE);
+        let ratio = draft.bounds.width() / draft.bounds.height();
+        assert!((ratio - 3.0).abs() < 1e-9);
     }
 }

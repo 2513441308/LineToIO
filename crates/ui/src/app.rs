@@ -1220,9 +1220,11 @@ impl LineToIoApp {
             || self.pending_document_change.is_some()
             || egui::Popup::is_any_open(ctx)
             || self.canvas.text_editor.is_open();
-        let request = (!blocked)
-            .then(|| self.canvas.webpage_preview(&self.session, ctx))
-            .flatten();
+        if blocked {
+            self.hide_web_preview();
+            return;
+        }
+        let request = self.canvas.webpage_preview(&self.session, ctx);
         let active = self.canvas.webpage.active;
         let event = match self.web_host.as_mut() {
             Some(host) => host.update(frame, request),
@@ -1237,7 +1239,7 @@ impl LineToIoApp {
                     self.canvas.webpage.loading = true;
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                crate::WebPreviewEvent::Loaded => {
+                crate::WebPreviewEvent::Loaded | crate::WebPreviewEvent::Hidden => {
                     if std::mem::take(&mut self.canvas.webpage.loading) {
                         ctx.request_repaint();
                     }
@@ -1252,6 +1254,12 @@ impl LineToIoApp {
                     ctx.request_repaint();
                 }
             }
+        }
+    }
+
+    fn hide_web_preview(&mut self) {
+        if let Some(host) = self.web_host.as_mut() {
+            host.hide();
         }
     }
 
@@ -1687,11 +1695,14 @@ impl LineToIoApp {
             && let Some(bounds) = doc.elements().bounds()
         {
             let center = self.canvas.viewport_center();
-            self.session.execute(lineto_engine::Command::Paste {
+            let outcome = self.session.execute(lineto_engine::Command::Paste {
                 elements: doc.elements().iter().cloned().collect(),
                 dx: center.x - bounds.center().x,
                 dy: center.y - bounds.center().y,
             });
+            if let lineto_engine::CommandOutcome::Rejected { reason } = outcome {
+                self.notify(ctx.input(|i| i.time), format!("无法导入流程图：{reason}"));
+            }
             self.toolbar.active = Tool::Select;
             ctx.request_repaint();
         }

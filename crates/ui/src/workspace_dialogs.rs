@@ -813,7 +813,8 @@ impl WorkspaceDialogs {
                     egui::TextEdit::multiline(&mut self.query)
                         .id(egui::Id::new("workspace_mermaid_input"))
                         .font(egui::TextStyle::Monospace)
-                        .char_limit(32 * 1024)
+                        // 解析器按 UTF-8 字节限制 32 KiB；单个 Unicode 标量最多 4 字节。
+                        .char_limit(lineto_engine::mermaid::MAX_SOURCE_BYTES)
                         .hint_text("flowchart LR\n    A{检查通过} --> B[继续]\n    A --> C[退回]"),
                 )
             })
@@ -823,6 +824,7 @@ impl WorkspaceDialogs {
             self.focus = false;
         }
         if input.changed() {
+            truncate_utf8(&mut self.query, lineto_engine::mermaid::MAX_SOURCE_BYTES);
             self.mermaid_preview = (!self.query.trim().is_empty()).then(|| {
                 lineto_engine::mermaid::parse(&self.query).map(|doc| {
                     let display = lineto_render::build(&doc, &[]);
@@ -885,9 +887,31 @@ impl WorkspaceDialogs {
     }
 }
 
+/// 将文本截断到不超过 `limit` 个 UTF-8 字节，且不切开多字节字符。
+fn truncate_utf8(value: &mut String, limit: usize) {
+    if value.len() <= limit {
+        return;
+    }
+    let mut end = limit;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value.truncate(end);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mermaid_input_truncates_on_utf8_boundary() {
+        let mut text = "中".repeat(4);
+        truncate_utf8(&mut text, 7);
+        assert_eq!(text, "中中");
+        let mut ascii = "abcdef".to_owned();
+        truncate_utf8(&mut ascii, 3);
+        assert_eq!(ascii, "abc");
+    }
     use crate::app::{
         LineToIoApp,
         tests::{workspace_click, workspace_frame, workspace_label},

@@ -529,7 +529,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::AddFrame { bounds } => {
             let size = ShapeKind::MIN_INTERACTIVE_SIZE;
@@ -613,7 +615,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Clear, vec![id]))
+            let mut result = planned(next, SelectionChange::Clear, vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::SetLocked { ids, locked } => {
             let targets: Vec<ElementId> = ids
@@ -667,7 +671,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::AddImage { bounds, data } => {
             if !lineto_doc::valid_image_bounds(*bounds, data) {
@@ -687,7 +693,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::AddText {
             bounds,
@@ -721,7 +729,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::Resize { id, bounds } => {
             ensure_unlocked(doc, *id)?;
@@ -731,7 +741,10 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 if old == bounds {
                     return Err("unchanged");
                 }
-                if !lineto_doc::valid_image_bounds(*bounds, data) {
+                if !lineto_doc::valid_image_bounds(*bounds, data)
+                    || bounds.width() < ShapeKind::MIN_INTERACTIVE_SIZE
+                    || bounds.height() < ShapeKind::MIN_INTERACTIVE_SIZE
+                {
                     return Err("invalid_geometry");
                 }
             } else {
@@ -775,7 +788,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             {
                 *existing = *bounds;
             }
-            Ok(planned(next, SelectionChange::Keep, vec![*id]))
+            let mut result = planned(next, SelectionChange::Keep, vec![*id]);
+            result.assign_frames_after = vec![*id];
+            Ok(result)
         }
         Command::MoveLayer { id, to } => {
             ensure_unlocked(doc, *id)?;
@@ -887,7 +902,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Keep, vec![id]))
+            let mut result = planned(next, SelectionChange::Keep, vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::AddArrow { start, end, style } => {
             if !doc.elements().valid_arrow(*start, *end) {
@@ -908,7 +925,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 locked: false,
                 z: 0,
             });
-            Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![id]);
+            result.assign_frames_after = vec![id];
+            Ok(result)
         }
         Command::Delete { ids } => {
             if !ids.iter().any(|id| doc.can_delete(*id)) {
@@ -1120,11 +1139,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             style,
         } => {
             let (next, id) = plan_shared_arrow(doc, *existing_id, *start, *end, style.clone())?;
-            Ok(planned(
-                next,
-                SelectionChange::Set(vec![id]),
-                vec![*existing_id, id],
-            ))
+            let mut result = planned(next, SelectionChange::Set(vec![id]), vec![*existing_id, id]);
+            result.assign_frames_after = vec![*existing_id, id];
+            Ok(result)
         }
         Command::Paste { elements, dx, dy } => plan_paste(doc, elements, *dx, *dy),
     }
@@ -1232,7 +1249,9 @@ fn plan_paste(
             return Err("invalid_arrow");
         }
     }
-    Ok(planned(next, SelectionChange::Set(ids.clone()), ids))
+    let mut result = planned(next, SelectionChange::Set(ids.clone()), ids.clone());
+    result.assign_frames_after = ids;
+    Ok(result)
 }
 
 /// 生成箭头端点修改后的文档及箭头编号，不改变会话。
@@ -1420,14 +1439,18 @@ fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) {
     if frames.is_empty() {
         return;
     }
+    // 画框移动或缩放后，也要把新罩住的无归属对象纳入归属。
+    let frames_changed = frames.iter().any(|(id, _)| moved.contains(id));
     let updates: Vec<_> = store
         .iter()
         .filter_map(|element| {
+            let is_frame = matches!(element.kind, ElementKind::Frame { .. });
             let affected = moved.contains(&element.id)
                 || matches!(element.kind,
             ElementKind::Arrow { start, end, .. } if [start, end].iter()
                 .any(|endpoint| endpoint.binding().is_some_and(|id| moved.contains(&id))));
-            if !affected || matches!(element.kind, ElementKind::Frame { .. }) {
+            let adopt_unowned = frames_changed && !is_frame && store.frame_of(element.id).is_none();
+            if (!affected && !adopt_unowned) || is_frame {
                 return None;
             }
             let bounds = store.content_bounds(element)?;
@@ -2952,5 +2975,125 @@ mod tests {
         assert_eq!(session.history().revision(), before + 1);
         session.undo();
         assert_eq!(session.history().revision(), before);
+    }
+
+    #[test]
+    fn moving_or_resizing_frame_adopts_unowned_objects() {
+        let mut session = Session::new();
+        session.execute(Command::AddFrame {
+            bounds: Rect::new(0.0, 0.0, 200.0, 200.0),
+        });
+        let frame = session.selection().ids()[0];
+        let outside = add_rect(&mut session, Rect::new(300.0, 40.0, 400.0, 120.0));
+        session.execute(Command::Translate {
+            ids: vec![frame],
+            dx: 200.0,
+            dy: 0.0,
+        });
+        assert_eq!(
+            session.doc().elements().frame_of(outside).map(|(id, _)| id),
+            Some(frame)
+        );
+        session.undo();
+        assert!(session.doc().elements().frame_of(outside).is_none());
+        session.redo();
+        assert_eq!(
+            session.doc().elements().frame_of(outside).map(|(id, _)| id),
+            Some(frame)
+        );
+
+        let mut live = Session::new();
+        live.execute(Command::AddFrame {
+            bounds: Rect::new(0.0, 0.0, 200.0, 200.0),
+        });
+        let frame = live.selection().ids()[0];
+        let outside = add_rect(&mut live, Rect::new(300.0, 40.0, 400.0, 120.0));
+        live.begin_translation(frame);
+        live.execute(Command::Translate {
+            ids: vec![frame],
+            dx: 200.0,
+            dy: 0.0,
+        });
+        assert!(live.doc().elements().frame_of(outside).is_none());
+        live.end_translation();
+        assert_eq!(
+            live.doc().elements().frame_of(outside).map(|(id, _)| id),
+            Some(frame)
+        );
+
+        let mut resized = Session::new();
+        resized.execute(Command::AddFrame {
+            bounds: Rect::new(0.0, 0.0, 200.0, 200.0),
+        });
+        let frame = resized.selection().ids()[0];
+        let outside = add_rect(&mut resized, Rect::new(260.0, 40.0, 360.0, 100.0));
+        resized.execute(Command::Resize {
+            id: frame,
+            bounds: Rect::new(0.0, 0.0, 400.0, 200.0),
+        });
+        assert_eq!(
+            resized.doc().elements().frame_of(outside).map(|(id, _)| id),
+            Some(frame)
+        );
+    }
+
+    #[test]
+    fn new_and_pasted_elements_join_existing_frame() {
+        let mut session = Session::new();
+        session.execute(Command::AddFrame {
+            bounds: Rect::new(0.0, 0.0, 400.0, 300.0),
+        });
+        let frame = session.selection().ids()[0];
+        let inside = add_rect(&mut session, Rect::new(50.0, 50.0, 150.0, 120.0));
+        assert_eq!(
+            session.doc().elements().frame_of(inside).map(|(id, _)| id),
+            Some(frame)
+        );
+
+        let outside = add_rect(&mut session, Rect::new(600.0, 50.0, 700.0, 120.0));
+        let copied = session.copy_elements(&[outside]).expect("复制画框外矩形");
+        session.execute(Command::Paste {
+            elements: copied,
+            dx: -550.0,
+            dy: 0.0,
+        });
+        let pasted = session.selection().ids()[0];
+        assert_eq!(
+            session.doc().elements().frame_of(pasted).map(|(id, _)| id),
+            Some(frame)
+        );
+    }
+
+    #[test]
+    fn image_resize_rejects_short_side_below_minimum() {
+        let image =
+            lineto_doc::RasterImage::new("data:image/png;base64,AA==".into(), 3, 1, vec![255; 12])
+                .expect("构造图像");
+        let mut session = Session::new();
+        session.execute(Command::AddImage {
+            bounds: Rect::new(0.0, 0.0, 300.0, 100.0),
+            data: image.into(),
+        });
+        let id = session.selection().ids()[0];
+        assert_eq!(
+            session.execute(Command::Resize {
+                id,
+                bounds: Rect::new(0.0, 0.0, 32.0, 32.0 / 3.0),
+            }),
+            CommandOutcome::Rejected {
+                reason: "invalid_geometry"
+            }
+        );
+        assert!(matches!(
+            session.execute(Command::Resize {
+                id,
+                bounds: Rect::new(0.0, 0.0, 96.0, 32.0),
+            }),
+            CommandOutcome::Applied { .. }
+        ));
+        assert_eq!(
+            session.doc().elements().get(id).map(|e| e.bounds()),
+            Some(Rect::new(0.0, 0.0, 96.0, 32.0))
+        );
     }
 }

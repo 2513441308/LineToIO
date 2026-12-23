@@ -90,7 +90,7 @@ impl WebPreviewHost for NativeWebPreview {
         }
         if self.active.is_none() {
             if !visible {
-                return WebPreviewEvent::Loading;
+                return WebPreviewEvent::Hidden;
             }
             match Active::new(frame, preview.id, preview.url, &self.ctx) {
                 Ok(active) => self.active = Some(active),
@@ -126,6 +126,14 @@ impl WebPreviewHost for NativeWebPreview {
                 self.close();
                 WebPreviewEvent::Failed(message.into())
             }
+        }
+    }
+
+    fn hide(&mut self) {
+        if let Some(active) = self.active.as_mut() {
+            let _ = active.view.set_visible(false);
+            let _ = active.view.focus_parent();
+            active.visible = false;
         }
     }
 }
@@ -275,13 +283,12 @@ fn attach_native_events(
             &FrameCreatedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 // The trusted wrapper creates one direct iframe. Its descendants
-                // must not change the card's loading state.
-                if attached.replace(true) {
-                    return Ok(());
-                }
+                // also get navigation validation, but only the direct iframe drives
+                // the card's loading state.
+                let direct = !attached.replace(true);
                 let frame = args.Frame()?.cast::<ICoreWebView2Frame2>()?;
                 let navigation = Rc::new(Cell::new(None));
-                let started = navigation.clone();
+                let started = direct.then(|| navigation.clone());
                 let mut token = 0;
                 frame.add_NavigationStarting(
                     &FrameNavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -289,11 +296,13 @@ fn attach_native_events(
                             let mut raw = PWSTR::null();
                             args.Uri(&mut raw)?;
                             let uri = CoTaskMemPWSTR::from(raw).to_string();
-                            if lineto_doc::webpage_url(&uri).is_some() {
-                                let mut id = 0;
-                                args.NavigationId(&mut id)?;
-                                started.set(Some(id));
-                            } else if uri != "about:blank" {
+                            if lineto_doc::webpage_url(&uri).is_some() || uri == "about:blank" {
+                                if let Some(started) = &started {
+                                    let mut id = 0;
+                                    args.NavigationId(&mut id)?;
+                                    started.set(Some(id));
+                                }
+                            } else {
                                 args.SetCancel(true)?;
                             }
                         }
@@ -301,6 +310,9 @@ fn attach_native_events(
                     })),
                     &mut token,
                 )?;
+                if !direct {
+                    return Ok(());
+                }
                 let page = page.clone();
                 let ctx = page_ctx.clone();
                 frame.add_NavigationCompleted(

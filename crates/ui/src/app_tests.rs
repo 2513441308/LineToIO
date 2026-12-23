@@ -69,9 +69,41 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
         .ok_or("未请求网页预览")?;
     assert_eq!(preview.url, url);
     assert!(preview.clip.is_positive() && preview.bounds.contains_rect(preview.clip));
+    let above = lineto_engine::Command::AddShape {
+        kind: ShapeKind::Rect,
+        bounds: initial_bounds,
+        style: lineto_doc::Style::default(),
+    };
+    assert!(matches!(
+        app.session.execute(above),
+        lineto_engine::CommandOutcome::Applied { .. }
+    ));
+    let occluded = app
+        .canvas
+        .webpage_preview(&app.session, &ctx)
+        .ok_or("上层对象不应清除活动网页状态")?;
+    assert!(!occluded.clip.is_positive(), "上层对象遮挡区域应被裁掉");
+    app.session.undo();
+    let restored = app
+        .canvas
+        .webpage_preview(&app.session, &ctx)
+        .ok_or("撤销上层对象后应恢复预览")?;
+    assert!(restored.clip.is_positive());
     click_label(&mut app, "退出网页");
     assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
     click_label(&mut app, "加载网页");
+    workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+    )
+    .drop_without_applying_deltas();
+    assert!(
+        app.canvas.webpage_preview(&app.session, &ctx).is_some(),
+        "按 Esc 只关闭弹出菜单时不应退出活动网页"
+    );
     workspace_frame(
         &ctx,
         &mut app,
@@ -154,6 +186,38 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     assert!(matches!(&reopened.kind, ElementKind::Webpage { url: saved, .. } if saved == url));
     workspace_label(&ctx, &mut app, "加载网页");
     Ok(())
+}
+
+#[test]
+fn hiding_web_preview_keeps_active_page() {
+    use lineto_doc::ElementId;
+    use std::{cell::Cell, rc::Rc};
+
+    struct HideHost(Rc<Cell<bool>>);
+    impl crate::WebPreviewHost for HideHost {
+        fn update(
+            &mut self,
+            _frame: &eframe::Frame,
+            _preview: Option<crate::WebPreview<'_>>,
+        ) -> crate::WebPreviewEvent {
+            crate::WebPreviewEvent::Hidden
+        }
+        fn hide(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let mut app = LineToIoApp::new();
+    let hidden = Rc::new(Cell::new(false));
+    app.set_web_preview_host(HideHost(hidden.clone()));
+    app.canvas.webpage.active = Some(ElementId(1));
+    app.hide_web_preview();
+    assert!(hidden.get(), "遮挡时应通知宿主隐藏网页视图");
+    assert_eq!(
+        app.canvas.webpage.active,
+        Some(ElementId(1)),
+        "临时隐藏不应退出活动网页"
+    );
 }
 
 #[test]

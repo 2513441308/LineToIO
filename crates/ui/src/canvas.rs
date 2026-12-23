@@ -14,6 +14,26 @@ use lineto_theme::Theme;
 use std::collections::{HashSet, VecDeque};
 
 use crate::brush;
+
+fn subtract_clip_rect(clip: ERect, cut: ERect) -> ERect {
+    if !clip.intersects(cut) {
+        return clip;
+    }
+    let candidates = [
+        ERect::from_min_max(clip.min, Pos2::new(clip.max.x, cut.min.y)),
+        ERect::from_min_max(Pos2::new(clip.min.x, cut.max.y), clip.max),
+        ERect::from_min_max(clip.min, Pos2::new(cut.min.x, clip.max.y)),
+        ERect::from_min_max(Pos2::new(cut.max.x, clip.min.y), clip.max),
+    ];
+    candidates
+        .into_iter()
+        .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
+        .max_by(|a, b| {
+            let area = |r: &ERect| r.width() * r.height();
+            area(a).total_cmp(&area(b))
+        })
+        .unwrap_or_else(|| ERect::from_min_max(clip.min, clip.min))
+}
 use crate::toolbar::{Tool, Toolbar};
 #[path = "arrow_canvas.rs"]
 mod arrow_canvas;
@@ -112,6 +132,7 @@ pub struct CanvasView {
     pub(crate) text_input_blocked: bool,
     pub(crate) controls: crate::ui_style::WorkspaceControls,
     pub(crate) overlay_input_blocked: bool,
+    popup_was_open: bool,
     pub(crate) blank_clicked: bool,
     pub(crate) confirm_tool_style_on_blank: bool,
     /// 普通形状拖动草稿：只改本地状态，释放时一次提交。
@@ -285,6 +306,7 @@ impl CanvasView {
             text_input_blocked: false,
             controls: crate::ui_style::WorkspaceControls::EMPTY,
             overlay_input_blocked: false,
+            popup_was_open: false,
             blank_clicked: false,
             confirm_tool_style_on_blank: false,
             shape_drag: None,
@@ -420,18 +442,30 @@ impl CanvasView {
             self.controls.zoom,
             self.controls.panel,
         ] {
-            if clip.intersects(control) {
-                let candidates = [
-                    ERect::from_min_max(clip.min, Pos2::new(clip.max.x, control.min.y)),
-                    ERect::from_min_max(Pos2::new(clip.min.x, control.max.y), clip.max),
-                    ERect::from_min_max(clip.min, Pos2::new(control.min.x, clip.max.y)),
-                    ERect::from_min_max(Pos2::new(control.max.x, clip.min.y), clip.max),
-                ];
-                if let Some(best) = candidates.into_iter().max_by(|a, b| {
-                    let area = |r: &ERect| r.width().max(0.0) * r.height().max(0.0);
-                    area(a).total_cmp(&area(b))
-                }) {
-                    clip = best;
+            clip = subtract_clip_rect(clip, control);
+        }
+        // 原生网页视图在画布上方，需按层级裁掉位于网页卡之上的对象区域，
+        // 避免盖住上层图元；画框只绘制边线和标题，仅裁掉其标题区域。
+        let store = session.doc().elements();
+        if let Some(position) = store.position(id) {
+            for element in store.iter().skip(position + 1) {
+                if !clip.is_positive() {
+                    break;
+                }
+                match &element.kind {
+                    ElementKind::Frame { bounds, .. } => {
+                        let rect = self.screen_rect(viewport.min, *bounds);
+                        let title = ERect::from_min_max(
+                            Pos2::new(rect.min.x, rect.min.y - 22.0),
+                            Pos2::new(rect.max.x, rect.min.y + 1.0),
+                        );
+                        clip = subtract_clip_rect(clip, title);
+                    }
+                    _ => {
+                        if let Some(bounds) = store.visible_bounds(element) {
+                            clip = subtract_clip_rect(clip, self.screen_rect(viewport.min, bounds));
+                        }
+                    }
                 }
             }
         }
@@ -634,6 +668,8 @@ impl CanvasView {
 
     /// 绘制一帧并处理输入。
     pub fn show(&mut self, ui: &mut egui::Ui, session: &mut Session, toolbar: &mut Toolbar) {
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
+        let popup_was_open = std::mem::replace(&mut self.popup_was_open, popup_open);
         self.observed_version = session.doc_version();
         if self.document_generation != session.document_generation() {
             self.document_generation = session.document_generation();
@@ -765,7 +801,8 @@ impl CanvasView {
         }
         let want_pan = middle_down || (space_down && primary_down);
         let focused = ui.input(|i| i.focused);
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape =
+            !(popup_open || popup_was_open) && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escape {
             self.image_placement = None;
             self.webpage.placement = None;
@@ -2218,8 +2255,9 @@ impl CanvasView {
                     .map(|(_, message)| message.as_str())
             };
             if let Some(message) = message {
+                let body = crate::webpage::body(rect);
                 painter.text(
-                    rect.min + Vec2::new(10.0, 76.0),
+                    body.min + Vec2::new(9.0, 7.0),
                     egui::Align2::LEFT_TOP,
                     message,
                     font,
