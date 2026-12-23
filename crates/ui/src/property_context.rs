@@ -9,6 +9,7 @@ pub(super) enum PropertyKind {
     Arrow,
     Text,
     Stroke,
+    Eraser,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum PropertyContext {
@@ -18,6 +19,7 @@ pub(super) enum PropertyContext {
     NewArrow,
     NewText,
     NewStroke,
+    Eraser,
     Object(ElementId, PropertyKind),
 }
 impl PropertyContext {
@@ -27,7 +29,7 @@ impl PropertyContext {
             Tool::Connect => Self::NewArrow,
             Tool::Text => Self::NewText,
             Tool::Pen => Self::NewStroke,
-            Tool::Eraser => Self::None,
+            Tool::Eraser => Self::Eraser,
             Tool::Select => session
                 .selection()
                 .ids()
@@ -61,6 +63,7 @@ impl PropertyContext {
             Self::NewArrow => Some(PropertyKind::Arrow),
             Self::NewText => Some(PropertyKind::Text),
             Self::NewStroke => Some(PropertyKind::Stroke),
+            Self::Eraser => Some(PropertyKind::Eraser),
             Self::Object(_, kind) => Some(kind),
         }
     }
@@ -71,6 +74,7 @@ impl PropertyContext {
             Self::NewArrow => "新建箭头".into(),
             Self::NewText => "新建文字".into(),
             Self::NewStroke => "画笔".into(),
+            Self::Eraser => "橡皮擦".into(),
             Self::Object(id, kind) => format!(
                 "{} #{}",
                 match kind {
@@ -78,6 +82,7 @@ impl PropertyContext {
                     PropertyKind::Arrow => "箭头",
                     PropertyKind::Text => "文字",
                     PropertyKind::Stroke => "笔迹",
+                    PropertyKind::Eraser => "橡皮擦",
                 },
                 id.0
             ),

@@ -160,6 +160,171 @@ fn drag_with_toolbar(
 }
 
 #[test]
+fn brush_laser_fades_without_editing_and_eraser_matches_cursor() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    view.new_style.brush.kind = BrushKind::Laser;
+    view.new_style.stroke = [240, 53, 71, 255];
+    let from = egui::pos2(160.0, 180.0);
+    let to = egui::pos2(300.0, 180.0);
+    let version = session.doc_version();
+    let laser_alpha = |out: egui::FullOutput| {
+        let alpha = out
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Path(path)
+                    if path.points.first() == Some(&from) && path.points.last() == Some(&to) =>
+                {
+                    match path.stroke.color {
+                        egui::epaint::ColorMode::Solid(ink) => Some(ink.a()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        out.drop_without_applying_deltas();
+        alpha
+    };
+    {
+        let mut run = |time, events| {
+            let mut input = raw_input(events);
+            input.time = Some(time);
+            let mut toolbar = Toolbar {
+                active: Tool::Pen,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::no_frame()
+                    .show(ui, |ui| view.show(ui, &mut session, &mut toolbar));
+            });
+            output.textures_delta.clear();
+            output
+        };
+        run(1.0, vec![]).drop_without_applying_deltas();
+        let down = run(
+            1.05,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        assert_eq!(down.platform_output.cursor_icon, egui::CursorIcon::None);
+        down.drop_without_applying_deltas();
+        let full = laser_alpha(run(
+            1.1,
+            vec![egui::Event::PointerMoved(to), button(to, false)],
+        ));
+        let faded = laser_alpha(run(1.5, vec![]));
+        assert!(full > faded && faded > 0);
+        assert_eq!(laser_alpha(run(2.0, vec![])), 0);
+    }
+    assert_eq!(session.doc_version(), version);
+    assert_eq!(session.doc().elements().len(), 0);
+
+    let add = |session: &mut Session, y| {
+        session.execute(Command::AddStroke {
+            points: vec![Point::new(160.0, y), Point::new(300.0, y)],
+            style: Style::default(),
+        })
+    };
+    add(&mut session, 199.0);
+    add(&mut session, 203.0);
+    view.eraser_radius = 20.0;
+    let center = egui::pos2(230.0, 180.0);
+    let mut erase = |events| frame_output(&ctx, &mut view, &mut session, Tool::Eraser, events);
+    let output = erase(vec![
+        egui::Event::PointerMoved(center),
+        button(center, true),
+    ]);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None);
+    assert!(output.shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Circle(circle)
+            if circle.center == center && circle.radius == 20.0)
+    }));
+    output.drop_without_applying_deltas();
+    erase(vec![button(center, false)]).drop_without_applying_deltas();
+    assert_eq!(session.doc().elements().len(), 1);
+    assert!(
+        session
+            .doc()
+            .elements()
+            .iter()
+            .any(|e| e.bounds().center().y == 203.0)
+    );
+    session.undo();
+    assert_eq!(session.doc().elements().len(), 2);
+}
+
+#[test]
+fn brush_styles_produce_distinct_ink_and_closed_fill() {
+    use lineto_doc::BrushFill;
+
+    let render = |kind, fill, closed| {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut session = Session::new();
+        let mut points = vec![
+            Point::new(140.0, 120.0),
+            Point::new(240.0, 120.0),
+            Point::new(240.0, 200.0),
+            Point::new(140.0, 200.0),
+        ];
+        if closed {
+            points.push(points[0]);
+        }
+        let mut style = Style {
+            stroke: [43, 20, 47, 92],
+            fill: [66, 96, 110, 160],
+            stroke_width: 7.0,
+            ..Default::default()
+        };
+        style.brush.kind = kind;
+        style.brush.fill = fill;
+        session.execute(Command::AddStroke { points, style });
+        frame_output(&ctx, &mut view, &mut session, Tool::Select, vec![])
+    };
+    let ink = brush::color([43, 20, 47, 92]);
+    let fill = brush::color([66, 96, 110, 160]);
+    let highlighter = render(BrushKind::Highlighter, BrushFill::None, false);
+    assert!(highlighter.shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Path(path)
+            if path.stroke.color == egui::epaint::ColorMode::Solid(ink) && path.stroke.width == 7.0)
+    }));
+    highlighter.drop_without_applying_deltas();
+
+    for (mode, closed) in [
+        (BrushFill::Solid, true),
+        (BrushFill::Hatch, true),
+        (BrushFill::Solid, false),
+    ] {
+        let output = render(BrushKind::Crayon, mode, closed);
+        let mut grain = false;
+        let mut solid = false;
+        let mut hatch = false;
+        for item in &output.shapes {
+            match &item.shape {
+                egui::Shape::Mesh(mesh) => {
+                    solid |= mesh.vertices.iter().any(|v| v.color == fill);
+                    grain |= mesh
+                        .vertices
+                        .iter()
+                        .filter(|v| v.color.a() > 0 && v.color.a() < ink.a())
+                        .count()
+                        > 30;
+                }
+                egui::Shape::LineSegment { stroke, .. } => hatch |= stroke.color == fill,
+                _ => {}
+            }
+        }
+        assert!(grain, "蜡笔应绘制随笔迹连续变化的颗粒");
+        assert_eq!(solid, mode == BrushFill::Solid && closed);
+        assert_eq!(hatch, mode == BrushFill::Hatch && closed);
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn brush_preview_matches_release_and_varies_with_motion() {
     let draw = |points: Vec<Pos2>| {
         let ctx = egui::Context::default();

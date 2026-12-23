@@ -3,22 +3,22 @@
 use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 
 use lineto_doc::{
-    ArrowEndpoint, ArrowHead, Document, ElementId, ElementKind, ShapeKind, StrokeStyle, Style,
+    ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, ShapeKind, StrokeStyle,
+    Style,
 };
 use lineto_engine::{Command, Session};
 use lineto_geom::{Point, Rect, Segment};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
+use crate::brush;
 use crate::toolbar::{Tool, Toolbar};
 #[path = "arrow_canvas.rs"]
 mod arrow_canvas;
 #[path = "arrow_edit.rs"]
 mod arrow_edit;
-#[path = "brush.rs"]
-mod brush;
 #[path = "placement.rs"]
 mod placement;
 #[path = "resize.rs"]
@@ -77,6 +77,8 @@ pub struct CanvasView {
     document_generation: u64,
     placement: Option<placement::Placement>,
     ink: Option<InkGesture>,
+    laser: VecDeque<LaserTrail>,
+    pub(crate) eraser_radius: f32,
     cancel_placement_until_release: bool,
     pub(crate) text_editor: text_editor::TextEditor,
     pub(crate) text_input_blocked: bool,
@@ -138,7 +140,15 @@ enum InkGesture {
     Eraser {
         last: Point,
         hits: HashSet<ElementId>,
+        radius: f32,
     },
+}
+
+#[derive(Debug)]
+struct LaserTrail {
+    points: Vec<Point>,
+    style: Style,
+    released_at: f64,
 }
 
 impl InkGesture {
@@ -163,13 +173,13 @@ impl InkGesture {
                     points.push(point);
                 }
             }
-            Self::Eraser { last, hits } => {
+            Self::Eraser { last, hits, radius } => {
                 let sweep = Segment::new(*last, point);
                 *last = point;
                 for element in session.doc().elements().iter().filter(|e| !e.locked) {
                     if let ElementKind::Stroke { points } = &element.kind
                         && !hits.contains(&element.id)
-                        && stroke_hit(points, sweep, 8.0 / zoom, element.style.stroke_width)
+                        && stroke_hit(points, sweep, f64::from(*radius) / zoom, &element.style)
                     {
                         hits.insert(element.id);
                     }
@@ -196,12 +206,18 @@ impl InkGesture {
     }
 }
 
-fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, width: f32) -> bool {
+fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, style: &Style) -> bool {
+    if brush::closed(points, style)
+        && style.fill[3] > 0
+        && (brush::contains(points, sweep.start) || brush::contains(points, sweep.end))
+    {
+        return true;
+    }
     let mut previous = None;
     let mut hit = false;
-    brush::samples(points, |point, pressure| {
+    brush::samples(points, style.brush, |point, pressure| {
         let (last, last_pressure) = previous.unwrap_or((point, pressure));
-        let radius = f64::from(width * pressure.max(last_pressure)) * 0.5;
+        let radius = f64::from(style.stroke_width * pressure.max(last_pressure)) * 0.5;
         hit = hit || sweep.distance_to_segment(Segment::new(last, point)) <= tolerance + radius;
         previous = Some((point, pressure));
     });
@@ -239,6 +255,8 @@ impl CanvasView {
             document_generation: 0,
             placement: None,
             ink: None,
+            laser: VecDeque::new(),
+            eraser_radius: brush::DEFAULT_ERASER_RADIUS,
             cancel_placement_until_release: false,
             text_editor: Default::default(),
             text_input_blocked: false,
@@ -479,6 +497,7 @@ impl CanvasView {
         if self.document_generation != session.document_generation() {
             self.document_generation = session.document_generation();
             self.cancel_drag_drafts();
+            self.laser.clear();
             self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
             self.suppress_click = true;
             self.last_pointer = None;
@@ -679,9 +698,6 @@ impl CanvasView {
             && !self.cancel_placement_until_release
             && matches!(toolbar.active, Tool::Pen | Tool::Eraser)
         {
-            if top_layer_owns_pointer {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            }
             repaint |= self.update_ink(ui, session, toolbar.active, origin, on_canvas);
         }
 
@@ -1080,6 +1096,21 @@ impl CanvasView {
                 .and_then(|draft| draft.shared_doc.as_ref())
         });
         self.draw_elements(&painter, origin, session, arrow_doc);
+        let now = ui.input(|i| i.time);
+        self.laser
+            .retain(|trail| now - trail.released_at < brush::LASER_LIFETIME);
+        for trail in &self.laser {
+            let fraction =
+                ((now - trail.released_at) / brush::LASER_LIFETIME).clamp(0.0, 1.0) as f32;
+            self.paint_stroke(
+                &painter,
+                origin,
+                &trail.points,
+                &trail.style,
+                (1.0 - fraction).powi(2),
+            );
+        }
+        repaint |= !self.laser.is_empty();
         if let Some(InkGesture::Pen { points, style }) = &self.ink {
             self.paint_stroke(&painter, origin, points, style, 1.0);
         }
@@ -1109,6 +1140,13 @@ impl CanvasView {
         if matches!(toolbar.active, Tool::Select) {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
             self.draw_arrow_handles(&painter, origin, session, edited_arrow.as_ref());
+        }
+        if !space_down
+            && !self.panning
+            && top_layer_owns_pointer
+            && let Some(pos) = pointer_hover
+        {
+            self.draw_ink_cursor(&painter, pos, toolbar.active);
         }
         if let Some(preview) = connection.as_ref() {
             self.draw_connection_preview(&painter, origin, session, preview);
@@ -1168,6 +1206,7 @@ impl CanvasView {
                     InkGesture::Eraser {
                         last: point,
                         hits: HashSet::new(),
+                        radius: self.eraser_radius,
                     }
                 });
             }
@@ -1178,7 +1217,20 @@ impl CanvasView {
             if pressed == Some(false)
                 && let Some(ink) = self.ink.take()
             {
-                ink.finish(session);
+                match ink {
+                    InkGesture::Pen { points, style } if style.brush.kind == BrushKind::Laser => {
+                        const MAX_LASER_TRAILS: usize = 16;
+                        if self.laser.len() == MAX_LASER_TRAILS {
+                            self.laser.pop_front();
+                        }
+                        self.laser.push_back(LaserTrail {
+                            points,
+                            style,
+                            released_at: ui.input(|i| i.time),
+                        });
+                    }
+                    ink => ink.finish(session),
+                }
             }
         }
         redraw
@@ -1429,7 +1481,7 @@ impl CanvasView {
                         points,
                         Segment::new(point, point),
                         4.0 / self.zoom,
-                        element.style.stroke_width,
+                        &element.style,
                     ) {
                         return Some(element.id);
                     }
@@ -1740,13 +1792,50 @@ impl CanvasView {
         style: &Style,
         opacity: f32,
     ) {
-        let width = (style.stroke_width * self.zoom as f32).max(1.0);
-        let color = color32(style.stroke).gamma_multiply(opacity);
         let screen = |p: &Point| {
             let (x, y) = self.to_screen(p.x, p.y);
             origin + egui::vec2(x as f32, y as f32)
         };
-        brush::paint(painter, points, screen, width, color);
+        brush::paint(painter, points, screen, style, self.zoom as f32, opacity);
+    }
+
+    fn draw_ink_cursor(&self, painter: &egui::Painter, pos: Pos2, tool: Tool) {
+        let theme = self.theme.palette;
+        let outline = Stroke::new(1.0, color32(theme.on_surface));
+        let backdrop = Stroke::new(3.0, Color32::WHITE);
+        match tool {
+            Tool::Pen => {
+                let style = match &self.ink {
+                    Some(InkGesture::Pen { style, .. }) => style,
+                    _ => &self.new_style,
+                };
+                let width = (style.stroke_width * self.zoom as f32).clamp(0.5, 512.0);
+                if width >= 3.0 || style.brush.kind == BrushKind::Laser {
+                    let ink = brush::color(style.stroke);
+                    painter.circle_stroke(pos, (width * 0.5).max(2.0), backdrop);
+                    painter.circle_stroke(pos, (width * 0.5).max(2.0), Stroke::new(1.0, ink));
+                } else {
+                    painter.circle_filled(pos, 1.8, Color32::WHITE);
+                    painter.circle_filled(pos, 1.1, outline.color);
+                }
+                if self.ink.is_none() {
+                    let center = pos + egui::vec2(11.0, -11.0);
+                    painter.circle_filled(center, 10.0, Color32::WHITE);
+                    crate::ui_icons::ToolbarIcon::Pen.paint(painter, center, outline.color);
+                }
+            }
+            Tool::Eraser => {
+                let radius = match self.ink {
+                    Some(InkGesture::Eraser { radius, .. }) => radius,
+                    _ => self.eraser_radius,
+                };
+                painter.circle_stroke(pos, radius, backdrop);
+                painter.circle_stroke(pos, radius, outline);
+                painter.circle_filled(pos, 1.0, outline.color);
+            }
+            _ => return,
+        }
+        painter.ctx().set_cursor_icon(egui::CursorIcon::None);
     }
 
     fn paint_arrow_route(

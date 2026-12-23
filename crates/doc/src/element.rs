@@ -155,6 +155,50 @@ pub enum FontWeight {
     Bold,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushKind {
+    #[default]
+    Ballpoint,
+    Fountain,
+    Highlighter,
+    Crayon,
+    Laser,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushFill {
+    #[default]
+    None,
+    Solid,
+    Hatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrushStyle {
+    pub kind: BrushKind,
+    pub fill: BrushFill,
+    pub smoothing: u8,
+    pub pressure: u8,
+}
+
+impl BrushStyle {
+    /// 激光只用于临时演示，不能作为文档样式保存。
+    pub fn is_persistent(self) -> bool {
+        self.kind != BrushKind::Laser && self.smoothing <= 100 && self.pressure <= 100
+    }
+}
+
+impl Default for BrushStyle {
+    fn default() -> Self {
+        Self {
+            kind: BrushKind::Ballpoint,
+            fill: BrushFill::None,
+            smoothing: 50,
+            pressure: 50,
+        }
+    }
+}
+
 /// 元素样式。颜色使用 RGBA8，线宽单位为文档单位。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
@@ -170,6 +214,7 @@ pub struct Style {
     pub vertical_align: VerticalAlign,
     pub stroke_style: StrokeStyle,
     pub arrow_head: ArrowHead,
+    pub brush: BrushStyle,
 }
 
 impl Default for Style {
@@ -187,6 +232,7 @@ impl Default for Style {
             vertical_align: VerticalAlign::Center,
             stroke_style: StrokeStyle::Solid,
             arrow_head: ArrowHead::End,
+            brush: BrushStyle::default(),
         }
     }
 }

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod brush;
 mod canvas;
 mod color_picker;
 mod fonts;

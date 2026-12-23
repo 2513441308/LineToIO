@@ -1,41 +1,37 @@
 //! 常用属性保持紧凑一致；字体以所见即所得的一行渲染在选择器里。
-use super::property_context::PropertyKind;
 use crate::ui_style;
 use lineto_doc::{ArrowHead, FontFamily, FontWeight, StrokeStyle, Style, TextAlign, TextStyle};
 use lineto_io::settings::{DEFAULT_STROKE_SHORTCUTS, FONT_RANGE, ShortcutPresets};
 
 /// 面板常驻字体行与预览列表的横向内边距。
 const ROW_PAD: f32 = 8.0;
-#[allow(clippy::too_many_arguments)]
-pub(super) fn show(
+pub(super) fn shape(ui: &mut egui::Ui, style: &mut Style, shortcuts: &ShortcutPresets) {
+    color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
+    ui.add_space(8.0);
+    stroke_width(ui, style, &shortcuts.stroke_widths);
+    ui.add_space(8.0);
+    color_row(ui, "填充", &mut style.fill, true, &shortcuts.colors);
+}
+
+pub(super) fn arrow(ui: &mut egui::Ui, style: &mut Style, shortcuts: &ShortcutPresets) {
+    color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
+    ui.add_space(8.0);
+    stroke_width(ui, style, &shortcuts.stroke_widths);
+    ui.add_space(8.0);
+    arrow_head_buttons(ui, style);
+    ui.add_space(8.0);
+    stroke_style_buttons(ui, style);
+}
+
+pub(super) fn text(
     ui: &mut egui::Ui,
     style: &mut Style,
-    kind: PropertyKind,
     fonts: &crate::fonts::FontChoices,
     shortcuts: &ShortcutPresets,
     loader: Option<&crate::fonts::FontLoader>,
     requested: &mut Option<FontFamily>,
     mut selection_style: Option<&mut TextStyle>,
 ) {
-    ui.spacing_mut().item_spacing = egui::vec2(6., 4.);
-    if kind != PropertyKind::Text {
-        color_row(ui, "描边", &mut style.stroke, false, &shortcuts.colors);
-        ui.add_space(8.0);
-        stroke_width(ui, style, &shortcuts.stroke_widths);
-    }
-    if kind == PropertyKind::Shape {
-        ui.add_space(8.0);
-        color_row(ui, "填充", &mut style.fill, true, &shortcuts.colors);
-    }
-    if kind == PropertyKind::Arrow {
-        ui.add_space(8.0);
-        arrow_head_buttons(ui, style);
-        ui.add_space(8.0);
-        stroke_style_buttons(ui, style);
-    }
-    if kind != PropertyKind::Text {
-        return;
-    }
     font_picker(
         ui,
         style,
@@ -205,6 +201,10 @@ fn stroke_width(ui: &mut egui::Ui, style: &mut Style, options: &[f32]) {
                 .speed(0.1),
         );
     }
+    stroke_presets(ui, &mut style.stroke_width, options);
+}
+
+pub(super) fn stroke_presets(ui: &mut egui::Ui, current: &mut f32, options: &[f32]) {
     for row in options.chunks(3) {
         ui.horizontal(|ui| {
             let width = ui_style::column_width(ui, row.len());
@@ -221,12 +221,12 @@ fn stroke_width(ui: &mut egui::Ui, style: &mut Style, options: &[f32]) {
                 if ui_style::button(
                     ui,
                     &label,
-                    style.stroke_width == value,
+                    *current == value,
                     egui::vec2(width, ui_style::CONTROL_HEIGHT),
                 )
                 .clicked()
                 {
-                    style.stroke_width = value;
+                    *current = value;
                 }
             }
         });
@@ -701,7 +701,7 @@ fn font_weight_buttons(
     }
 }
 
-fn color_row(
+pub(super) fn color_row(
     ui: &mut egui::Ui,
     name: &str,
     rgba: &mut [u8; 4],
@@ -820,10 +820,9 @@ mod tests {
                 },
                 |ui| {
                     ui.set_width(190.0);
-                    show(
+                    text(
                         ui,
                         style,
-                        PropertyKind::Text,
                         &crate::fonts::FontChoices {
                             bundled: vec![FontFamily::Sans, FontFamily::Song],
                             system: Vec::new(),

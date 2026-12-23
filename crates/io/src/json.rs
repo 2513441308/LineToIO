@@ -18,8 +18,9 @@
 //! 读出时按文件里的最大标识推进分配器，保证打开后新建元素不会复用旧编号。
 
 use lineto_doc::{
-    ArrowEndpoint, ArrowHead, Document, Element, ElementId, ElementKind, FontFamily, FontWeight,
-    ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle, VerticalAlign,
+    ArrowEndpoint, ArrowHead, BrushFill, BrushKind, BrushStyle, Document, Element, ElementId,
+    ElementKind, FontFamily, FontWeight, ShapeKind, StrokeStyle, Style, TextAlign, TextRun,
+    TextStyle, VerticalAlign,
 };
 use lineto_geom::{Point, Rect};
 
@@ -85,7 +86,13 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         .elements()
         .iter()
         .any(|e| e.locked || matches!(e.kind, ElementKind::Stroke { .. }));
-    out.push_str(if has_new_elements {
+    let has_brush_style = doc
+        .elements()
+        .iter()
+        .any(|e| e.style.brush != BrushStyle::default());
+    out.push_str(if has_brush_style {
+        "5"
+    } else if has_new_elements {
         "4"
     } else if has_installed_font {
         "3"
@@ -192,6 +199,28 @@ fn write_style(out: &mut String, style: &Style) -> Result<(), Error> {
     write_rgba(out, style.text_color);
     out.push_str(",\"stroke_width\":");
     write_f64(out, f64::from(style.stroke_width))?;
+    if style.brush != BrushStyle::default() {
+        let brush = style.brush;
+        if !brush.is_persistent() {
+            return Err(invalid("笔迹样式无法保存"));
+        }
+        let kind = match brush.kind {
+            BrushKind::Ballpoint => "ballpoint",
+            BrushKind::Fountain => "fountain",
+            BrushKind::Highlighter => "highlighter",
+            BrushKind::Crayon => "crayon",
+            BrushKind::Laser => return Err(invalid("激光轨迹不能保存为笔迹")),
+        };
+        let fill = match brush.fill {
+            BrushFill::None => "none",
+            BrushFill::Solid => "solid",
+            BrushFill::Hatch => "hatch",
+        };
+        out.push_str(&format!(
+            ",\"brush\":{{\"kind\":\"{kind}\",\"fill\":\"{fill}\",\"smoothing\":{},\"pressure\":{}}}",
+            brush.smoothing, brush.pressure
+        ));
+    }
     out.push_str(",\"corner_radius\":");
     write_f64(out, f64::from(style.corner_radius))?;
     out.push_str(",\"font_size\":");
@@ -670,6 +699,46 @@ fn read_style(version: u32, value: &Value) -> Result<Style, Error> {
             .map(read_arrow_head)
             .transpose()?
             .unwrap_or(default.arrow_head),
+        brush: obj
+            .get("brush")
+            .map(|value| read_brush(version, value))
+            .transpose()?
+            .unwrap_or_default(),
+    })
+}
+
+fn read_brush(version: u32, value: &Value) -> Result<BrushStyle, Error> {
+    if version < 5 {
+        return Err(invalid("画笔样式需要版本 5"));
+    }
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid("brush 必须是对象"))?;
+    let kind = match obj.get("kind").and_then(Value::as_str) {
+        Some("ballpoint") => BrushKind::Ballpoint,
+        Some("fountain") => BrushKind::Fountain,
+        Some("highlighter") => BrushKind::Highlighter,
+        Some("crayon") => BrushKind::Crayon,
+        _ => return Err(invalid("未知画笔类型")),
+    };
+    let fill = match obj.get("fill").and_then(Value::as_str) {
+        Some("none") => BrushFill::None,
+        Some("solid") => BrushFill::Solid,
+        Some("hatch") => BrushFill::Hatch,
+        _ => return Err(invalid("未知笔迹填充")),
+    };
+    let percent = |name| {
+        let value = opt_f32(obj, name)?.unwrap_or(50.0);
+        if !(0.0..=100.0).contains(&value) || value.fract() != 0.0 {
+            return Err(invalid("画笔调节值必须是 0 到 100 的整数"));
+        }
+        Ok(value as u8)
+    };
+    Ok(BrushStyle {
+        kind,
+        fill,
+        smoothing: percent("smoothing")?,
+        pressure: percent("pressure")?,
     })
 }
 

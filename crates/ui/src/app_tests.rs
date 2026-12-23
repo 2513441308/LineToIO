@@ -1152,7 +1152,17 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
             _ => None,
         })
         .collect();
-    assert!(labels.contains(&"描边") && labels.contains(&"描边粗细"));
+    for label in [
+        "笔迹颜色",
+        "笔宽",
+        "圆珠笔",
+        "钢笔",
+        "荧光笔",
+        "蜡笔",
+        "激光笔",
+    ] {
+        assert!(labels.contains(&label), "画笔设置缺少 {label}: {labels:?}");
+    }
     assert!(
         !labels
             .iter()
@@ -1175,22 +1185,51 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
             "角标 {label}：{mark:?}，工具栏：{bounds:?}"
         );
     }
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.contains("property_panel actual"))
+    );
+    output.drop_without_applying_deltas();
+    let panel_point = app.canvas.controls.panel.center();
+    frame(
+        &mut app,
+        vec![
+            Event::PointerMoved(panel_point),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -108.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    )
+    .drop_without_applying_deltas();
+    for _ in 0..12 {
+        frame(&mut app, vec![]).drop_without_applying_deltas();
+    }
+    let mut output = frame(&mut app, vec![]);
+    output.textures_delta.clear();
     let coarse = output
         .shapes
         .iter()
         .find_map(|clipped| match &clipped.shape {
             egui::Shape::Text(t) if t.galley.text() == "粗" => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
+                let pos = t.pos + t.galley.rect.center().to_vec2();
+                assert!(
+                    clipped.clip_rect.contains(pos),
+                    "笔宽按钮被裁切 {pos:?} {:?}",
+                    clipped.clip_rect
+                );
+                Some(pos)
             }
             _ => None,
         })
         .ok_or("画笔属性未显示笔宽")?;
     output.drop_without_applying_deltas();
     gesture(&mut app, coarse, coarse);
-    assert_eq!(
-        app.style_editor.tool_draft().map(|s| s.stroke_width),
-        Some(3.0)
-    );
+    assert_eq!(app.canvas.new_style.stroke_width, 3.0);
+    assert!(app.style_editor.tool_draft().is_none());
 
     for y in [220.0, 250.0] {
         gesture(&mut app, pos2(360.0, y), pos2(520.0, y));
@@ -1234,6 +1273,22 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
 
     key(&mut app, Key::E);
     assert_eq!(app.toolbar.active, Tool::Eraser);
+    frame(&mut app, vec![]).drop_without_applying_deltas();
+    let mut output = frame(&mut app, vec![]);
+    output.textures_delta.clear();
+    let large = output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == "大" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        });
+    output.drop_without_applying_deltas();
+    let large = large.ok_or("橡皮面板应显示大小选项")?;
+    gesture(&mut app, large, large);
+    assert_eq!(app.canvas.eraser_radius, 24.0);
     gesture(&mut app, pos2(440.0, 185.0), pos2(440.0, 310.0));
     assert_eq!(app.session.doc().elements().iter().count(), 1);
     assert_eq!(app.session.doc().elements().get(locked), original.as_ref());
@@ -1255,6 +1310,19 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
     assert!(!app.selection_is_locked());
     app.session.execute(Command::Delete { ids: vec![locked] });
     assert!(app.session.doc().elements().get(locked).is_none());
+
+    key(&mut app, Key::P);
+    let crayon = workspace_label(&ctx, &mut app, "蜡笔");
+    workspace_click(&ctx, &mut app, crayon);
+    let brush_style = app.canvas.new_style.clone();
+    assert_eq!(brush_style.brush.kind, lineto_doc::BrushKind::Crayon);
+    gesture(&mut app, pos2(360.0, 310.0), pos2(520.0, 310.0));
+    let path = app_temp_save_path("crayon-ink");
+    lineto_io::save(&path, app.session.doc())?;
+    assert!(std::fs::read_to_string(&path)?.contains("\"version\": 5"));
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    assert!(reopened.elements().iter().any(|e| e.style == brush_style));
     Ok(())
 }
 

@@ -701,9 +701,16 @@ impl Session {
             self.ensure_unlocked(*id)?;
         }
         match command {
-            Command::AddStroke { points, .. } => lineto_doc::valid_stroke_points(points)
-                .then_some(())
-                .ok_or("invalid_geometry"),
+            Command::AddStroke { points, style } => {
+                if !lineto_doc::valid_stroke_points(points) {
+                    return Err("invalid_geometry");
+                }
+                style
+                    .brush
+                    .is_persistent()
+                    .then_some(())
+                    .ok_or("invalid_style")
+            }
             Command::SetLocked { ids, locked } => ids
                 .iter()
                 .any(|id| {
@@ -755,6 +762,7 @@ impl Session {
             },
             Command::SetStyle { id, style } => match self.doc.elements().get(*id) {
                 None => Err("missing_target"),
+                Some(_) if !style.brush.is_persistent() => Err("invalid_style"),
                 Some(e) if e.style == *style => Err("unchanged"),
                 Some(_) => Ok(()),
             },
@@ -961,6 +969,9 @@ impl Session {
                     (*start, *end) = (a, b);
                 }
                 ElementKind::Stroke { points } => {
+                    if !element.style.brush.is_persistent() {
+                        return Err("invalid_style");
+                    }
                     for point in points.iter_mut() {
                         point.x += dx;
                         point.y += dy;

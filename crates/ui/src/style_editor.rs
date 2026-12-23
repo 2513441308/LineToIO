@@ -4,6 +4,8 @@ use crate::toolbar::Tool;
 mod property_context;
 use lineto_doc::{ElementId, FontFamily, Style, TextStyle};
 use property_context::{PropertyContext, PropertyKind};
+#[path = "brush_controls.rs"]
+mod brush_controls;
 #[path = "style_controls.rs"]
 mod controls;
 use lineto_engine::{Command, Session};
@@ -54,7 +56,13 @@ impl StyleEditor {
         self.open = self.target.is_some()
             || matches!(
                 context.kind(),
-                Some(PropertyKind::Shape | PropertyKind::Arrow | PropertyKind::Stroke)
+                Some(
+                    PropertyKind::Shape
+                        | PropertyKind::Arrow
+                        | PropertyKind::Stroke
+                        | PropertyKind::Eraser
+                        | PropertyKind::Text
+                )
             );
     }
     pub fn refresh_tool_preset(&mut self) {
@@ -102,6 +110,7 @@ impl StyleEditor {
         mut editing: Option<(Option<ElementId>, &mut Style)>,
         loader: Option<&crate::fonts::FontLoader>,
         selection_style: Option<&mut TextStyle>,
+        eraser_radius: &mut f32,
     ) {
         let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
@@ -217,16 +226,26 @@ impl StyleEditor {
                             // 预留滚动条宽度，滚动条出现或隐藏时控件无需换行或跳动。
                             ui.set_width(viewport_width);
                             ui.push_id(controls_id, |ui| {
-                                controls::show(
-                                    ui,
-                                    style,
-                                    kind,
-                                    fonts,
-                                    shortcuts,
-                                    loader,
-                                    &mut requested,
-                                    selection_style,
-                                );
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                match kind {
+                                    PropertyKind::Shape => controls::shape(ui, style, shortcuts),
+                                    PropertyKind::Arrow => controls::arrow(ui, style, shortcuts),
+                                    PropertyKind::Text => controls::text(
+                                        ui,
+                                        style,
+                                        fonts,
+                                        shortcuts,
+                                        loader,
+                                        &mut requested,
+                                        selection_style,
+                                    ),
+                                    PropertyKind::Stroke => {
+                                        brush_controls::pen(ui, style, shortcuts, target.is_none())
+                                    }
+                                    PropertyKind::Eraser => {
+                                        brush_controls::eraser(ui, eraser_radius)
+                                    }
+                                }
                                 if rounded && !is_editing {
                                     controls::corner_radius(ui, style);
                                 }

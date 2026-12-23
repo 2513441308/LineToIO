@@ -1410,6 +1410,7 @@ impl LineToIoApp {
             self.canvas.text_editor.properties_mut(),
             self.font_loader.as_ref(),
             selection_style.as_mut(),
+            &mut self.canvas.eraser_radius,
         );
         let picker_open = egui::Popup::is_id_open(&ctx, picker);
         if editing && was_open && !picker_open && !self.dialogs.is_open() {
@@ -1426,6 +1427,16 @@ impl LineToIoApp {
         self.canvas.overlay_input_blocked =
             picker_open || self.pending_document_change.is_some() || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
+        if !editing
+            && self.canvas.confirm_tool_style_on_blank
+            && matches!(property_tool, Tool::Pen | Tool::Text)
+        {
+            self.style_editor
+                .apply(&mut self.session, &mut self.canvas.new_style);
+            self.tool_styles
+                .set(property_tool, self.canvas.new_style.clone());
+            self.canvas.confirm_tool_style_on_blank = false;
+        }
         if let Some(style) = self.style_editor.tool_draft() {
             self.canvas.new_style = style.clone();
         }

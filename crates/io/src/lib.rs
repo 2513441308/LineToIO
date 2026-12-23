@@ -17,7 +17,7 @@ use std::{
 pub use lineto_doc::Document;
 
 /// 当前文件格式版本。读入时拒绝更高版本并提示升级程序。
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 pub mod json;
 pub mod settings;
