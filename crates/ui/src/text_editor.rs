@@ -826,6 +826,55 @@ mod tests {
         );
     }
     #[test]
+    fn blank_caret_matches_first_line_at_screenshot_zoom() -> Result<(), String> {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx)?;
+        let mut editor = TextEditor::default();
+        let mut session = Session::new();
+        let outer = egui::Rect::from_min_max(egui::pos2(446.0, 346.0), egui::pos2(860.0, 626.0));
+        let style = Style {
+            font_size: 96.0,
+            text_align: TextAlign::Center,
+            vertical_align: lineto_doc::VerticalAlign::Center,
+            ..Default::default()
+        };
+        editor.begin(None, Rect::default(), String::new(), style);
+        let mut frame = |events| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_| editor.show_at(&ctx, &mut session, outer, 0.32),
+            );
+            let caret = out.platform_output.ime.as_ref().map(|ime| ime.cursor_rect);
+            out.drop_without_applying_deltas();
+            caret
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let blank = frame(vec![]).ok_or("空白编辑框没有光标")?;
+        let typed = frame(vec![egui::Event::Text("啊啊".into())]).ok_or("输入文字后没有光标")?;
+        assert!(
+            (blank.center().x - outer.center().x).abs() < 1.0,
+            "{blank:?}"
+        );
+        assert!(
+            (blank.center().y - typed.center().y).abs() < 1.0,
+            "{blank:?} vs {typed:?}"
+        );
+        assert!(
+            (blank.height() - typed.height()).abs() < 1.0,
+            "{blank:?} vs {typed:?}"
+        );
+        assert!(
+            typed.center().x > blank.center().x,
+            "{blank:?} vs {typed:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn editing_and_final_layout_match_at_multiple_zoom_and_alignment_values() {
         for zoom in [0.5, 1.0, 2.0] {
             for vertical_align in [

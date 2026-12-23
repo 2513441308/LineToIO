@@ -3,6 +3,7 @@ use super::settings_editor::SettingsEditor;
 use crate::{toolbar::Tool, ui_icons::Icon, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_engine::Session;
+use lineto_io::settings::ToolKeys;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Tool(Tool),
@@ -30,8 +31,6 @@ impl Action {
     fn shortcut(self) -> Option<Shortcut> {
         use egui::{Key, Modifiers};
         let (key, modifiers, text) = match self {
-            Self::Tool(Tool::Select) => (Key::V, Modifiers::NONE, "V"),
-            Self::Tool(Tool::Text) => (Key::T, Modifiers::NONE, "T"),
             Self::New => (Key::N, Modifiers::COMMAND, "Ctrl+N"),
             Self::Open => (Key::O, Modifiers::COMMAND, "Ctrl+O"),
             Self::Save => (Key::S, Modifiers::COMMAND, "Ctrl+S"),
@@ -59,6 +58,13 @@ impl Action {
 
     pub fn shortcut_text(self) -> Option<&'static str> {
         self.shortcut().map(|shortcut| shortcut.text)
+    }
+
+    fn display_shortcut(self, keys: &ToolKeys, tools: &[Tool; 6]) -> Option<&'static str> {
+        match self {
+            Self::Tool(tool) if tools.contains(&tool) => tool.shortcut_text(keys),
+            _ => self.shortcut_text(),
+        }
     }
 
     pub fn shortcut_pressed(self, input: &egui::InputState) -> bool {
@@ -305,6 +311,8 @@ impl WorkspaceDialogs {
         session: &Session,
         editing: bool,
         settings: &mut SettingsEditor,
+        tool_keys: &ToolKeys,
+        tools: &[Tool; 6],
     ) -> Option<Action> {
         let dialog = self.active?;
         let mut composing_this_frame = self.composing;
@@ -385,12 +393,38 @@ impl WorkspaceDialogs {
                                 (
                                     Icon::Select,
                                     "选择与移动",
-                                    Action::Tool(Tool::Select).shortcut_text().unwrap_or(""),
+                                    Tool::Select.shortcut_text(tool_keys).unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Rect,
+                                    "矩形工具",
+                                    Tool::Place(ShapeKind::Rect)
+                                        .shortcut_text(tool_keys)
+                                        .unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Ellipse,
+                                    "圆形工具",
+                                    Tool::Place(ShapeKind::Ellipse)
+                                        .shortcut_text(tool_keys)
+                                        .unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Diamond,
+                                    "多边形工具",
+                                    Tool::Place(ShapeKind::Diamond)
+                                        .shortcut_text(tool_keys)
+                                        .unwrap_or(""),
+                                ),
+                                (
+                                    Icon::Arrow,
+                                    "箭头",
+                                    Tool::Connect.shortcut_text(tool_keys).unwrap_or(""),
                                 ),
                                 (
                                     Icon::Text,
                                     "原位文字",
-                                    Action::Tool(Tool::Text).shortcut_text().unwrap_or(""),
+                                    Tool::Text.shortcut_text(tool_keys).unwrap_or(""),
                                 ),
                                 (Icon::Font, "完成文字", "Ctrl+Enter"),
                                 (Icon::Close, "取消草稿", "Escape"),
@@ -503,7 +537,7 @@ impl WorkspaceDialogs {
                                     ui,
                                     entry.icon,
                                     entry.label,
-                                    entry.action.shortcut_text(),
+                                    entry.action.display_shortcut(tool_keys, tools),
                                     entry.action.enabled(session, editing),
                                     index == self.selected,
                                 );

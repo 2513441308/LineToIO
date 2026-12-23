@@ -268,6 +268,14 @@ fn layout_canvas(
     let chars: Vec<char> = text.chars().collect();
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
+    if text.is_empty() {
+        // 空行也参与对齐，使用输入第一个字符时的字体行高。
+        job.append(
+            "",
+            0.0,
+            egui::TextFormat::simple(font_id(painter.ctx(), style, zoom), color),
+        );
+    }
     for span in &spans {
         let piece: String = chars[span.start..span.end].iter().collect();
         let px_size = span.style.font_size * zoom;

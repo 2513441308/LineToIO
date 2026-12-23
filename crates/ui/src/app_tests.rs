@@ -4181,6 +4181,7 @@ fn settings_menu_reloads_applies_and_saves_new_tool_defaults()
         ("箭头", "箭头头型"),
         ("文字与字体", "文字颜色"),
         ("快捷预设", "快捷字号"),
+        ("快捷键", "工具切换"),
         ("图形", "描边颜色"),
     ] {
         let tab = small_label(&mut app, page)?;
@@ -4224,6 +4225,10 @@ colors = [[22, 34, 56, 255]]
 "#,
     )?;
     let reload = small_label(&mut app, "从文件重新加载")?;
+    let restore = small_label(&mut app, "恢复默认值")?;
+    let open = small_label(&mut app, "打开配置文件")?;
+    assert!((restore.y - reload.y).abs() < 1.0 && (reload.y - open.y).abs() < 1.0);
+    assert!(((reload.x - restore.x) - (open.x - reload.x)).abs() < 1.0);
     small_click(&mut app, reload);
     assert!(!app.canvas.preferences.show_grid);
     assert_eq!(app.canvas.preferences.grid_spacing, 32.0);
@@ -4232,11 +4237,75 @@ colors = [[22, 34, 56, 255]]
     assert_eq!(app.toolbar.arrow_head, ArrowHead::Both);
     assert_eq!(app.preferences.shortcuts.font_sizes, [18.0, 37.0]);
 
+    std::fs::remove_file(&path)?;
+    small_click(&mut app, reload);
+    small_label(&mut app, "配置文件不存在。可保存当前设置来重新创建文件。")?;
+    assert_eq!(app.canvas.preferences.grid_spacing, 32.0);
+    small_click(&mut app, open);
+    small_label(&mut app, "配置文件不存在。请先保存设置，再打开配置文件。")?;
+    assert_eq!(app.canvas.preferences.grid_spacing, 32.0);
+
+    let keys_tab = small_label(&mut app, "快捷键")?;
+    small_click(&mut app, keys_tab);
+    let select_key = egui::Id::new(("settings_tool_key", "选择"));
+    small_label(&mut app, "工具切换")?;
+    let key_rect = ctx
+        .read_response(select_key)
+        .ok_or("找不到选择工具的快捷键输入框")?
+        .rect;
+    small_click(&mut app, key_rect.center());
+    let key_event = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    workspace_frame_at_size(
+        &ctx,
+        &mut app,
+        small_size,
+        vec![
+            key_event(egui::Key::A, egui::Modifiers::COMMAND),
+            egui::Event::Text("j".into()),
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+        ],
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.toolbar.active, Tool::Select, "输入时不能切换工具");
     let save = small_label(&mut app, "保存设置")?;
     small_click(&mut app, save);
     assert!(!app.dialogs.is_open());
     let (_, restart) = SettingsEditor::load(Some(path.clone()));
     assert_eq!(restart, app.preferences);
+    assert_eq!(restart.tool_keys.select, 'J');
+    let top_tools = ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("top_tools_rect")))
+        .ok_or("找不到顶栏")?;
+    let mark = workspace_label(&ctx, &mut app, "J");
+    assert!(top_tools.contains(mark) && mark.y > top_tools.center().y);
+
+    app.shape_variants
+        .set(ShapeGroup::Rect, ShapeKind::RoundedRect);
+    for (key, expected) in [
+        (egui::Key::R, Tool::Place(ShapeKind::RoundedRect)),
+        (egui::Key::O, Tool::Place(ShapeKind::Ellipse)),
+        (egui::Key::D, Tool::Place(ShapeKind::Diamond)),
+        (egui::Key::A, Tool::Connect),
+        (egui::Key::T, Tool::Text),
+        (egui::Key::V, Tool::Text),
+        (egui::Key::J, Tool::Select),
+    ] {
+        workspace_frame(&ctx, &mut app, vec![key_event(key, egui::Modifiers::NONE)])
+            .drop_without_applying_deltas();
+        assert_eq!(app.toolbar.active, expected, "快捷键 {key:?}");
+    }
 
     app.toolbar.active = Tool::Place(ShapeKind::Rect);
     let pos = egui::pos2(700.0, 280.0);

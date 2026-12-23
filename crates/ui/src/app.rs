@@ -536,8 +536,9 @@ impl LineToIoApp {
                                     ui,
                                     &theme,
                                     ToolbarIcon::Select,
-                                    "选择 (V)",
+                                    "选择",
                                     matches!(self.toolbar.active, Tool::Select),
+                                    Tool::Select.shortcut_text(&self.preferences.tool_keys),
                                 )
                                 .clicked()
                                 {
@@ -558,6 +559,8 @@ impl LineToIoApp {
                                         ToolbarIcon::Shape(kind),
                                         label,
                                         active,
+                                        Tool::Place(kind)
+                                            .shortcut_text(&self.preferences.tool_keys),
                                     );
                                     shape_variant_menu(
                                         &response,
@@ -573,6 +576,7 @@ impl LineToIoApp {
                                     ToolbarIcon::Arrow(self.toolbar.arrow_head),
                                     "箭头",
                                     connect_active,
+                                    Tool::Connect.shortcut_text(&self.preferences.tool_keys),
                                 );
                                 if connect.clicked() {
                                     self.toolbar.active = Tool::Connect;
@@ -590,8 +594,9 @@ impl LineToIoApp {
                                     ui,
                                     &theme,
                                     ToolbarIcon::Text,
-                                    "文字 (T)",
+                                    "文字",
                                     matches!(self.toolbar.active, Tool::Text),
+                                    Tool::Text.shortcut_text(&self.preferences.tool_keys),
                                 )
                                 .clicked()
                                 {
@@ -615,7 +620,14 @@ impl LineToIoApp {
             .fixed_pos(screen.left_top() + Vec2::splat(theme.spacing.md))
             .show(ctx, |ui| {
                 self.island_frame_with(2).show(ui, |ui| {
-                    response = Some(tool_button(ui, &theme, ToolbarIcon::Menu, "主菜单", false));
+                    response = Some(tool_button(
+                        ui,
+                        &theme,
+                        ToolbarIcon::Menu,
+                        "主菜单",
+                        false,
+                        None,
+                    ));
                 });
             });
         if let Some(response) = response
@@ -643,7 +655,16 @@ impl LineToIoApp {
             .is_open()
             .then_some(egui::Id::new("document_text_draft"));
         match action {
-            Action::Tool(tool) => self.toolbar.active = tool,
+            Action::Tool(tool) => {
+                if let Tool::Place(kind) = tool
+                    && let Some(group) = ShapeGroup::ALL
+                        .into_iter()
+                        .find(|g| g.members().contains(&kind))
+                {
+                    self.shape_variants.set(group, kind);
+                }
+                self.toolbar.active = tool;
+            }
             Action::Undo => self.session.undo(),
             Action::Redo => self.session.redo(),
             Action::Delete => self.session.execute(lineto_engine::Command::Delete {
@@ -889,6 +910,7 @@ fn tool_button(
     icon: ToolbarIcon,
     tip: &str,
     active: bool,
+    shortcut: Option<&str>,
 ) -> Response {
     let size = TOOL_BUTTON_SIZE;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -915,8 +937,18 @@ fn tool_button(
         painter.rect_filled(rect, CornerRadius::same(theme.radius.md as u8), fill);
     }
     icon.paint(painter, rect.center(), color);
+    if let Some(key) = shortcut {
+        painter.text(
+            rect.right_bottom() - Vec2::new(3.0, 1.0),
+            egui::Align2::RIGHT_BOTTOM,
+            key,
+            crate::ui_style::font(ui.ctx(), theme.typography.ui_small),
+            color32(theme.palette.text_muted).gamma_multiply(0.72),
+        );
+    }
+    let tip = shortcut.map_or_else(|| tip.to_owned(), |key| format!("{tip} ({key})"));
     response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &tip));
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)
@@ -1078,22 +1110,36 @@ impl LineToIoApp {
             && !self.canvas.text_editor.is_open()
             && !ctx.egui_wants_keyboard_input()
         {
+            let tool = ctx.input(|input| {
+                input.events.iter().rev().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => self
+                        .shape_variants
+                        .tools()
+                        .into_iter()
+                        .find(|tool| tool.shortcut(&self.preferences.tool_keys) == Some(*key)),
+                    _ => None,
+                })
+            });
+            if let Some(tool) = tool
+                && tool != self.toolbar.active
+            {
+                self.execute_action(&ctx, Action::Tool(tool));
+            }
             ctx.input(|i| {
-                let text = Action::Tool(Tool::Text).shortcut_pressed(i);
                 let delete =
                     Action::Delete.shortcut_pressed(i) || i.key_pressed(egui::Key::Backspace);
                 let undo = Action::Undo.shortcut_pressed(i);
                 let redo = Action::Redo.shortcut_pressed(i)
                     || (i.modifiers.command && i.key_pressed(egui::Key::Y));
-                let context_changes = text || delete || undo || redo;
+                let context_changes = delete || undo || redo;
                 if context_changes {
                     self.canvas.cancel_drag_drafts();
-                }
-                if text {
-                    self.toolbar.active = Tool::Text;
-                }
-                if Action::Tool(Tool::Select).shortcut_pressed(i) {
-                    self.toolbar.active = Tool::Select;
                 }
                 if undo {
                     self.session.undo();
@@ -1399,6 +1445,8 @@ impl LineToIoApp {
             &self.session,
             self.canvas.text_editor.is_open(),
             &mut self.settings,
+            &self.preferences.tool_keys,
+            &self.shape_variants.tools(),
         ) {
             self.execute_action(&ctx, action);
         }

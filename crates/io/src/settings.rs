@@ -30,6 +30,7 @@ pub struct Preferences {
     pub arrows: ArrowPreset,
     pub text: TextPreset,
     pub shortcuts: ShortcutPresets,
+    pub tool_keys: ToolKeys,
     pub system_fonts: Option<Vec<String>>,
 }
 
@@ -42,6 +43,7 @@ impl Default for Preferences {
             arrows: ArrowPreset::default(),
             text: TextPreset::default(),
             shortcuts: ShortcutPresets::default(),
+            tool_keys: ToolKeys::default(),
             system_fonts: None,
         }
     }
@@ -238,6 +240,65 @@ pub enum VerticalTextAlign {
 pub const MAX_SHORTCUTS: usize = 12;
 pub const DEFAULT_STROKE_SHORTCUTS: [f32; 3] = [1.0, 1.5, 3.0];
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolKeys {
+    pub select: char,
+    pub rectangle: char,
+    pub circle: char,
+    pub polygon: char,
+    pub arrow: char,
+    pub text: char,
+}
+
+impl Default for ToolKeys {
+    fn default() -> Self {
+        Self {
+            select: 'V',
+            rectangle: 'R',
+            circle: 'O',
+            polygon: 'D',
+            arrow: 'A',
+            text: 'T',
+        }
+    }
+}
+
+impl ToolKeys {
+    pub fn fields_mut(&mut self) -> [&mut char; 6] {
+        [
+            &mut self.select,
+            &mut self.rectangle,
+            &mut self.circle,
+            &mut self.polygon,
+            &mut self.arrow,
+            &mut self.text,
+        ]
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut used = std::collections::HashSet::new();
+        for key in [
+            self.select,
+            self.rectangle,
+            self.circle,
+            self.polygon,
+            self.arrow,
+            self.text,
+        ] {
+            if !key.is_ascii_uppercase() && !key.is_ascii_digit() {
+                return Err("工具快捷键必须是一个英文字母（A–Z）或数字（0–9）。".into());
+            }
+            if !used.insert(key) {
+                return Err(format!(
+                    "快捷键 {key} 已分给多个工具，请为每个工具设置不同的按键。"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShortcutPresets {
@@ -356,6 +417,7 @@ impl Preferences {
             STROKE_RANGE,
         )?;
         in_range("text.font_size", self.text.font_size, FONT_RANGE)?;
+        self.tool_keys.validate()?;
         for (field, len) in [
             ("shortcuts.font_sizes", self.shortcuts.font_sizes.len()),
             (
@@ -475,6 +537,15 @@ impl SettingsFile {
 
     /// 读取并校验设置。日志只记录来源与固定结果类别，不记录配置内容或值。
     pub fn load(&mut self) -> Result<Preferences, String> {
+        self.load_inner(false)
+    }
+
+    /// 手动重载要求文件存在，避免把当前设置替换为默认值。
+    pub fn reload(&mut self) -> Result<Preferences, String> {
+        self.load_inner(true)
+    }
+
+    fn load_inner(&mut self, require_file: bool) -> Result<Preferences, String> {
         let source = match read_source(&self.path) {
             Ok(source) => source,
             Err(error) => {
@@ -489,7 +560,13 @@ impl SettingsFile {
             }
         };
         let parsed = source.as_deref().map_or_else(
-            || Ok(Preferences::default()),
+            || {
+                if require_file {
+                    Err("配置文件不存在。可保存当前设置来重新创建文件。".into())
+                } else {
+                    Ok(Preferences::default())
+                }
+            },
             |bytes| {
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| "配置文件必须使用 UTF-8 编码。".to_owned())?;
@@ -497,7 +574,7 @@ impl SettingsFile {
             },
         );
         self.original = source;
-        self.invalid = parsed.is_err();
+        self.invalid = self.original.is_some() && parsed.is_err();
         match &parsed {
             Ok(_) if self.original.is_none() => tracing::event!(
                 target: "io",
@@ -518,7 +595,7 @@ impl SettingsFile {
                 tracing::Level::WARN,
                 event = "settings.load_result",
                 result = "failed",
-                reason = "invalid_settings"
+                reason = if self.original.is_some() { "invalid_settings" } else { "missing_file" }
             ),
         }
         parsed
@@ -551,10 +628,9 @@ impl SettingsFile {
                 settings_save_failed("prepare_directory", "no_directory");
                 "配置文件目录不可用。".to_owned()
             })?;
-        let failure = |err: io::Error| format!("无法保存设置：{err}");
         fs::create_dir_all(parent).map_err(|err| {
             settings_save_failed("prepare_directory", "io_failed");
-            failure(err)
+            format!("无法创建配置目录：{err}")
         })?;
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -564,7 +640,7 @@ impl SettingsFile {
             .open(self.path.with_extension("lock"))
             .map_err(|err| {
                 settings_save_failed("lock", "io_failed");
-                failure(err)
+                format!("无法打开设置锁文件：{err}")
             })?;
         lock.try_lock().map_err(|err| {
             settings_save_failed("lock", "locked");
@@ -594,7 +670,7 @@ impl SettingsFile {
         }
         crate::write_atomic(&self.path, source.as_bytes()).map_err(|err| {
             settings_save_failed("write", "write_failed");
-            failure(err)
+            format!("无法写入配置文件：{err}")
         })?;
         self.original = Some(source.into_bytes());
         self.invalid = false;
@@ -647,6 +723,14 @@ fn backup_invalid(path: &Path, original: &[u8]) -> Result<(), String> {
 fn read_source(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     let failure = |err: io::Error| format!("无法读取设置文件 {}：{err}", path.display());
+    match fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("配置路径不是普通文件：{}", path.display()));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(failure(err)),
+    }
     match fs::File::open(path) {
         Ok(file) => file
             .take(MAX_BYTES + 1)

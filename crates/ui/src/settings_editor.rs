@@ -4,7 +4,7 @@ use lineto_doc::ShapeKind;
 use lineto_io::settings::{
     CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign, LineType, MAX_SHORTCUTS,
     PASTE_OFFSET_RANGE, Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE, SNAP_RANGE, STROKE_RANGE,
-    SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, VerticalTextAlign, ZOOM_RANGE,
+    SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, ToolKeys, VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -16,6 +16,7 @@ enum Page {
     Shapes,
     Arrows,
     Text,
+    ToolKeys,
     Shortcuts,
 }
 
@@ -31,6 +32,7 @@ pub(super) struct SettingsEditor {
     common_fonts: String,
     customize_fonts: bool,
     reset_invalid: bool,
+    tool_key_fields: [String; 6],
 }
 
 impl SettingsEditor {
@@ -39,7 +41,7 @@ impl SettingsEditor {
             file: path.map(SettingsFile::open),
             ..Self::default()
         };
-        let settings = editor.read().unwrap_or_default();
+        let settings = editor.read(false).unwrap_or_default();
         (editor, settings)
     }
 
@@ -49,7 +51,7 @@ impl SettingsEditor {
         self.reset_invalid = false;
     }
 
-    fn replace_draft(&mut self, preferences: Preferences) {
+    fn replace_draft(&mut self, mut preferences: Preferences) {
         self.font_name = preferences.text.font.clone().unwrap_or_default();
         self.customize_fonts = preferences.system_fonts.is_some();
         self.common_fonts = preferences
@@ -57,6 +59,10 @@ impl SettingsEditor {
             .as_deref()
             .unwrap_or_default()
             .join("\n");
+        self.tool_key_fields = preferences
+            .tool_keys
+            .fields_mut()
+            .map(|key| key.to_string());
         self.draft = preferences;
     }
 
@@ -68,10 +74,10 @@ impl SettingsEditor {
         self.load_error.as_deref()
     }
 
-    fn read(&mut self) -> Option<Preferences> {
+    fn read(&mut self, reload: bool) -> Option<Preferences> {
         let result = self.file.as_mut().map_or_else(
             || Err("无法找到系统用户配置目录。".to_owned()),
-            SettingsFile::load,
+            |file| if reload { file.reload() } else { file.load() },
         );
         match result {
             Ok(settings) => {
@@ -83,7 +89,7 @@ impl SettingsEditor {
                     target: "ui",
                     tracing::Level::WARN,
                     event = "settings.apply_result",
-                    result = "defaults",
+                    result = if reload { "kept_current" } else { "defaults" },
                     reason = if self.file.is_some() {
                         "load_failed"
                     } else {
@@ -97,6 +103,20 @@ impl SettingsEditor {
     }
 
     fn save(&mut self) -> bool {
+        let mut keys = ToolKeys::default();
+        for (field, key) in self.tool_key_fields.iter().zip(keys.fields_mut()) {
+            let mut chars = field.trim().chars();
+            *key = chars
+                .next()
+                .filter(|_| chars.next().is_none())
+                .map_or(' ', |key| key.to_ascii_uppercase());
+        }
+        if let Err(error) = keys.validate() {
+            self.feedback = Some(Err(error));
+            self.page = Page::ToolKeys;
+            return false;
+        }
+        self.draft.tool_keys = keys;
         let font = self.font_name.trim();
         self.draft.text.font = (!font.is_empty()).then(|| font.to_owned());
         self.draft.system_fonts = self.customize_fonts.then(|| {
@@ -143,6 +163,46 @@ impl SettingsEditor {
         }
     }
 
+    fn file_actions(&mut self, ui: &mut egui::Ui, width: f32) {
+        let size = egui::vec2(width, ui_style::CONTROL_HEIGHT);
+        if ui_style::button(ui, "恢复默认值", false, size).clicked() {
+            self.replace_draft(Preferences::default());
+            self.reset_invalid = true;
+            self.feedback = Some(Ok("已填入默认值，保存后生效。"));
+        }
+        if ui_style::button(ui, "从文件重新加载", false, size).clicked() {
+            self.feedback = None;
+            if let Some(settings) = self.read(true) {
+                self.replace_draft(settings.clone());
+                self.updated = Some(settings);
+                self.reset_invalid = false;
+                self.feedback = Some(Ok("已从配置文件重新加载。"));
+            }
+        }
+        if ui_style::button(ui, "打开配置文件", false, size).clicked() {
+            self.feedback = self
+                .file
+                .as_ref()
+                .map_or_else(
+                    || Err("无法找到系统用户配置目录。".to_owned()),
+                    |file| open_config(file.path()),
+                )
+                .err()
+                .map(Err);
+        }
+    }
+
+    fn editor_actions(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let save = ui
+                .add_enabled_ui(self.file.is_some(), |ui| form_button(ui, "保存设置", true))
+                .inner;
+            let cancel = form_button(ui, "取消", false);
+            cancel || (save && self.save())
+        })
+        .inner
+    }
+
     /// 返回 true 时关闭模态。加载和保存的结果通过 take_update 交给应用。
     pub fn show(&mut self, ui: &mut egui::Ui, height: f32) -> bool {
         let theme = Theme::light();
@@ -155,6 +215,7 @@ impl SettingsEditor {
                 (Page::Shapes, "图形"),
                 (Page::Arrows, "箭头"),
                 (Page::Text, "文字与字体"),
+                (Page::ToolKeys, "快捷键"),
                 (Page::Shortcuts, "快捷预设"),
             ];
             let width = ui_style::column_width(ui, pages.len());
@@ -180,7 +241,14 @@ impl SettingsEditor {
             None => self.load_error.as_deref().map(|message| (message, error)),
         };
         let used = ui.cursor().top() - ui.min_rect().top();
-        let footer = ui_style::CONTROL_HEIGHT + theme.spacing.sm * 3.0;
+        let gap = ui.spacing().item_spacing.x;
+        let files_width = form_button_width(ui, "从文件重新加载");
+        let settings_width = form_button_width(ui, "保存设置") + form_button_width(ui, "取消");
+        let split_footer = ui.available_width() < files_width * 3.0 + settings_width + 4.0 * gap;
+        let mut footer = ui_style::CONTROL_HEIGHT + theme.spacing.sm * 3.0;
+        if split_footer {
+            footer += ui_style::CONTROL_HEIGHT + theme.spacing.sm;
+        }
         let body_height = (height - used - footer).max(ui_style::CONTROL_HEIGHT);
         egui::ScrollArea::vertical()
             .id_salt(("settings_body", self.page as u8))
@@ -318,6 +386,23 @@ impl SettingsEditor {
                             );
                         }
                     }
+                    Page::ToolKeys => {
+                        ui_style::section(ui, "工具切换");
+                        ui.label(egui::RichText::new("每个工具使用不同的单个字母或数字。").small());
+                        for (label, key) in ["选择", "矩形", "圆形", "多边形", "箭头", "文字"]
+                            .into_iter()
+                            .zip(&mut self.tool_key_fields)
+                        {
+                            row(ui, label, |ui| {
+                                ui.add_sized(
+                                    [ui_style::column_width(ui, 2), ui_style::CONTROL_HEIGHT],
+                                    egui::TextEdit::singleline(key)
+                                        .id(egui::Id::new(("settings_tool_key", label)))
+                                        .horizontal_align(egui::Align::Center),
+                                );
+                            });
+                        }
+                    }
                     Page::Shortcuts => {
                         let presets = &mut self.draft.shortcuts;
                         preset_list(
@@ -363,54 +448,18 @@ impl SettingsEditor {
                         }
                     }
                 }
-                if let Some(file) = &self.file {
-                    ui.add_space(theme.spacing.xs);
-                    ui_style::section(ui, "配置文件");
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(file.path().display().to_string())
-                                .small()
-                                .color(normal),
-                        )
-                        .selectable(true)
-                        .wrap(),
-                    );
-                }
             });
         ui.separator();
-        let mut close = false;
+        let files_width = files_width.min(ui_style::column_width(ui, 3));
+        if split_footer {
+            ui.horizontal(|ui| self.file_actions(ui, files_width));
+            return ui.horizontal(|ui| self.editor_actions(ui)).inner;
+        }
         ui.horizontal(|ui| {
-            if form_button(ui, "恢复默认值", false) {
-                self.replace_draft(Preferences::default());
-                self.reset_invalid = true;
-                self.feedback = Some(Ok(if self.load_error.is_some() {
-                    "已填入默认值。保存后生效，损坏的原配置会保留备份。"
-                } else {
-                    "已填入默认值，保存后生效。"
-                }));
-            }
-            if form_button(ui, "从文件重新加载", false) {
-                self.feedback = None;
-                self.reset_invalid = false;
-                if let Some(settings) = self.read() {
-                    self.replace_draft(settings.clone());
-                    self.updated = Some(settings);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled_ui(self.file.is_some(), |ui| form_button(ui, "保存设置", true))
-                    .inner
-                    && self.save()
-                {
-                    close = true;
-                }
-                if form_button(ui, "取消", false) {
-                    close = true;
-                }
-            });
-        });
-        close
+            self.file_actions(ui, files_width);
+            self.editor_actions(ui)
+        })
+        .inner
     }
 }
 
@@ -557,13 +606,17 @@ fn preset_list<T>(
     ui.add_space(Theme::light().spacing.sm);
 }
 
-fn form_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
+fn form_button_width(ui: &egui::Ui, label: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         egui::TextStyle::Button.resolve(ui.style()),
         ui.visuals().text_color(),
     );
-    let width = galley.size().x + 2.0 * ui.spacing().button_padding.x;
+    galley.size().x + 2.0 * ui.spacing().button_padding.x
+}
+
+fn form_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
+    let width = form_button_width(ui, label);
     ui_style::button(
         ui,
         label,
@@ -571,4 +624,30 @@ fn form_button(ui: &mut egui::Ui, label: &str, primary: bool) -> bool {
         egui::vec2(width, ui_style::CONTROL_HEIGHT),
     )
     .clicked()
+}
+
+fn open_config(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err("配置路径不是普通文件。".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("配置文件不存在。请先保存设置，再打开配置文件。".into());
+        }
+        Err(error) => return Err(format!("无法访问配置文件：{error}")),
+    }
+    #[cfg(target_os = "windows")]
+    let mut editor = std::process::Command::new("notepad.exe");
+    #[cfg(target_os = "macos")]
+    let mut editor = {
+        let mut command = std::process::Command::new("open");
+        command.arg("-t");
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut editor = std::process::Command::new("xdg-open");
+    editor
+        .arg(path)
+        .spawn()
+        .map_err(|error| format!("无法打开配置文件：{error}"))?;
+    Ok(())
 }

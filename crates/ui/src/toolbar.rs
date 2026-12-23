@@ -1,6 +1,7 @@
 //! 顶部工具栏与左侧形状面板。
 
 use lineto_doc::ShapeKind;
+use lineto_io::settings::ToolKeys;
 
 /// 当前的工具模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -17,6 +18,24 @@ pub enum Tool {
 }
 
 impl Tool {
+    pub(crate) fn shortcut(self, keys: &ToolKeys) -> Option<egui::Key> {
+        let key = match self {
+            Self::Select => keys.select,
+            Self::Place(ShapeKind::Rect | ShapeKind::RoundedRect | ShapeKind::Terminator) => {
+                keys.rectangle
+            }
+            Self::Place(ShapeKind::Circle | ShapeKind::Ellipse) => keys.circle,
+            Self::Place(ShapeKind::Diamond) => keys.polygon,
+            Self::Connect => keys.arrow,
+            Self::Text => keys.text,
+        };
+        egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
+    }
+
+    pub(crate) fn shortcut_text(self, keys: &ToolKeys) -> Option<&'static str> {
+        self.shortcut(keys).map(egui::Key::name)
+    }
+
     /// 工具的稳定标识，用于日志的 `tool` 字段。
     pub fn label(self) -> &'static str {
         match self {
@@ -116,6 +135,18 @@ impl Default for ShapeVariants {
 }
 
 impl ShapeVariants {
+    pub(crate) fn tools(&self) -> [Tool; 6] {
+        let [rect, circle, polygon] = ShapeGroup::ALL.map(|group| Tool::Place(self.get(group)));
+        [
+            Tool::Select,
+            rect,
+            circle,
+            polygon,
+            Tool::Connect,
+            Tool::Text,
+        ]
+    }
+
     pub fn get(&self, group: ShapeGroup) -> ShapeKind {
         self.0[group.index()]
     }

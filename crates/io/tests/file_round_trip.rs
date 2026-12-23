@@ -136,6 +136,7 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     let lock = path.with_extension("lock");
     let mut store = SettingsFile::open(path.clone());
     assert_eq!(store.load()?, Preferences::default());
+    assert!(store.reload().is_err_and(|err| err.contains("不存在")));
     let partial = "[canvas]\ngrid_spacing = 24\nsnap_radius = 0\n[text]\nfont = \"Noto Sans SC\"";
     let parsed = Preferences::parse(partial)?;
     assert_eq!(parsed.shortcuts, Preferences::default().shortcuts);
@@ -143,6 +144,7 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     assert_eq!(parsed.canvas.snap_radius, 0.0);
     assert_eq!(parsed.arrows, Preferences::default().arrows);
     let mut parsed = parsed;
+    parsed.tool_keys.arrow = '3';
     parsed.shortcuts.colors.clear();
     parsed.shortcuts.stroke_widths.clear();
     parsed.shortcuts.font_sizes.clear();
@@ -170,6 +172,13 @@ fn settings_round_trip_protects_invalid_and_externally_changed_files()
     assert_eq!(std::fs::read_to_string(&second_backup)?, other_broken);
 
     std::fs::remove_file(path)?;
+    std::fs::create_dir(store.path())?;
+    assert!(
+        store
+            .reload()
+            .is_err_and(|err| err.contains("不是普通文件"))
+    );
+    std::fs::remove_dir(store.path())?;
     std::fs::remove_file(backup)?;
     std::fs::remove_file(second_backup)?;
     std::fs::remove_file(lock)?;
@@ -196,6 +205,8 @@ fn settings_reject_invalid_types_ranges_and_shape_sizes() {
         ("[shapes]\nfill = [256, 0, 0, 0]", "fill"),
         ("[arrows]\nline = \"unsupported\"", "line"),
         ("[shortcuts]\nfont_sizes = [100]", "shortcuts.font_sizes"),
+        ("[tool_keys]\narrow = \"!\"", "英文字母"),
+        ("[tool_keys]\narrow = \"T\"", "分给多个工具"),
         (
             "[shortcuts]\nstroke_widths = [0]",
             "shortcuts.stroke_widths",
