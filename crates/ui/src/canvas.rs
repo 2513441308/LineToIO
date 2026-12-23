@@ -17,6 +17,8 @@ use crate::toolbar::{Tool, Toolbar};
 mod arrow_canvas;
 #[path = "arrow_edit.rs"]
 mod arrow_edit;
+#[path = "brush.rs"]
+mod brush;
 #[path = "placement.rs"]
 mod placement;
 #[path = "resize.rs"]
@@ -167,11 +169,7 @@ impl InkGesture {
                 for element in session.doc().elements().iter().filter(|e| !e.locked) {
                     if let ElementKind::Stroke { points } = &element.kind
                         && !hits.contains(&element.id)
-                        && stroke_hit(
-                            points,
-                            sweep,
-                            8.0 / zoom + f64::from(element.style.stroke_width) * 0.5,
-                        )
+                        && stroke_hit(points, sweep, 8.0 / zoom, element.style.stroke_width)
                     {
                         hits.insert(element.id);
                     }
@@ -198,14 +196,16 @@ impl InkGesture {
     }
 }
 
-fn stroke_hit(points: &[Point], sweep: Segment, radius: f64) -> bool {
-    match points {
-        [] => false,
-        [point] => sweep.distance_to_point(*point) <= radius,
-        _ => points
-            .windows(2)
-            .any(|pair| sweep.distance_to_segment(Segment::new(pair[0], pair[1])) <= radius),
-    }
+fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, width: f32) -> bool {
+    let mut previous = None;
+    let mut hit = false;
+    brush::samples(points, |point, pressure| {
+        let (last, last_pressure) = previous.unwrap_or((point, pressure));
+        let radius = f64::from(width * pressure.max(last_pressure)) * 0.5;
+        hit = hit || sweep.distance_to_segment(Segment::new(last, point)) <= tolerance + radius;
+        previous = Some((point, pressure));
+    });
+    hit
 }
 
 impl Default for CanvasView {
@@ -1001,10 +1001,13 @@ impl CanvasView {
                 let hit = self.hit_test(session, doc_x, doc_y);
                 self.blank_clicked = hit.is_none();
                 match toolbar.active {
-                    Tool::Select => match hit {
-                        Some(id) => session.selection_mut().set(vec![id]),
-                        None => session.selection_mut().clear(),
-                    },
+                    Tool::Select => {
+                        match hit {
+                            Some(id) => session.selection_mut().set(vec![id]),
+                            None => session.selection_mut().clear(),
+                        }
+                        repaint = true;
+                    }
                     Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
                     Tool::Place(kind) => {
                         let [w, h] = self.shape_sizes.size(kind);
@@ -1425,7 +1428,8 @@ impl CanvasView {
                     if stroke_hit(
                         points,
                         Segment::new(point, point),
-                        4.0 / self.zoom + f64::from(element.style.stroke_width) * 0.5,
+                        4.0 / self.zoom,
+                        element.style.stroke_width,
                     ) {
                         return Some(element.id);
                     }
@@ -1742,18 +1746,7 @@ impl CanvasView {
             let (x, y) = self.to_screen(p.x, p.y);
             origin + egui::vec2(x as f32, y as f32)
         };
-        match points {
-            [] => {}
-            [point] => {
-                painter.circle_filled(screen(point), width / 2.0, color);
-            }
-            _ => {
-                painter.add(egui::Shape::line(
-                    points.iter().map(screen).collect(),
-                    Stroke::new(width, color),
-                ));
-            }
-        }
+        brush::paint(painter, points, screen, width, color);
     }
 
     fn paint_arrow_route(

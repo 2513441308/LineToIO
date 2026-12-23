@@ -160,6 +160,88 @@ fn drag_with_toolbar(
 }
 
 #[test]
+fn brush_preview_matches_release_and_varies_with_motion() {
+    let draw = |points: Vec<Pos2>| {
+        let ctx = egui::Context::default();
+        let mut session = Session::new();
+        let mut view = CanvasView::new();
+        view.new_style.stroke_width = 3.0;
+        let mut run = |events| frame_output(&ctx, &mut view, &mut session, Tool::Pen, events);
+        run(vec![]).drop_without_applying_deltas();
+        run(vec![
+            egui::Event::PointerMoved(points[0]),
+            button(points[0], true),
+        ])
+        .drop_without_applying_deltas();
+        let mesh = |out: egui::FullOutput| {
+            let vertices = out
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh.vertices.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            out.drop_without_applying_deltas();
+            assert!(!vertices.is_empty(), "应生成连续的笔迹轮廓");
+            vertices
+        };
+        let preview = mesh(run(points[1..]
+            .iter()
+            .copied()
+            .map(egui::Event::PointerMoved)
+            .collect()));
+        let final_ink = mesh(run(vec![button(points[points.len() - 1], false)]));
+        assert_eq!(preview, final_ink);
+        assert!(final_ink.iter().all(|v| v.pos.is_finite()));
+        final_ink
+    };
+    let line = |step| {
+        draw(
+            (0..=120)
+                .step_by(step)
+                .map(|x| egui::pos2(100.0 + x as f32, 180.0))
+                .collect(),
+        )
+    };
+    let thickness = |vertices: &[egui::epaint::Vertex]| {
+        vertices
+            .iter()
+            .map(|v| (v.pos.y - 180.0).abs())
+            .fold(0.0, f32::max)
+    };
+    let slow = line(2);
+    let fast = line(20);
+    assert!(thickness(&slow) > thickness(&fast) + 0.35);
+    for x in [100.0, 220.0] {
+        let tip: Vec<_> = slow.iter().copied().filter(|v| v.pos.x == x).collect();
+        assert!(!tip.is_empty() && thickness(&tip) < thickness(&slow));
+    }
+    let corner = draw(vec![
+        egui::pos2(100., 100.),
+        egui::pos2(200., 100.),
+        egui::pos2(200., 200.),
+    ]);
+    assert!(
+        corner
+            .iter()
+            .any(|v| v.pos.distance(egui::pos2(200., 100.)) < 2.0)
+    );
+    let arc = draw(
+        (0..=40)
+            .map(|i| {
+                let angle = i as f32 * std::f32::consts::PI / 40.0;
+                egui::pos2(300., 300.) + Vec2::angled(angle) * 50.0
+            })
+            .collect(),
+    );
+    assert!(
+        arc.iter()
+            .all(|v| (v.pos.distance(egui::pos2(300., 300.)) - 50.0).abs() < 3.0)
+    );
+}
+
+#[test]
 fn continuous_connect_keeps_three_arrows_on_one_point_when_source_crosses_targets()
 -> Result<(), String> {
     let ctx = egui::Context::default();

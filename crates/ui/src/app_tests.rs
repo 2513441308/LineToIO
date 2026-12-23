@@ -1144,6 +1144,21 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
     let mut output = frame(&mut app, vec![]);
     output.textures_delta.clear();
     let bounds = app.canvas.controls.tools;
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"描边") && labels.contains(&"描边粗细"));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| matches!(*label, "字体" | "字重" | "文字大小" | "文本对齐" | "文字色")),
+        "{labels:?}"
+    );
     assert!(app.canvas.controls.menu.right() < bounds.left() && bounds.right() < 640.0);
     assert!((bounds.center().x - 320.0).abs() < 1.0);
     for label in ["P", "E"] {
@@ -1180,9 +1195,14 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
     for y in [220.0, 250.0] {
         gesture(&mut app, pos2(360.0, y), pos2(520.0, y));
         assert_eq!(app.toolbar.active, Tool::Pen);
+        assert!(
+            app.session.selection().ids().is_empty(),
+            "松手后笔迹不应被自动选中"
+        );
     }
     let dot = pos2(440.0, 280.0);
     gesture(&mut app, dot, dot);
+    assert!(app.session.selection().ids().is_empty());
     let ids: Vec<_> = app.session.doc().elements().iter().map(|e| e.id).collect();
     assert_eq!(ids.len(), 3);
     for (id, expected_len) in ids.iter().zip([2, 2, 1]) {
@@ -1197,6 +1217,7 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
     gesture(&mut app, dot, dot);
     let locked = ids[2];
     assert_eq!(app.session.selection().ids(), &[locked]);
+    frame(&mut app, vec![]).drop_without_applying_deltas();
     let lock_button = pos2(bounds.left() + 24.0, bounds.center().y);
     gesture(&mut app, lock_button, lock_button);
     assert!(app.selection_is_locked());

@@ -241,7 +241,7 @@ impl Session {
                     locked: false,
                     z: 0,
                 });
-                self.selection.set(vec![id]);
+                self.selection.clear();
             }
             Command::SetLocked { ids, locked } => {
                 for id in ids {

@@ -32,9 +32,8 @@ pub(super) fn show(
         arrow_head_buttons(ui, style);
         ui.add_space(8.0);
         stroke_style_buttons(ui, style);
-        return;
     }
-    if kind == PropertyKind::Shape {
+    if kind != PropertyKind::Text {
         return;
     }
     font_picker(
