@@ -7,10 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-lineto-doc.workspace = true
-lineto-engine.workspace = true
-lineto-geom.workspace = true
-lineto-render.workspace = true
 lineto-ui.workspace = true
 lineto-log.workspace = true
 tracing.workspace = true

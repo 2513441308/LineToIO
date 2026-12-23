@@ -1084,11 +1084,7 @@ version = "0.0.1"
 dependencies = [
  "eframe",
  "egui",
- "lineto-doc",
- "lineto-engine",
- "lineto-geom",
  "lineto-log",
- "lineto-render",
  "lineto-ui",
  "tracing",
  "tracing-subscriber",
@@ -1110,7 +1106,6 @@ dependencies = [
  "lineto-doc",
  "lineto-geom",
  "lineto-log",
- "lineto-render",
  "tracing",
 ]
 
@@ -1124,7 +1119,6 @@ version = "0.0.1"
 dependencies = [
  "lineto-doc",
  "lineto-geom",
- "lineto-render",
  "rfd",
  "serde",
  "toml",

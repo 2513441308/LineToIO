@@ -11,4 +11,3 @@ tracing.workspace = true
 lineto-log.workspace = true
 lineto-doc.workspace = true
 lineto-geom.workspace = true
-lineto-render.workspace = true
