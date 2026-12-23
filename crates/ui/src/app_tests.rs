@@ -1,4 +1,197 @@
 use super::*;
+
+#[test]
+fn diamond_without_window_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::{Point, Rect};
+    let mut session = Session::new();
+    session.execute(Command::AddShape {
+        kind: ShapeKind::Diamond,
+        bounds: Rect::new(360.0, 180.0, 560.0, 320.0),
+        style: Style::default(),
+    });
+    let id = session.selection().ids()[0];
+    session.execute(Command::SetStyle {
+        id,
+        style: Style {
+            stroke_width: 3.0,
+            ..Default::default()
+        },
+    });
+    let start = ArrowEndpoint::Bound(id);
+    let end = ArrowEndpoint::Free(Point::new(900.0, 250.0));
+    session.execute(Command::AddArrow {
+        start,
+        end,
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    session.execute(Command::TranslateShapeAndSnap {
+        shape_id: id,
+        dx: 60.0,
+        dy: 0.0,
+        snap_threshold: 0.0,
+    });
+    session.undo();
+    assert_eq!(
+        session.doc().elements().get(id).ok_or("未恢复")?.bounds(),
+        Rect::new(360.0, 180.0, 560.0, 320.0)
+    );
+    session.redo();
+    let path = app_temp_save_path("headless-diamond");
+    lineto_io::save(&path, session.doc())?;
+    session.mark_saved();
+    let doc = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    session.load(doc);
+    assert!(!session.has_unsaved_changes());
+    assert!(!session.history().can_undo());
+    let store = session.doc().elements();
+    let shape = store.get(id).ok_or("重开缺少菱形")?;
+    assert_eq!(shape.bounds(), Rect::new(420.0, 180.0, 620.0, 320.0));
+    assert_eq!(shape.style.stroke_width, 3.0);
+    assert!(
+        matches!(store.get(arrow).map(|e|&e.kind),Some(ElementKind::Arrow{start:s,end:e,..}) if *s==start && *e==end)
+    );
+    assert_eq!(
+        store.arrow_points(start, end).map(|p| p.0),
+        Some(Point::new(620.0, 250.0))
+    );
+    Ok(())
+}
+
+#[test]
+fn shape_catalog_keeps_search_presets_and_file_keys_unique() {
+    let mut styles = ToolStyles::default();
+    let mut ids = std::collections::HashSet::new();
+    let mut keys = std::collections::HashSet::new();
+    for (i, &kind) in ShapeKind::ALL.iter().enumerate() {
+        let tool = Tool::Place(kind);
+        assert!(ids.insert(tool.label()));
+        assert!(keys.insert(kind.spec().file_key));
+        assert_eq!(
+            ShapeGroup::ALL
+                .into_iter()
+                .flat_map(ShapeGroup::members)
+                .filter(|k| *k == kind)
+                .count(),
+            1
+        );
+        assert_eq!(
+            workspace_dialogs::entries()
+                .filter(|e| e.action == Action::Tool(tool))
+                .count(),
+            1
+        );
+        styles.set(
+            tool,
+            lineto_doc::Style {
+                stroke_width: (i + 1) as f32,
+                ..Default::default()
+            },
+        );
+    }
+    for (i, &kind) in ShapeKind::ALL.iter().enumerate() {
+        assert_eq!(styles.get(Tool::Place(kind)).stroke_width, (i + 1) as f32);
+        assert_eq!(
+            lineto_io::settings::ShapeSizes::default().size(kind),
+            <[f64; 2]>::from(kind.default_size())
+        );
+    }
+}
+
+#[test]
+fn polygon_creation_edit_binding_history_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind};
+    use lineto_engine::Command;
+    use lineto_geom::Point;
+    assert!(
+        ShapeGroup::Polygon
+            .members()
+            .any(|k| k == ShapeKind::Diamond)
+    );
+    for kind in ShapeGroup::Polygon.members() {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        let tool = Tool::Place(kind);
+        let entry = workspace_dialogs::entries()
+            .find(|e| e.action == Action::Tool(tool))
+            .ok_or("找不到工具")?;
+        app.execute_action(&ctx, entry.action);
+        assert_eq!(app.shape_variants.get(ShapeGroup::Polygon), kind);
+        for _ in 0..3 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        let a = egui::pos2(360.0, 180.0);
+        let b = egui::pos2(560.0, 320.0);
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(a), app_pointer_button(a, true)],
+        )
+        .drop_without_applying_deltas();
+        let mut preview = workspace_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(b)]);
+        preview.textures_delta.clear();
+        assert!(app.session.doc().is_empty());
+        assert!(painted_shapes(&preview).iter().any(|s| matches!(s,egui::Shape::Path(path) if path.points.contains(&egui::pos2(560.0,250.0)))));
+        workspace_frame(&ctx, &mut app, vec![app_pointer_button(b, false)])
+            .drop_without_applying_deltas();
+        let id = app.session.selection().ids()[0];
+        app.execute_action(&ctx, Action::Tool(Tool::Select));
+        for _ in 0..3 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        let coarse = workspace_label(&ctx, &mut app, "粗");
+        workspace_click(&ctx, &mut app, coarse);
+        assert_eq!(
+            app.session
+                .doc()
+                .elements()
+                .get(id)
+                .ok_or("缺少形状")?
+                .style
+                .stroke_width,
+            1.5
+        );
+        workspace_click(&ctx, &mut app, egui::pos2(820.0, 530.0));
+        let start = ArrowEndpoint::Bound(id);
+        let end = ArrowEndpoint::Free(Point::new(900.0, 250.0));
+        app.session.execute(Command::AddArrow {
+            start,
+            end,
+            style: Default::default(),
+        });
+        let arrow = app.session.selection().ids()[0];
+        let tip = |doc: &lineto_doc::Document| doc.elements().arrow_points(start, end).map(|p| p.0);
+        assert_eq!(tip(app.session.doc()), Some(Point::new(560.0, 250.0)));
+        app.session.execute(Command::TranslateShapeAndSnap {
+            shape_id: id,
+            dx: 60.0,
+            dy: 0.0,
+            snap_threshold: 0.0,
+        });
+        let moved = Some(Point::new(620.0, 250.0));
+        assert_eq!(tip(app.session.doc()), moved);
+        app.execute_action(&ctx, Action::Undo);
+        assert_eq!(tip(app.session.doc()), Some(Point::new(560.0, 250.0)));
+        app.execute_action(&ctx, Action::Redo);
+        assert_eq!(tip(app.session.doc()), moved);
+        let path = app_temp_save_path(kind.spec().file_key);
+        lineto_io::save(&path, app.session.doc())?;
+        let doc = lineto_io::open(&path)?;
+        std::fs::remove_file(path)?;
+        let shape = doc.elements().get(id).ok_or("重开丢失形状")?;
+        assert!(matches!(shape.kind, ElementKind::Shape{kind:k,..} if k==kind));
+        assert_eq!(shape.style.stroke_width, 3.0);
+        assert!(
+            matches!(doc.elements().get(arrow).map(|e| &e.kind),Some(ElementKind::Arrow{start:s,end:e,..}) if *s==start && *e==end)
+        );
+        assert_eq!(tip(&doc), moved);
+    }
+    Ok(())
+}
+
 #[test]
 fn toolbar_groups_shapes_into_three_vector_slots() {
     let ctx = egui::Context::default();

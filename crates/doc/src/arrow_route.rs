@@ -1,5 +1,5 @@
 //! 只避让连线自己的绑定图形；路径为展示派生值，不写入文件或历史。
-use crate::{ArrowEndpoint, ElementStore, ShapeKind, boundary_point};
+use crate::{ArrowEndpoint, ElementStore, ShapeKind, ShapeOutline, boundary_point};
 use lineto_geom::{Point, Rect};
 
 /// 绕行候选按文档单位留出余量，狭窄时再试较小的值。
@@ -18,11 +18,11 @@ impl Obstacle {
         let c = self.bounds.center();
         let (x, y) = ((p.x - c.x).abs(), (p.y - c.y).abs());
         let (hx, hy) = (self.bounds.width() * 0.5, self.bounds.height() * 0.5);
-        match self.kind {
-            ShapeKind::Circle | ShapeKind::Ellipse => (x / hx).hypot(y / hy) - 1.0,
-            ShapeKind::Diamond => x / hx + y / hy - 1.0,
-            ShapeKind::Rect => (x / hx).max(y / hy) - 1.0,
-            ShapeKind::RoundedRect | ShapeKind::Terminator => {
+        match self.kind.outline() {
+            ShapeOutline::Ellipse => (x / hx).hypot(y / hy) - 1.0,
+            ShapeOutline::Polygon(polygon) => (polygon.level)(x / hx, y / hy) - 1.0,
+            ShapeOutline::Rect => (x / hx).max(y / hy) - 1.0,
+            ShapeOutline::RoundedRect | ShapeOutline::Terminator => {
                 let r = if self.kind == ShapeKind::Terminator {
                     hx.min(hy)
                 } else {

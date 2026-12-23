@@ -58,20 +58,20 @@ pub fn outline_proximity(
         return None;
     }
     let boundary_tolerance = AxisBoundaryTolerance { x: e_x, y: e_y };
-    let proximity = match kind {
-        ShapeKind::Rect => box_proximity(dx, dy, hx, hy, boundary_tolerance),
-        ShapeKind::RoundedRect => {
+    let proximity = match kind.outline() {
+        ShapeOutline::Rect => box_proximity(dx, dy, hx, hy, boundary_tolerance),
+        ShapeOutline::RoundedRect => {
             let radius = corner_radius.max(0.0).min(hx.min(hy));
             rounded_box_proximity(dx, dy, hx, hy, radius, boundary_tolerance)
         }
-        ShapeKind::Terminator => {
+        ShapeOutline::Terminator => {
             // 与 boundary_point/shape_paint 一致：起止框半径固定为短半轴。
             rounded_box_proximity(dx, dy, hx, hy, hx.min(hy), boundary_tolerance)
         }
-        ShapeKind::Circle | ShapeKind::Ellipse => {
-            ellipse_proximity(dx, dy, hx, hy, boundary_tolerance)
+        ShapeOutline::Ellipse => ellipse_proximity(dx, dy, hx, hy, boundary_tolerance),
+        ShapeOutline::Polygon(polygon) => {
+            polygon_proximity(polygon, dx, dy, hx, hy, boundary_tolerance)
         }
-        ShapeKind::Diamond => diamond_proximity(dx, dy, hx, hy, boundary_tolerance),
     }?;
     if !proximity.distance.is_finite() || proximity.distance < 0.0 {
         return None;
@@ -398,7 +398,47 @@ fn ellipse_proximity(
     })
 }
 
-fn diamond_proximity(
+/// 关于两轴对称的凸多边形，顶点使用半宽、半高归一化坐标。
+/// level 在边界为 1，径向交点、吸附与连线避让共用。
+pub struct PolygonOutline {
+    pub vertices: &'static [Point],
+    pub(crate) level: fn(f64, f64) -> f64,
+}
+
+/// 图形对应的几何能力。新增同类多边形只需提供轮廓。
+#[derive(Clone, Copy)]
+pub enum ShapeOutline {
+    Rect,
+    RoundedRect,
+    Terminator,
+    Ellipse,
+    Polygon(&'static PolygonOutline),
+}
+
+impl ShapeKind {
+    pub fn outline(self) -> ShapeOutline {
+        match self {
+            Self::Rect => ShapeOutline::Rect,
+            Self::RoundedRect => ShapeOutline::RoundedRect,
+            Self::Terminator => ShapeOutline::Terminator,
+            Self::Circle | Self::Ellipse => ShapeOutline::Ellipse,
+            Self::Diamond => ShapeOutline::Polygon(&DIAMOND),
+        }
+    }
+}
+
+const DIAMOND: PolygonOutline = PolygonOutline {
+    vertices: &[
+        Point::new(0.0, -1.0),
+        Point::new(1.0, 0.0),
+        Point::new(0.0, 1.0),
+        Point::new(-1.0, 0.0),
+    ],
+    level: |x, y| x + y,
+};
+
+fn polygon_proximity(
+    polygon: &PolygonOutline,
     dx: f64,
     dy: f64,
     hx: f64,
@@ -410,7 +450,7 @@ fn diamond_proximity(
     if ![ax, ay, hx, hy].iter().all(|value| value.is_finite()) {
         return None;
     }
-    let normalized = ax / hx + ay / hy;
+    let normalized = (polygon.level)(ax / hx, ay / hy);
     // 2× 归一化容差：覆盖两次除法、加法、分母放大与阈值的舍入（严格下界 1.752）。
     let normalized_tolerance = 2.0 * (boundary_tolerance.x / hx + boundary_tolerance.y / hy);
     if !normalized_tolerance.is_finite() || !normalized.is_finite() {
@@ -423,16 +463,12 @@ fn diamond_proximity(
         });
     }
     let p = Point::new(dx, dy);
-    let vertices = [
-        Point::new(hx, 0.0),
-        Point::new(0.0, hy),
-        Point::new(-hx, 0.0),
-        Point::new(0.0, -hy),
-    ];
+    let vertices = polygon.vertices;
+    let scale = |v: Point| Point::new(v.x * hx, v.y * hy);
     let mut best: Option<f64> = None;
-    for index in 0..4 {
-        let a = vertices[index];
-        let b = vertices[(index + 1) % 4];
+    for index in 0..vertices.len() {
+        let a = scale(vertices[index]);
+        let b = scale(vertices[(index + 1) % vertices.len()]);
         let distance = distance_to_segment(p, a, b)?;
         best = Some(match best {
             Some(old) => old.min(distance),
@@ -498,16 +534,14 @@ pub fn boundary_point(kind: ShapeKind, bounds: Rect, corner_radius: f64, towards
     dx /= scale;
     dy /= scale;
     let (x, y) = (dx.abs(), dy.abs());
-    let t = match kind {
-        ShapeKind::Circle | ShapeKind::Ellipse => {
-            1.0 / ((x / hx).powi(2) + (y / hy).powi(2)).sqrt()
-        }
-        ShapeKind::Diamond => 1.0 / (x / hx + y / hy),
+    let t = match kind.outline() {
+        ShapeOutline::Ellipse => 1.0 / ((x / hx).powi(2) + (y / hy).powi(2)).sqrt(),
+        ShapeOutline::Polygon(polygon) => 1.0 / (polygon.level)(x / hx, y / hy),
         _ => {
             let t = (hx / x).min(hy / y);
-            let radius = match kind {
-                ShapeKind::RoundedRect => corner_radius.max(0.0).min(hx).min(hy),
-                ShapeKind::Terminator => hx.min(hy),
+            let radius = match kind.outline() {
+                ShapeOutline::RoundedRect => corner_radius.max(0.0).min(hx).min(hy),
+                ShapeOutline::Terminator => hx.min(hy),
                 _ => 0.0,
             };
             if radius == 0.0 || x * t <= hx - radius || y * t <= hy - radius {

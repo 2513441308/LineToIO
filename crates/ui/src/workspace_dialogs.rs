@@ -159,56 +159,39 @@ pub(super) fn history_shortcut(input: &egui::InputState) -> Option<Action> {
         .map(|item| item.entry.action)
 }
 
-const ENTRIES: &[Entry] = &[
-    Entry {
-        action: Action::Tool(Tool::Select),
-        label: "选择工具",
-        icon: Icon::Select,
-        group: "绘图",
-        keywords: "select move",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::Rect)),
-        label: "矩形工具",
-        icon: Icon::Rect,
-        group: "绘图",
-        keywords: "rectangle",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::RoundedRect)),
-        label: "圆角矩形工具",
-        icon: Icon::RoundedRect,
-        group: "绘图",
-        keywords: "rounded",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::Terminator)),
-        label: "起止框工具",
-        icon: Icon::Terminator,
-        group: "绘图",
-        keywords: "terminator capsule",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::Diamond)),
-        label: "菱形工具",
-        icon: Icon::Diamond,
-        group: "绘图",
-        keywords: "diamond",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::Ellipse)),
-        label: "椭圆工具",
-        icon: Icon::Ellipse,
-        group: "绘图",
-        keywords: "ellipse",
-    },
-    Entry {
-        action: Action::Tool(Tool::Place(ShapeKind::Circle)),
-        label: "圆形工具",
-        icon: Icon::Circle,
-        group: "绘图",
-        keywords: "circle round",
-    },
+impl Entry {
+    fn title(&self) -> std::borrow::Cow<'static, str> {
+        if matches!(self.action, Action::Tool(Tool::Place(_))) {
+            format!("{}工具", self.label).into()
+        } else {
+            self.label.into()
+        }
+    }
+}
+
+pub(super) fn entries() -> impl Iterator<Item = Entry> {
+    let shapes = lineto_io::settings::SHAPE_KINDS
+        .into_iter()
+        .map(|kind| Entry {
+            action: Action::Tool(Tool::Place(kind)),
+            label: kind.spec().label,
+            icon: Icon::Shape(kind),
+            group: "绘图",
+            keywords: crate::toolbar::shape_tool(kind).keywords,
+        });
+    std::iter::once(SELECT)
+        .chain(shapes)
+        .chain(OTHER_ENTRIES.iter().copied())
+}
+
+const SELECT: Entry = Entry {
+    action: Action::Tool(Tool::Select),
+    label: "选择工具",
+    icon: Icon::Select,
+    group: "绘图",
+    keywords: "select move",
+};
+const OTHER_ENTRIES: &[Entry] = &[
     Entry {
         action: Action::Tool(Tool::Connect),
         label: "箭头工具",
@@ -479,21 +462,21 @@ impl WorkspaceDialogs {
                                     Tool::Select.shortcut_text(tool_keys).unwrap_or(""),
                                 ),
                                 (
-                                    Icon::Rect,
+                                    Icon::Shape(ShapeKind::Rect),
                                     "矩形工具",
                                     Tool::Place(ShapeKind::Rect)
                                         .shortcut_text(tool_keys)
                                         .unwrap_or(""),
                                 ),
                                 (
-                                    Icon::Ellipse,
+                                    Icon::Shape(ShapeKind::Ellipse),
                                     "圆形工具",
                                     Tool::Place(ShapeKind::Ellipse)
                                         .shortcut_text(tool_keys)
                                         .unwrap_or(""),
                                 ),
                                 (
-                                    Icon::Diamond,
+                                    Icon::Shape(ShapeKind::Diamond),
                                     "多边形工具",
                                     Tool::Place(ShapeKind::Diamond)
                                         .shortcut_text(tool_keys)
@@ -569,9 +552,8 @@ impl WorkspaceDialogs {
                     });
                     ui.add_space(spacing.xs);
                     let query = self.query.trim().to_lowercase();
-                    let filtered: Vec<_> = ENTRIES
-                        .iter()
-                        .filter(|e| e.label.contains(&query) || e.keywords.contains(&query))
+                    let filtered: Vec<_> = entries()
+                        .filter(|e| e.title().contains(&query) || e.keywords.contains(&query))
                         .collect();
                     self.selected = self.selected.min(filtered.len().saturating_sub(1));
                     let down = !composing_this_frame
@@ -621,7 +603,7 @@ impl WorkspaceDialogs {
                                 let r = ui_style::menu_item(
                                     ui,
                                     entry.icon,
-                                    entry.label,
+                                    &entry.title(),
                                     entry.action.display_shortcut(tool_keys, tools),
                                     entry.action.enabled(session, editing),
                                     index == self.selected,

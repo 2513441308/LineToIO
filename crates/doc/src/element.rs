@@ -14,30 +14,50 @@ pub fn valid_stroke_points(points: &[Point]) -> bool {
         && points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
 }
 
-/// 形状种类。
+/// 内置形状的名称、稳定标识及新建尺寸。枚举序号不写入文件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShapeKind {
-    Rect,
-    RoundedRect,
-    Diamond,
-    Ellipse,
-    Terminator,
-    Circle,
+pub struct ShapeSpec {
+    pub label: &'static str,
+    pub file_key: &'static str,
+    pub default_size: (u16, u16),
+}
+
+macro_rules! shapes {
+    ($($kind:ident => ($label:literal, $key:literal, $w:literal, $h:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ShapeKind { $($kind),+ }
+
+        impl ShapeKind {
+            pub const ALL: &'static [Self] = &[$(Self::$kind),+];
+
+            pub const fn spec(self) -> ShapeSpec {
+                match self {
+                    $(Self::$kind => ShapeSpec { label: $label, file_key: $key, default_size: ($w,$h) }),+
+                }
+            }
+        }
+    };
+}
+
+shapes! {
+    Rect => ("矩形", "rect", 160, 100),
+    RoundedRect => ("圆角矩形", "rounded_rect", 160, 100),
+    Diamond => ("菱形", "diamond", 140, 120),
+    Ellipse => ("椭圆", "ellipse", 144, 104),
+    Terminator => ("起止框", "terminator", 160, 80),
+    Circle => ("圆形", "circle", 120, 120),
 }
 
 impl ShapeKind {
-    /// 拖放新建和交互缩放的尺寸下限，单位为文档坐标。
     pub const MIN_INTERACTIVE_SIZE: f64 = 32.0;
 
-    /// 仅用于新建，不重新塑形已有对象。
     pub fn default_size(self) -> (f64, f64) {
-        match self {
-            Self::Rect | Self::RoundedRect => (160.0, 100.0),
-            Self::Diamond => (140.0, 120.0),
-            Self::Ellipse => (144.0, 104.0),
-            Self::Terminator => (160.0, 80.0),
-            Self::Circle => (120.0, 120.0),
-        }
+        let (width, height) = self.spec().default_size;
+        (f64::from(width), f64::from(height))
+    }
+
+    pub fn supports_corner_radius(self) -> bool {
+        matches!(self.outline(), crate::ShapeOutline::RoundedRect)
     }
 }
 
@@ -319,14 +339,7 @@ pub struct Element {
 impl Element {
     pub fn type_name(&self) -> &'static str {
         match &self.kind {
-            ElementKind::Shape { kind, .. } => match kind {
-                ShapeKind::Rect => "矩形",
-                ShapeKind::RoundedRect => "圆角矩形",
-                ShapeKind::Diamond => "菱形",
-                ShapeKind::Ellipse => "椭圆",
-                ShapeKind::Terminator => "起止框",
-                ShapeKind::Circle => "圆形",
-            },
+            ElementKind::Shape { kind, .. } => kind.spec().label,
             ElementKind::Text { .. } => "文字",
             ElementKind::Arrow { .. } => "箭头",
             ElementKind::Stroke { .. } => "笔迹",

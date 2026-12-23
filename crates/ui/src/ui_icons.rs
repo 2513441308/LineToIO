@@ -81,12 +81,7 @@ pub(crate) enum Icon {
     Close,
     Select,
     Text,
-    Rect,
-    RoundedRect,
-    Terminator,
-    Ellipse,
-    Circle,
-    Diamond,
+    Shape(lineto_doc::ShapeKind),
     Arrow,
     Pen,
     Eraser,
@@ -264,20 +259,7 @@ impl Icon {
                 line((-4.0, 4.0), (4.0, -4.0));
             }
             Self::Select => paint_cursor(p, c, s, 0.75),
-            Self::Rect
-            | Self::RoundedRect
-            | Self::Terminator
-            | Self::Circle
-            | Self::Ellipse
-            | Self::Diamond => {
-                let kind = match self {
-                    Self::Rect => lineto_doc::ShapeKind::Rect,
-                    Self::RoundedRect => lineto_doc::ShapeKind::RoundedRect,
-                    Self::Terminator => lineto_doc::ShapeKind::Terminator,
-                    Self::Circle => lineto_doc::ShapeKind::Circle,
-                    Self::Ellipse => lineto_doc::ShapeKind::Ellipse,
-                    _ => lineto_doc::ShapeKind::Diamond,
-                };
+            Self::Shape(kind) => {
                 crate::shape_paint::paint_icon(p, kind, c, color);
             }
             Self::Arrow => {

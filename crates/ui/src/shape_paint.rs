@@ -1,6 +1,6 @@
 //! 工具栏、创建预览和正式图形共用轮廓，避免字体字符替代真实形状。
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
-use lineto_doc::{ArrowHead, ShapeKind};
+use lineto_doc::{ArrowHead, ShapeKind, ShapeOutline};
 
 pub(crate) fn paint(
     painter: &Painter,
@@ -10,8 +10,8 @@ pub(crate) fn paint(
     fill: Color32,
     stroke: Stroke,
 ) {
-    match kind {
-        ShapeKind::Circle | ShapeKind::Ellipse => {
+    match kind.outline() {
+        ShapeOutline::Ellipse => {
             painter.add(Shape::ellipse_filled(
                 rect.center(),
                 rect.size() / 2.0,
@@ -23,22 +23,11 @@ pub(crate) fn paint(
                 stroke,
             ));
         }
-        ShapeKind::Diamond => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    rect.center_top(),
-                    rect.right_center(),
-                    rect.center_bottom(),
-                    rect.left_center(),
-                ],
-                fill,
-                stroke,
-            ));
-        }
-        ShapeKind::Rect | ShapeKind::RoundedRect | ShapeKind::Terminator => {
-            let radius = match kind {
-                ShapeKind::Rect => 0.0,
-                ShapeKind::Terminator => rect.width().min(rect.height()) / 2.0,
+        ShapeOutline::Polygon(polygon) => paint_polygon(painter, polygon, rect, fill, stroke),
+        ShapeOutline::Rect | ShapeOutline::RoundedRect | ShapeOutline::Terminator => {
+            let radius = match kind.outline() {
+                ShapeOutline::Rect => 0.0,
+                ShapeOutline::Terminator => rect.width().min(rect.height()) / 2.0,
                 _ => radius.min(rect.width() / 2.0).min(rect.height() / 2.0),
             };
             painter.rect_filled(rect, radius, fill);
@@ -47,17 +36,30 @@ pub(crate) fn paint(
     }
 }
 
+fn paint_polygon(
+    painter: &Painter,
+    polygon: &lineto_doc::PolygonOutline,
+    rect: Rect,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    let vertices = polygon
+        .vertices
+        .iter()
+        .map(|p| {
+            let coord = |v: f64, lo: f32, hi: f32| egui::lerp(lo..=hi, (v as f32 + 1.0) * 0.5);
+            Pos2::new(
+                coord(p.x, rect.left(), rect.right()),
+                coord(p.y, rect.top(), rect.bottom()),
+            )
+        })
+        .collect();
+    painter.add(Shape::convex_polygon(vertices, fill, stroke));
+}
+
 /// 工具栏、菜单与命令查找共用的形状图标光学校正尺寸。
 pub(crate) fn icon_size(kind: ShapeKind) -> Vec2 {
-    match kind {
-        // 折线轮廓比矩形边短；圆角与胶囊加宽补偿被切掉的角。
-        ShapeKind::Rect => Vec2::new(21.0, 19.0),
-        ShapeKind::RoundedRect => Vec2::new(22.0, 20.0),
-        ShapeKind::Terminator => Vec2::new(25.0, 18.0),
-        ShapeKind::Diamond => Vec2::new(23.0, 22.0),
-        ShapeKind::Circle => Vec2::new(20.0, 20.0),
-        ShapeKind::Ellipse => Vec2::new(21.0, 19.0),
-    }
+    crate::toolbar::shape_tool(kind).icon_size.into()
 }
 
 /// 用正式形状轮廓绘制图标，确保工具栏、菜单和命令查找不会各自画出不同外观。

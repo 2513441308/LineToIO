@@ -23,11 +23,11 @@ impl Tool {
     pub(crate) fn shortcut(self, keys: &ToolKeys) -> Option<egui::Key> {
         let key = match self {
             Self::Select => keys.select,
-            Self::Place(ShapeKind::Rect | ShapeKind::RoundedRect | ShapeKind::Terminator) => {
-                keys.rectangle
-            }
-            Self::Place(ShapeKind::Circle | ShapeKind::Ellipse) => keys.circle,
-            Self::Place(ShapeKind::Diamond) => keys.polygon,
+            Self::Place(kind) => match shape_tool(kind).group {
+                ShapeGroup::Rect => keys.rectangle,
+                ShapeGroup::Circle => keys.circle,
+                ShapeGroup::Polygon => keys.polygon,
+            },
             Self::Connect => keys.arrow,
             Self::Text => keys.text,
             Self::Pen => keys.ink_keys()[0],
@@ -44,12 +44,7 @@ impl Tool {
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "select",
-            Tool::Place(ShapeKind::Rect) => "place_rect",
-            Tool::Place(ShapeKind::RoundedRect) => "place_rounded_rect",
-            Tool::Place(ShapeKind::Terminator) => "place_terminator",
-            Tool::Place(ShapeKind::Diamond) => "place_diamond",
-            Tool::Place(ShapeKind::Circle) => "place_circle",
-            Tool::Place(ShapeKind::Ellipse) => "place_ellipse",
+            Tool::Place(kind) => shape_tool(kind).id,
             Tool::Text => "text",
             Tool::Connect => "connect",
             Tool::Pen => "pen",
@@ -60,14 +55,7 @@ impl Tool {
 
 /// 形状的中文名，工具栏、菜单和属性面板共用同一份映射。
 pub(crate) fn shape_label(kind: ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Rect => "矩形",
-        ShapeKind::RoundedRect => "圆角矩形",
-        ShapeKind::Terminator => "起止框",
-        ShapeKind::Diamond => "菱形",
-        ShapeKind::Circle => "圆形",
-        ShapeKind::Ellipse => "椭圆",
-    }
+    kind.spec().label
 }
 
 /// 形状工具的分组：一个槽位代表一类，右键展开选具体变体。
@@ -81,20 +69,42 @@ pub enum ShapeGroup {
     Polygon,
 }
 
+pub(crate) struct ShapeTool {
+    pub group: ShapeGroup,
+    pub id: &'static str,
+    pub keywords: &'static str,
+    pub icon_size: [f32; 2],
+}
+
+/// 工具展示信息。顺序沿用右键菜单，搜索顺序独立沿用设置中的形状顺序。
+macro_rules! shape_tools {
+    ($($kind:ident => ($group:ident, $id:literal, $keywords:literal, $size:expr)),+ $(,)?) => {
+        const MENU_ORDER: &[ShapeKind] = &[$(ShapeKind::$kind),+];
+        pub(crate) fn shape_tool(kind: ShapeKind) -> ShapeTool {
+            match kind {
+                $(ShapeKind::$kind => ShapeTool { group: ShapeGroup::$group, id: $id, keywords: $keywords, icon_size: $size }),+
+            }
+        }
+    };
+}
+
+shape_tools! {
+    Rect => (Rect, "place_rect", "rectangle", [21.0, 19.0]),
+    RoundedRect => (Rect, "place_rounded_rect", "rounded", [22.0, 20.0]),
+    Terminator => (Rect, "place_terminator", "terminator capsule", [25.0, 18.0]),
+    Circle => (Circle, "place_circle", "circle round", [20.0, 20.0]),
+    Ellipse => (Circle, "place_ellipse", "ellipse", [21.0, 19.0]),
+    Diamond => (Polygon, "place_diamond", "diamond", [23.0, 22.0]),
+}
+
 impl ShapeGroup {
-    /// 工具栏从左到右的顺序。
     pub const ALL: [ShapeGroup; 3] = [Self::Rect, Self::Circle, Self::Polygon];
 
-    pub fn members(self) -> &'static [ShapeKind] {
-        match self {
-            Self::Rect => &[
-                ShapeKind::Rect,
-                ShapeKind::RoundedRect,
-                ShapeKind::Terminator,
-            ],
-            Self::Circle => &[ShapeKind::Circle, ShapeKind::Ellipse],
-            Self::Polygon => &[ShapeKind::Diamond],
-        }
+    pub fn members(self) -> impl Iterator<Item = ShapeKind> {
+        MENU_ORDER
+            .iter()
+            .copied()
+            .filter(move |kind| shape_tool(*kind).group == self)
     }
 
     pub(crate) fn index(self) -> usize {
@@ -167,7 +177,7 @@ impl ShapeVariants {
 /// 每类工具独立的新建默认样式，不把箭头参数扩散到文字或已有对象。
 #[derive(Debug, Default)]
 pub(crate) struct ToolStyles {
-    shapes: [lineto_doc::Style; 6],
+    shapes: [lineto_doc::Style; ShapeKind::ALL.len()],
     arrow: lineto_doc::Style,
     text: lineto_doc::Style,
     pen: lineto_doc::Style,
@@ -199,14 +209,7 @@ impl ToolStyles {
     }
 
     fn shape_index(kind: ShapeKind) -> usize {
-        match kind {
-            ShapeKind::Rect => 0,
-            ShapeKind::RoundedRect => 1,
-            ShapeKind::Diamond => 2,
-            ShapeKind::Circle => 3,
-            ShapeKind::Ellipse => 4,
-            ShapeKind::Terminator => 5,
-        }
+        kind as usize
     }
     pub fn get(&self, tool: Tool) -> lineto_doc::Style {
         match tool {

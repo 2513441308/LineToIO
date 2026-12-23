@@ -708,12 +708,9 @@ impl LineToIoApp {
             .then_some(egui::Id::new("document_text_draft"));
         match action {
             Action::Tool(tool) => {
-                if let Tool::Place(kind) = tool
-                    && let Some(group) = ShapeGroup::ALL
-                        .into_iter()
-                        .find(|g| g.members().contains(&kind))
-                {
-                    self.shape_variants.set(group, kind);
+                if let Tool::Place(kind) = tool {
+                    self.shape_variants
+                        .set(crate::toolbar::shape_tool(kind).group, kind);
                 }
                 self.toolbar.active = tool;
             }
@@ -1047,7 +1044,7 @@ fn shape_variant_menu(
         ui.set_width(150.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let current = variants.get(group);
-        for &kind in members {
+        for kind in members {
             let selected = kind == current;
             if crate::ui_style::menu_item_with(
                 ui,

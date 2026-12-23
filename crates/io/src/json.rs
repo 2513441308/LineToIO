@@ -367,14 +367,7 @@ fn write_string(out: &mut String, text: &str) {
 }
 
 fn shape_name(kind: ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Rect => "rect",
-        ShapeKind::RoundedRect => "rounded_rect",
-        ShapeKind::Diamond => "diamond",
-        ShapeKind::Circle => "circle",
-        ShapeKind::Ellipse => "ellipse",
-        ShapeKind::Terminator => "terminator",
-    }
+    kind.spec().file_key
 }
 
 pub(crate) fn valid_font_name(name: &str) -> bool {
@@ -864,15 +857,11 @@ fn get_str<'a>(obj: &'a Object, key: &str) -> Result<&'a str, Error> {
 }
 
 fn read_shape_kind(name: &str) -> Result<ShapeKind, Error> {
-    match name {
-        "rect" => Ok(ShapeKind::Rect),
-        "rounded_rect" => Ok(ShapeKind::RoundedRect),
-        "diamond" => Ok(ShapeKind::Diamond),
-        "circle" => Ok(ShapeKind::Circle),
-        "ellipse" => Ok(ShapeKind::Ellipse),
-        "terminator" => Ok(ShapeKind::Terminator),
-        other => Err(invalid(&format!("未知形状 {other}"))),
-    }
+    ShapeKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.spec().file_key == name)
+        .ok_or_else(|| invalid(&format!("未知形状 {name}")))
 }
 
 fn read_font(version: u32, value: &Value) -> Result<FontFamily, Error> {
@@ -1211,6 +1200,22 @@ impl<'a> Parser<'a> {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_shape_keys_match_existing_files() {
+        for (kind, key) in [
+            (ShapeKind::Rect, "rect"),
+            (ShapeKind::RoundedRect, "rounded_rect"),
+            (ShapeKind::Diamond, "diamond"),
+            (ShapeKind::Ellipse, "ellipse"),
+            (ShapeKind::Circle, "circle"),
+            (ShapeKind::Terminator, "terminator"),
+        ] {
+            assert_eq!(shape_name(kind), key);
+            assert_eq!(read_shape_kind(key).ok(), Some(kind));
+        }
+        assert!(read_shape_kind("unknown_shape").is_err());
+    }
 
     fn sample() -> Document {
         let mut doc = Document::new();

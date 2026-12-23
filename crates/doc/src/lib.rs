@@ -17,11 +17,13 @@ mod store;
 pub use document::Document;
 pub use element::{
     ArrowEndpoint, ArrowHead, BrushFill, BrushKind, BrushStyle, Element, ElementKind, FontFamily,
-    FontWeight, MAX_STROKE_POINTS, ShapeKind, StrokeStyle, Style, TextAlign, TextRun, TextStyle,
-    VerticalAlign, valid_stroke_points,
+    FontWeight, MAX_STROKE_POINTS, ShapeKind, ShapeSpec, StrokeStyle, Style, TextAlign, TextRun,
+    TextStyle, VerticalAlign, valid_stroke_points,
 };
 pub use id::{ElementId, IdGen};
 pub use store::ElementStore;
 
 mod outline;
-pub use outline::{OutlineProximity, boundary_point, outline_proximity};
+pub use outline::{
+    OutlineProximity, PolygonOutline, ShapeOutline, boundary_point, outline_proximity,
+};

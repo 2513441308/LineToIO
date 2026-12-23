@@ -107,63 +107,38 @@ impl Default for ShapePreset {
     }
 }
 
-pub const SHAPE_KINDS: [ShapeKind; 6] = [
-    ShapeKind::Rect,
-    ShapeKind::RoundedRect,
-    ShapeKind::Terminator,
-    ShapeKind::Diamond,
-    ShapeKind::Ellipse,
-    ShapeKind::Circle,
-];
+// 配置字段沿用旧名称和展示顺序，缺省尺寸取自文档定义。
+macro_rules! shape_sizes {
+    ($($field:ident => $kind:ident),+ $(,)?) => {
+        pub const SHAPE_KINDS: [ShapeKind; ShapeKind::ALL.len()] = [$(ShapeKind::$kind),+];
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ShapeSizes {
-    rect: [f64; 2],
-    rounded_rect: [f64; 2],
-    terminator: [f64; 2],
-    diamond: [f64; 2],
-    ellipse: [f64; 2],
-    circle: [f64; 2],
+        #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct ShapeSizes { $($field: [f64; 2]),+ }
+
+        impl Default for ShapeSizes {
+            fn default() -> Self {
+                Self { $($field: ShapeKind::$kind.default_size().into()),+ }
+            }
+        }
+        impl ShapeSizes {
+            pub fn size(&self, kind: ShapeKind) -> [f64; 2] {
+                match kind { $(ShapeKind::$kind => self.$field),+ }
+            }
+            pub fn size_mut(&mut self, kind: ShapeKind) -> &mut [f64; 2] {
+                match kind { $(ShapeKind::$kind => &mut self.$field),+ }
+            }
+        }
+    };
 }
 
-impl Default for ShapeSizes {
-    fn default() -> Self {
-        let [rect, rounded_rect, terminator, diamond, ellipse, circle] =
-            SHAPE_KINDS.map(|kind| <[f64; 2]>::from(kind.default_size()));
-        Self {
-            rect,
-            rounded_rect,
-            terminator,
-            diamond,
-            ellipse,
-            circle,
-        }
-    }
-}
-
-impl ShapeSizes {
-    pub fn size(&self, kind: ShapeKind) -> [f64; 2] {
-        match kind {
-            ShapeKind::Rect => self.rect,
-            ShapeKind::RoundedRect => self.rounded_rect,
-            ShapeKind::Terminator => self.terminator,
-            ShapeKind::Diamond => self.diamond,
-            ShapeKind::Ellipse => self.ellipse,
-            ShapeKind::Circle => self.circle,
-        }
-    }
-
-    pub fn size_mut(&mut self, kind: ShapeKind) -> &mut [f64; 2] {
-        match kind {
-            ShapeKind::Rect => &mut self.rect,
-            ShapeKind::RoundedRect => &mut self.rounded_rect,
-            ShapeKind::Terminator => &mut self.terminator,
-            ShapeKind::Diamond => &mut self.diamond,
-            ShapeKind::Ellipse => &mut self.ellipse,
-            ShapeKind::Circle => &mut self.circle,
-        }
-    }
+shape_sizes! {
+    rect => Rect,
+    rounded_rect => RoundedRect,
+    terminator => Terminator,
+    diamond => Diamond,
+    ellipse => Ellipse,
+    circle => Circle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -481,14 +456,8 @@ impl Preferences {
         for &width in &self.shortcuts.stroke_widths {
             in_range("shortcuts.stroke_widths", width, STROKE_RANGE)?;
         }
-        for (kind, name) in SHAPE_KINDS.into_iter().zip([
-            "rect",
-            "rounded_rect",
-            "terminator",
-            "diamond",
-            "ellipse",
-            "circle",
-        ]) {
+        for kind in SHAPE_KINDS {
+            let name = kind.spec().file_key;
             let [w, h] = self.shapes.sizes.size(kind);
             for value in [w, h] {
                 in_range(&format!("shapes.sizes.{name}"), value, SHAPE_SIZE_RANGE)?;

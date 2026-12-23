@@ -206,15 +206,9 @@ impl StyleEditor {
                 )
         };
         let rounded = match self.context {
-            PropertyContext::NewShape(shape) => shape == lineto_doc::ShapeKind::RoundedRect,
+            PropertyContext::NewShape(kind) => kind.supports_corner_radius(),
             PropertyContext::Object(id, _) => session.doc().elements().get(id).is_some_and(|e| {
-                matches!(
-                    e.kind,
-                    lineto_doc::ElementKind::Shape {
-                        kind: lineto_doc::ShapeKind::RoundedRect,
-                        ..
-                    }
-                )
+                matches!(e.kind, lineto_doc::ElementKind::Shape {kind, ..} if kind.supports_corner_radius())
             }),
             _ => false,
         };
