@@ -1,6 +1,152 @@
 use super::*;
 
 #[test]
+fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{ArrowEndpoint, ElementKind, Style};
+    use lineto_engine::Command;
+    use lineto_geom::Rect as Bounds;
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.session.load(lineto_doc::Document::new());
+    let mut shape = |x, y| {
+        app.session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds: Bounds::new(x, y, x + 64.0, y + 64.0),
+            style: Style::default(),
+        });
+        app.session.selection().ids()[0]
+    };
+    let a = shape(330.0, 290.0);
+    let b = shape(490.0, 290.0);
+    let outsider = shape(590.0, 395.0);
+    app.session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(a),
+        end: ArrowEndpoint::Bound(b),
+        style: Style::default(),
+    });
+    let arrow = app.session.selection().ids()[0];
+    let drag = |app: &mut LineToIoApp, start, end| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ] {
+            workspace_frame(&ctx, app, events).drop_without_applying_deltas();
+        }
+    };
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+    let entry = workspace_label(&ctx, &mut app, "画框工具");
+    workspace_click(&ctx, &mut app, entry);
+    assert_eq!(app.toolbar.active, Tool::Frame);
+    let frame_start = egui::pos2(290.0, 240.0);
+    let frame_end = egui::pos2(630.0, 440.0);
+    drag(&mut app, frame_start, frame_end);
+
+    let frame = app.session.selection().ids()[0];
+    let get = |app: &LineToIoApp, id| app.session.doc().elements().get(id).cloned();
+    assert!(
+        matches!(get(&app, frame).map(|e| e.kind), Some(ElementKind::Frame { members, .. }) if members == vec![a, b, arrow])
+    );
+    let name_pos = egui::pos2(420.0, 229.0);
+    drag(&mut app, name_pos, name_pos + egui::vec2(35.0, 25.0));
+    let moved = get(&app, a).ok_or("画框移动后缺少成员")?.bounds();
+    assert_eq!(moved, Bounds::new(365.0, 315.0, 429.0, 379.0));
+    assert_eq!(
+        get(&app, outsider).map(|e| e.bounds()),
+        Some(Bounds::new(590.0, 395.0, 654.0, 459.0))
+    );
+
+    app.execute_action(&ctx, Action::RenameFrame);
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    let name_key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    workspace_frame(
+        &ctx,
+        &mut app,
+        vec![
+            name_key(egui::Key::A, egui::Modifiers::COMMAND),
+            egui::Event::Text("审核流程".into()),
+        ],
+    )
+    .drop_without_applying_deltas();
+    let save_name = workspace_label(&ctx, &mut app, "保存名称");
+    workspace_click(&ctx, &mut app, save_name);
+    assert_eq!(get(&app, frame).map(|e| e.name), Some("审核流程".into()));
+    for _ in 0..2 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+
+    let owner = |app: &LineToIoApp, id| app.session.doc().elements().frame_of(id).map(|(id, _)| id);
+    let move_it = |app: &mut LineToIoApp, id, dx, dy| {
+        app.session.execute(Command::Translate {
+            ids: vec![id],
+            dx,
+            dy,
+        })
+    };
+    move_it(&mut app, outsider, -35.0, -20.0);
+    assert_eq!(owner(&app, outsider), Some(frame));
+    move_it(&mut app, outsider, 70.0, 0.0);
+    assert_eq!(owner(&app, outsider), Some(frame));
+    workspace_click(&ctx, &mut app, egui::pos2(678.0, 405.0));
+    assert!(
+        app.session.selection().ids().is_empty(),
+        "框外裁切区域不能选中成员，实际选中 {:?}",
+        app.session.selection().ids()
+    );
+    workspace_click(&ctx, &mut app, egui::pos2(650.0, 405.0));
+    assert_eq!(app.session.selection().ids(), [outsider]);
+    move_it(&mut app, outsider, 50.0, 0.0);
+    assert_eq!(owner(&app, outsider), None);
+
+    let path = app_temp_save_path("frame-round-trip");
+    lineto_io::save(&path, app.session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    assert_eq!(reopened.elements().get(frame), get(&app, frame).as_ref());
+    assert_eq!(reopened.elements().get(a).map(|e| e.bounds()), Some(moved));
+    assert!(
+        matches!(reopened.elements().get(arrow).map(|e| &e.kind), Some(ElementKind::Arrow {
+        start: ArrowEndpoint::Bound(start), end: ArrowEndpoint::Bound(end), ..
+    }) if *start == a && *end == b)
+    );
+    let copied = app.session.copy_elements(&[frame]).ok_or("无法复制画框")?;
+    assert_eq!(copied.len(), 4);
+    app.session.execute(Command::Paste {
+        elements: copied,
+        dx: 380.0,
+        dy: 0.0,
+    });
+    let copied_frame = app.session.selection().ids()[0];
+    assert_ne!(copied_frame, frame);
+    assert!(
+        matches!(get(&app, copied_frame).map(|e| e.kind), Some(ElementKind::Frame { members, .. }) if members.len() == 3 && !members.contains(&a))
+    );
+    app.session.undo();
+    app.session.execute(Command::Delete { ids: vec![frame] });
+    assert_eq!(owner(&app, a), None);
+    assert!(get(&app, a).is_some() && get(&app, arrow).is_some());
+    app.session.undo();
+    assert_eq!(owner(&app, a), Some(frame));
+    Ok(())
+}
+
+#[test]
 fn insert_image_places_one_object_and_reopens_without_source()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::ElementKind;

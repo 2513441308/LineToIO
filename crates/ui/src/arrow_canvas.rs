@@ -212,10 +212,14 @@ impl CanvasView {
             return None;
         };
         let route = session.doc().elements().arrow_route_for(id, start, end)?;
+        let clip = session.doc().elements().frame_of(id).map(|(_, clip)| clip);
         for (editing_start, p) in [(true, route.first()?), (false, route.last()?)] {
             let (x, y) = self.to_screen(p.x, p.y);
             let screen = origin + egui::vec2(x as f32, y as f32);
-            if screen.distance(pointer) <= 7.0 {
+            if clip.is_none_or(|clip| {
+                clip.contains(*p) && self.screen_rect(origin, clip).contains(pointer)
+            }) && screen.distance(pointer) <= 7.0
+            {
                 return Some(arrow_edit::EndpointDraft {
                     id,
                     op: 0,
@@ -250,6 +254,13 @@ impl CanvasView {
         };
         let Some(route) = elements.arrow_route_for(e.id, start, end) else {
             return;
+        };
+        let clipped;
+        let painter = if let Some((_, clip)) = elements.frame_of(e.id) {
+            clipped = painter.with_clip_rect(self.screen_rect(origin, clip));
+            &clipped
+        } else {
+            painter
         };
         for p in route.first().into_iter().chain(route.last()) {
             let (x, y) = self.to_screen(p.x, p.y);

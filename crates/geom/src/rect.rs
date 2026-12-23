@@ -48,6 +48,22 @@ impl Rect {
         p.x >= self.min_x && p.x <= self.max_x && p.y >= self.min_y && p.y <= self.max_y
     }
 
+    pub fn contains_rect(self, other: Rect) -> bool {
+        self.contains(Point::new(other.min_x, other.min_y))
+            && self.contains(Point::new(other.max_x, other.max_y))
+    }
+
+    pub fn intersection(self, other: Rect) -> Option<Rect> {
+        self.intersects(other).then(|| {
+            Self::new(
+                self.min_x.max(other.min_x),
+                self.min_y.max(other.min_y),
+                self.max_x.min(other.max_x),
+                self.max_y.min(other.max_y),
+            )
+        })
+    }
+
     pub fn union(self, other: Rect) -> Rect {
         Rect {
             min_x: self.min_x.min(other.min_x),

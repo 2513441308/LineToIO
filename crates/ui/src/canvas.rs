@@ -97,6 +97,8 @@ pub struct CanvasView {
     resizing: Option<resize::ResizeDraft>,
     document_generation: u64,
     placement: Option<placement::Placement>,
+    frame_creation: Option<Marquee>,
+    pub(crate) rename_frame_requested: bool,
     image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
     image_textures: ImageTextures,
     ink: Option<InkGesture>,
@@ -288,6 +290,8 @@ impl CanvasView {
             resizing: None,
             document_generation: 0,
             placement: None,
+            frame_creation: None,
+            rename_frame_requested: false,
             image_placement: None,
             image_textures: Default::default(),
             ink: None,
@@ -424,6 +428,7 @@ impl CanvasView {
         self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
+        self.frame_creation = None;
         self.ink = None;
         self.smart_pen = None;
         self.placement_moved = false;
@@ -692,6 +697,9 @@ impl CanvasView {
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escape {
             self.image_placement = None;
+            if toolbar.active == Tool::Frame && self.frame_creation.is_none() {
+                toolbar.active = Tool::Select;
+            }
         }
         let interrupted = want_pan || !focused || escape;
         if interrupted {
@@ -739,6 +747,7 @@ impl CanvasView {
                 .as_ref()
                 .is_some_and(|ink| ink.tool() != toolbar.active)
             || (self.has_smart_pen_draft() && toolbar.active != Tool::SmartPen)
+            || (self.frame_creation.is_some() && toolbar.active != Tool::Frame)
         {
             self.interrupt_gesture(session, primary_down);
         }
@@ -917,6 +926,12 @@ impl CanvasView {
                                 Some(placement::Placement::new(kind, start_x, start_y));
                         }
                     }
+                    Tool::Frame => {
+                        self.frame_creation = Some(Marquee {
+                            start: (start_x, start_y),
+                            current: (doc_x, doc_y),
+                        });
+                    }
                     Tool::Place(_)
                     | Tool::Text
                     | Tool::Connect
@@ -946,6 +961,9 @@ impl CanvasView {
                     repaint = true;
                 } else if let Some(marquee) = &mut self.marquee {
                     marquee.current = (doc_x, doc_y);
+                    repaint = true;
+                } else if let Some(frame) = &mut self.frame_creation {
+                    frame.current = (doc_x, doc_y);
                     repaint = true;
                 } else if matches!(toolbar.active, Tool::Select)
                     && let Some(draft) = &mut self.shape_drag
@@ -1037,6 +1055,19 @@ impl CanvasView {
                     );
                 }
                 self.placement_moved = false;
+                if let Some(mut frame) = self.frame_creation.take() {
+                    frame.current = (doc_x, doc_y);
+                    if viewport.contains(pos)
+                        && commit_gesture(
+                            session,
+                            Command::AddFrame {
+                                bounds: frame.rect(),
+                            },
+                        )
+                    {
+                        toolbar.active = Tool::Select;
+                    }
+                }
                 self.dragging = None;
                 if let Some((op, before)) = self.live_drag.take() {
                     let changed = session.doc_version() != before;
@@ -1076,7 +1107,13 @@ impl CanvasView {
                                 .doc()
                                 .elements()
                                 .visible_bounds(e)
-                                .is_some_and(|bounds| area.intersects(bounds))
+                                .is_some_and(|bounds| {
+                                    if matches!(e.kind, ElementKind::Frame { .. }) {
+                                        area.contains_rect(bounds)
+                                    } else {
+                                        area.intersects(bounds)
+                                    }
+                                })
                         })
                         .map(|e| e.id)
                         .collect();
@@ -1128,7 +1165,7 @@ impl CanvasView {
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
                     }
-                    Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser => {}
+                    Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
                 }
             }
         }
@@ -1141,15 +1178,22 @@ impl CanvasView {
         {
             let p = pos - origin;
             let (x, y) = self.to_doc(p.x as f64, p.y as f64);
-            if self
+            if let Some(element) = self
                 .hit_test(session, x, y)
                 .and_then(|id| session.doc().elements().get(id))
-                .is_some_and(|e| {
-                    !e.locked
-                        && matches!(e.kind, ElementKind::Shape { .. } | ElementKind::Text { .. })
-                })
+                .filter(|e| !e.locked)
             {
-                self.begin_text(session, x, y);
+                match element.kind {
+                    ElementKind::Frame { .. } => {
+                        let id = element.id;
+                        session.selection_mut().set(vec![id]);
+                        self.rename_frame_requested = true;
+                    }
+                    ElementKind::Shape { .. } | ElementKind::Text { .. } => {
+                        self.begin_text(session, x, y)
+                    }
+                    _ => {}
+                }
             }
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
@@ -1218,6 +1262,9 @@ impl CanvasView {
                 ),
             );
         }
+        if let Some(draft) = &self.frame_creation {
+            self.paint_frame(&painter, origin, draft.rect(), "画框", true);
+        }
         if let Some(marquee) = &self.marquee {
             let rect = self.screen_rect(origin, marquee.rect());
             let accent = color32(self.theme.palette.selection);
@@ -1254,7 +1301,7 @@ impl CanvasView {
     }
 
     pub(crate) fn has_creation_preview(&self) -> bool {
-        self.placement.is_some()
+        self.placement.is_some() || self.frame_creation.is_some() || self.image_placement.is_some()
     }
 
     pub(crate) fn has_smart_pen_draft(&self) -> bool {
@@ -1529,9 +1576,18 @@ impl CanvasView {
     ) -> Option<(ElementId, bool, Rect, (i8, i8))> {
         let id = *session.selection().ids().first()?;
         let element = session.doc().elements().get(id).filter(|e| !e.locked)?;
+        if session
+            .doc()
+            .elements()
+            .frame_of(id)
+            .is_some_and(|(_, clip)| !self.screen_rect(origin, clip).contains(pointer))
+        {
+            return None;
+        }
         let (bounds, preserve_ratio) = match element.kind {
             ElementKind::Shape { kind, bounds, .. } => (bounds, kind == ShapeKind::Circle),
             ElementKind::Image { bounds, .. } => (bounds, true),
+            ElementKind::Frame { bounds, .. } => (bounds, false),
             _ => return None,
         };
         resize::hit(self.screen_rect(origin, bounds), pointer)
@@ -1563,11 +1619,25 @@ impl CanvasView {
             .ids()
             .first()
             .and_then(|id| session.doc().elements().get(*id))
-            .filter(|e| !e.locked && (e.is_shape() || matches!(e.kind, ElementKind::Image { .. })))
+            .filter(|e| {
+                !e.locked
+                    && (e.is_shape()
+                        || matches!(
+                            e.kind,
+                            ElementKind::Image { .. } | ElementKind::Frame { .. }
+                        ))
+            })
         else {
             return;
         };
         let bounds = self.edited_shape_bounds(e.id, e.bounds());
+        let clipped;
+        let painter = if let Some((_, clip)) = session.doc().elements().frame_of(e.id) {
+            clipped = painter.with_clip_rect(self.screen_rect(origin, clip));
+            &clipped
+        } else {
+            painter
+        };
         let rect = self.screen_rect(origin, bounds);
         let color = color32(self.theme.palette.selection);
         for h in resize::HANDLES {
@@ -1578,12 +1648,11 @@ impl CanvasView {
             painter.rect_filled(r, 1.0, color32(self.theme.palette.background));
             painter.rect_stroke(r, 1.0, Stroke::new(1.0, color), StrokeKind::Inside);
         }
-        if let Some(h) = self
-            .resizing
-            .as_ref()
-            .map(|d| d.handle)
-            .or_else(|| hover.and_then(|p| resize::hit(rect, p)))
-        {
+        if let Some(h) = self.resizing.as_ref().map(|d| d.handle).or_else(|| {
+            hover
+                .filter(|&p| painter.clip_rect().contains(p))
+                .and_then(|p| resize::hit(rect, p))
+        }) {
             painter.ctx().set_cursor_icon(resize::cursor(h));
         }
     }
@@ -1591,8 +1660,30 @@ impl CanvasView {
     /// 返回命中的元素 id：后画的在上层，从后往前找。
     fn hit_test(&self, session: &Session, x: f64, y: f64) -> Option<ElementId> {
         let elements = session.doc().elements();
+        let clips = elements.frame_clips();
+        let p = Point::new(x, y);
         for element in elements.iter_rev() {
+            if clips.get(&element.id).is_some_and(|clip| !clip.contains(p)) {
+                continue;
+            }
             match &element.kind {
+                ElementKind::Frame { bounds, .. } => {
+                    let gap = 5.0 / self.zoom;
+                    let edge = bounds.contains(p)
+                        && (x - bounds.min_x < gap
+                            || bounds.max_x - x < gap
+                            || y - bounds.min_y < gap
+                            || bounds.max_y - y < gap);
+                    let title = Rect::new(
+                        bounds.min_x,
+                        bounds.min_y - 22.0 / self.zoom,
+                        bounds.max_x,
+                        bounds.min_y,
+                    );
+                    if edge || title.contains(p) {
+                        return Some(element.id);
+                    }
+                }
                 ElementKind::Stroke { points } => {
                     let point = Point::new(x, y);
                     if stroke_hit(
@@ -1793,8 +1884,9 @@ impl CanvasView {
             }
             if let Some(draft) = &self.resizing
                 && let Some(e) = preview.elements_mut().get_mut(draft.id)
-                && let ElementKind::Shape { bounds, .. } | ElementKind::Image { bounds, .. } =
-                    &mut e.kind
+                && let ElementKind::Shape { bounds, .. }
+                | ElementKind::Image { bounds, .. }
+                | ElementKind::Frame { bounds, .. } = &mut e.kind
             {
                 *bounds = draft.bounds;
             }
@@ -1826,8 +1918,22 @@ impl CanvasView {
     ) {
         let accent = color32(self.theme.palette.selection);
 
-        for item in &display.items {
+        for (item, clip) in display.items.iter().zip(&display.clips) {
+            let clipped;
+            let painter = if let Some(clip) = clip {
+                clipped = painter.with_clip_rect(self.screen_rect(origin, *clip));
+                &clipped
+            } else {
+                painter
+            };
             match item {
+                DisplayItem::Frame {
+                    bounds,
+                    name,
+                    selected,
+                } => {
+                    self.paint_frame(painter, origin, *bounds, name, *selected);
+                }
                 DisplayItem::Image {
                     bounds,
                     data,
@@ -1940,6 +2046,34 @@ impl CanvasView {
                 }
             }
         }
+    }
+
+    fn paint_frame(
+        &self,
+        painter: &egui::Painter,
+        origin: Pos2,
+        bounds: Rect,
+        name: &str,
+        selected: bool,
+    ) {
+        let rect = self.screen_rect(origin, bounds);
+        let color = color32(if selected {
+            self.theme.palette.selection
+        } else {
+            self.theme.palette.on_surface
+        });
+        painter.rect_stroke(rect, 2.0, Stroke::new(1.0, color), StrokeKind::Inside);
+        let title = ERect::from_min_max(
+            Pos2::new(rect.min.x, rect.min.y - 22.0),
+            Pos2::new(rect.max.x, rect.min.y),
+        );
+        painter.with_clip_rect(title).text(
+            title.left_center() + Vec2::new(3.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size),
+            color,
+        );
     }
 
     fn paint_image(

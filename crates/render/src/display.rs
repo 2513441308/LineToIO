@@ -54,6 +54,11 @@ pub struct ArrowDisplay {
 /// 单条绘制指令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
+    Frame {
+        bounds: Rect,
+        name: String,
+        selected: bool,
+    },
     Image {
         bounds: Rect,
         data: std::sync::Arc<lineto_doc::RasterImage>,
@@ -81,6 +86,7 @@ pub enum DisplayItem {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Display {
     pub items: Vec<DisplayItem>,
+    pub clips: Vec<Option<Rect>>,
     /// 所有元素的总包围盒，用于"适应画布"。
     pub bounds: Option<Rect>,
 }
@@ -120,7 +126,8 @@ impl Scene {
                 let selected = match item {
                     DisplayItem::Shape(s) => &mut s.selected,
                     DisplayItem::Arrow(a) => &mut a.selected,
-                    DisplayItem::Image { selected, .. }
+                    DisplayItem::Frame { selected, .. }
+                    | DisplayItem::Image { selected, .. }
                     | DisplayItem::Stroke { selected, .. }
                     | DisplayItem::Text { selected, .. } => selected,
                 };
@@ -135,9 +142,16 @@ impl Scene {
     pub fn from_document(doc: &Document) -> Self {
         let mut ids = Vec::with_capacity(doc.elements().len());
         let mut items = Vec::with_capacity(doc.elements().len());
+        let clip_by_id = doc.elements().frame_clips();
+        let mut clips = Vec::with_capacity(doc.elements().len());
         for element in doc.elements().iter() {
             let selected = false;
             match &element.kind {
+                ElementKind::Frame { bounds, .. } => items.push(DisplayItem::Frame {
+                    bounds: *bounds,
+                    name: element.display_name().into(),
+                    selected,
+                }),
                 ElementKind::Image { bounds, data } => items.push(DisplayItem::Image {
                     bounds: *bounds,
                     data: data.clone(),
@@ -202,11 +216,13 @@ impl Scene {
                 }
             }
             ids.push(element.id);
+            clips.push(clip_by_id.get(&element.id).copied());
         }
         Self {
             ids,
             display: Display {
                 items,
+                clips,
                 bounds: doc.elements().bounds(),
             },
         }

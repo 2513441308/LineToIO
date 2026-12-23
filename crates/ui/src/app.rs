@@ -781,6 +781,7 @@ impl LineToIoApp {
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
+            Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
             Action::InsertImage =>
             {
                 #[cfg(windows)]
@@ -1591,6 +1592,9 @@ impl LineToIoApp {
                 );
             });
 
+        if std::mem::take(&mut self.canvas.rename_frame_requested) {
+            self.execute_action(&ctx, Action::RenameFrame);
+        }
         if editing != self.canvas.text_editor.is_open() {
             ctx.request_repaint();
         }
@@ -1620,6 +1624,11 @@ impl LineToIoApp {
             &self.shape_variants.tools(self.pen_variant),
         ) {
             self.execute_action(&ctx, action);
+        }
+        if let Some((id, name)) = self.dialogs.take_frame_rename() {
+            self.session
+                .execute(lineto_engine::Command::RenameFrame { id, name });
+            ctx.request_repaint();
         }
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);

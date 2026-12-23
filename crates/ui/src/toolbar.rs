@@ -18,6 +18,7 @@ pub enum Tool {
     Pen,
     SmartPen,
     Eraser,
+    Frame,
 }
 
 impl Tool {
@@ -33,6 +34,7 @@ impl Tool {
             Self::Text => keys.text,
             Self::Pen | Self::SmartPen => keys.ink_keys()[0],
             Self::Eraser => keys.ink_keys()[1],
+            Self::Frame => return None,
         };
         egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
     }
@@ -51,6 +53,7 @@ impl Tool {
             Tool::Pen => "pen",
             Tool::SmartPen => "smart_pen",
             Tool::Eraser => "eraser",
+            Tool::Frame => "frame",
         }
     }
 
@@ -227,7 +230,9 @@ impl ToolStyles {
             Tool::Connect => self.arrow.clone(),
             Tool::Text => self.text.clone(),
             Tool::Pen => self.pen.clone(),
-            Tool::Select | Tool::SmartPen | Tool::Eraser => lineto_doc::Style::default(),
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {
+                lineto_doc::Style::default()
+            }
         }
     }
     pub fn set(&mut self, tool: Tool, style: lineto_doc::Style) {
@@ -236,7 +241,7 @@ impl ToolStyles {
             Tool::Connect => self.arrow = style,
             Tool::Text => self.text = style,
             Tool::Pen => self.pen = style,
-            Tool::Select | Tool::SmartPen | Tool::Eraser => {}
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
         }
     }
 }

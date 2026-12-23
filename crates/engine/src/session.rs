@@ -149,6 +149,7 @@ impl Session {
                             | lineto_doc::ElementKind::Text { .. }
                             | lineto_doc::ElementKind::Stroke { .. }
                             | lineto_doc::ElementKind::Image { .. }
+                            | lineto_doc::ElementKind::Frame { .. }
                             | lineto_doc::ElementKind::Arrow {
                                 start: ArrowEndpoint::Free(_),
                                 ..
@@ -167,14 +168,18 @@ impl Session {
 
     /// 结束拖动，保留当前位置；后续位移作为独立操作记录。
     pub fn end_translation(&mut self) {
-        self.translation = None;
+        if let Some(translation) = self.translation.take()
+            && translation.recorded
+        {
+            update_frame_assignments(&mut self.doc, &[translation.id]);
+        }
     }
 
     /// 执行命令。有效修改前自动记录快照；拖动中的位移共享首次快照。
     ///
     /// 每次调用记录一条 `command.finished`：成功且修订号变化为 INFO，
     /// 合并拖动、无变化或拒绝为 DEBUG，拒绝原因使用固定原因码。
-    pub fn execute(&mut self, command: Command) {
+    pub fn execute(&mut self, mut command: Command) {
         if current_op().is_none() {
             with_new_op(|_| self.execute(command));
             return;
@@ -186,6 +191,33 @@ impl Session {
         if !grouped {
             self.end_translation();
         }
+        let translation_targets = if let Command::Translate { ids, .. } = &mut command {
+            let requested = ids.clone();
+            for id in &requested {
+                if let Some(Element {
+                    kind: ElementKind::Frame { members, .. },
+                    locked: false,
+                    ..
+                }) = self.doc.elements().get(*id)
+                {
+                    if members
+                        .iter()
+                        .any(|id| self.doc.elements().get(*id).is_some_and(|e| e.locked))
+                    {
+                        self.log_command(name, before, Err("locked_member"));
+                        return;
+                    }
+                    for &member in members {
+                        if !ids.contains(&member) {
+                            ids.push(member);
+                        }
+                    }
+                }
+            }
+            Some(requested)
+        } else {
+            None
+        };
         if let Command::TranslateShapeAndSnap {
             shape_id,
             dx,
@@ -205,7 +237,10 @@ impl Session {
         }
         let adds_shared_arrow = matches!(command, Command::AddArrowWithSharedStart { .. });
         if adds_shared_arrow || matches!(command, Command::SetArrowEndpoints { .. }) {
-            let outcome = self.preview_arrow_change(&command).map(|(next, id)| {
+            let outcome = self.preview_arrow_change(&command).map(|(mut next, id)| {
+                if !adds_shared_arrow {
+                    update_frame_assignments(&mut next, &[id]);
+                }
                 self.history.record(std::mem::replace(&mut self.doc, next));
                 if adds_shared_arrow {
                     self.selection.set(vec![id]);
@@ -231,6 +266,40 @@ impl Session {
             self.history.advance_revision();
         }
         match command {
+            Command::AddFrame { bounds } => {
+                let id = self.doc.alloc_id();
+                let clips = self.doc.elements().frame_clips();
+                let members = self
+                    .doc
+                    .elements()
+                    .iter()
+                    .filter_map(|element| {
+                        (!matches!(element.kind, ElementKind::Frame { .. })
+                            && !clips.contains_key(&element.id)
+                            && self
+                                .doc
+                                .elements()
+                                .content_bounds(element)
+                                .is_some_and(|b| bounds.contains_rect(b)))
+                        .then_some(element.id)
+                    })
+                    .collect();
+                let name = self.doc.next_name("画框");
+                self.doc.add(Element {
+                    id,
+                    name,
+                    kind: ElementKind::Frame { bounds, members },
+                    style: lineto_doc::Style::default(),
+                    locked: false,
+                    z: 0,
+                });
+                self.selection.set(vec![id]);
+            }
+            Command::RenameFrame { id, name } => {
+                if let Some(element) = self.doc.elements_mut().get_mut(id) {
+                    element.name = name.trim().to_owned();
+                }
+            }
             Command::AddImage { bounds, data } => {
                 let id = self.doc.alloc_id();
                 let name = self.doc.next_name("图像");
@@ -330,6 +399,9 @@ impl Session {
                     }
                     | ElementKind::Image {
                         bounds: existing, ..
+                    }
+                    | ElementKind::Frame {
+                        bounds: existing, ..
                     } = &mut element.kind
                 {
                     *existing = bounds;
@@ -387,7 +459,8 @@ impl Session {
                         match &mut element.kind {
                             lineto_doc::ElementKind::Shape { bounds, .. }
                             | lineto_doc::ElementKind::Text { bounds, .. }
-                            | ElementKind::Image { bounds, .. } => {
+                            | ElementKind::Image { bounds, .. }
+                            | ElementKind::Frame { bounds, .. } => {
                                 bounds.min_x += dx;
                                 bounds.max_x += dx;
                                 bounds.min_y += dy;
@@ -419,6 +492,9 @@ impl Session {
             | Command::TranslateShapeAndSnap { .. }
             | Command::SetArrowEndpoints { .. }
             | Command::AddArrowWithSharedStart { .. } => {}
+        }
+        if !grouped && let Some(ids) = translation_targets {
+            update_frame_assignments(&mut self.doc, &ids);
         }
         // 命令实际应用后再记录，保证事件时间顺序与文档变更一致。
         self.last_command_op = current_op();
@@ -496,6 +572,7 @@ impl Session {
             return Err("invalid_arrow");
         }
         self.history.record(self.doc.clone());
+        update_frame_assignments(&mut final_doc, &[shape_id]);
         self.doc = final_doc;
         Ok(())
     }
@@ -713,12 +790,37 @@ impl Session {
         if let Command::Resize { id, .. }
         | Command::MoveLayer { id, .. }
         | Command::SetStyle { id, .. }
+        | Command::RenameFrame { id, .. }
         | Command::SetText { id, .. }
         | Command::EditText { id, .. } = command
         {
             self.ensure_unlocked(*id)?;
         }
         match command {
+            Command::AddFrame { bounds } => {
+                let size = ShapeKind::MIN_INTERACTIVE_SIZE;
+                (bounds.width().is_finite()
+                    && bounds.height().is_finite()
+                    && bounds.width() >= size
+                    && bounds.height() >= size)
+                    .then_some(())
+                    .ok_or("invalid_geometry")
+            }
+            Command::RenameFrame { id, name } => {
+                let Some(element) = self
+                    .doc
+                    .elements()
+                    .get(*id)
+                    .filter(|e| matches!(e.kind, ElementKind::Frame { .. }))
+                else {
+                    return Err("wrong_kind");
+                };
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > 120 || name.contains(['\r', '\n']) {
+                    return Err("invalid_name");
+                }
+                (name != element.name).then_some(()).ok_or("unchanged")
+            }
             Command::AddStroke { points, style } => {
                 if !lineto_doc::valid_stroke_points(points) {
                     return Err("invalid_geometry");
@@ -783,10 +885,11 @@ impl Session {
                 }
                 match self.doc.elements().get(*id).map(|e| &e.kind) {
                     None => Err("missing_target"),
-                    Some(ElementKind::Shape { bounds: old, .. }) if old == bounds => {
-                        Err("unchanged")
-                    }
-                    Some(ElementKind::Shape { .. }) => Ok(()),
+                    Some(
+                        ElementKind::Shape { bounds: old, .. }
+                        | ElementKind::Frame { bounds: old, .. },
+                    ) if old == bounds => Err("unchanged"),
+                    Some(ElementKind::Shape { .. } | ElementKind::Frame { .. }) => Ok(()),
                     Some(_) => Err("wrong_kind"),
                 }
             }
@@ -899,6 +1002,14 @@ impl Session {
                             }
                             changed |= next != *bounds;
                         }
+                        Some(ElementKind::Frame { bounds, .. }) => {
+                            found = true;
+                            let next = offset_rect(*bounds, *dx, *dy);
+                            if !valid_frame_bounds(next) {
+                                return Err("invalid_geometry");
+                            }
+                            changed |= next != *bounds;
+                        }
                         Some(ElementKind::Arrow { start, end, .. }) => {
                             found = true;
                             if start.translated(*dx, *dy) != *start
@@ -947,12 +1058,20 @@ impl Session {
     /// 无法确定可见坐标时保留原剪贴板，由界面提示。
     pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {
         let store = self.doc.elements();
-        ids.iter()
+        let mut copied = ids.to_vec();
+        let mut seen: std::collections::HashSet<_> = copied.iter().copied().collect();
+        for id in ids {
+            if let ElementKind::Frame { members, .. } = &store.get(*id)?.kind {
+                copied.extend(members.iter().copied().filter(|id| seen.insert(*id)));
+            }
+        }
+        copied
+            .iter()
             .map(|id| {
                 let mut element = store.get(*id)?.clone();
                 if let ElementKind::Arrow { start, end, .. } = &mut element.kind {
                     let external = |endpoint: ArrowEndpoint| {
-                        endpoint.binding().is_some_and(|id| !ids.contains(&id))
+                        endpoint.binding().is_some_and(|id| !seen.contains(&id))
                     };
                     if external(*start) || external(*end) {
                         let route = store.arrow_route_for(*id, *start, *end)?;
@@ -997,6 +1116,16 @@ impl Session {
         for mut element in elements {
             element.id = remap[&element.id];
             match &mut element.kind {
+                ElementKind::Frame { bounds, members } => {
+                    *bounds = offset_rect(*bounds, dx, dy);
+                    if !valid_frame_bounds(*bounds) {
+                        return Err("invalid_geometry");
+                    }
+                    *members = members
+                        .iter()
+                        .filter_map(|id| remap.get(id).copied())
+                        .collect();
+                }
                 ElementKind::Image { bounds, data } => {
                     *bounds = offset_rect(*bounds, dx, dy);
                     if !lineto_doc::valid_image_bounds(*bounds, data) {
@@ -1031,12 +1160,17 @@ impl Session {
                     }
                 }
             }
-            element.name = next.next_name(element.type_name());
+            if !matches!(element.kind, ElementKind::Frame { .. }) {
+                element.name = next.next_name(element.type_name());
+            }
             element.z = 0;
             ids.push(element.id);
             next.add(element);
         }
         let store = next.elements();
+        if !store.valid_frames() {
+            return Err("invalid_frame_members");
+        }
         for id in &ids {
             if let Some(ElementKind::Arrow { start, end, .. }) = store.get(*id).map(|e| &e.kind)
                 && !store.valid_arrow_structure(*start, *end)
@@ -1110,6 +1244,54 @@ impl Session {
 }
 
 /// 把矩形整体平移给定距离。
+fn valid_frame_bounds(bounds: lineto_geom::Rect) -> bool {
+    bounds.width().is_finite()
+        && bounds.height().is_finite()
+        && bounds.width() > 0.0
+        && bounds.height() > 0.0
+}
+
+fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) {
+    let store = doc.elements();
+    let frames: Vec<_> = store
+        .iter_rev()
+        .filter_map(|element| match element.kind {
+            ElementKind::Frame { bounds, .. } => Some((element.id, bounds)),
+            _ => None,
+        })
+        .collect();
+    if frames.is_empty() {
+        return;
+    }
+    let updates: Vec<_> = store
+        .iter()
+        .filter_map(|element| {
+            let affected = moved.contains(&element.id)
+                || matches!(element.kind,
+            ElementKind::Arrow { start, end, .. } if [start, end].iter()
+                .any(|endpoint| endpoint.binding().is_some_and(|id| moved.contains(&id))));
+            if !affected || matches!(element.kind, ElementKind::Frame { .. }) {
+                return None;
+            }
+            let bounds = store.content_bounds(element)?;
+            if store
+                .frame_of(element.id)
+                .is_some_and(|(id, frame)| moved.contains(&id) || frame.intersects(bounds))
+            {
+                return None;
+            }
+            let owner = frames
+                .iter()
+                .find(|(_, frame)| frame.contains_rect(bounds))
+                .map(|(id, _)| *id);
+            Some((element.id, owner))
+        })
+        .collect();
+    for (id, owner) in updates {
+        doc.elements_mut().set_frame_owner(id, owner);
+    }
+}
+
 fn offset_rect(bounds: lineto_geom::Rect, dx: f64, dy: f64) -> lineto_geom::Rect {
     lineto_geom::Rect::new(
         bounds.min_x + dx,

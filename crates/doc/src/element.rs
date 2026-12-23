@@ -286,6 +286,10 @@ impl ArrowEndpoint {
 /// 一套端点模型同时覆盖自由、单端绑定与双端绑定箭头。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementKind {
+    Frame {
+        bounds: Rect,
+        members: Vec<ElementId>,
+    },
     Image {
         bounds: Rect,
         data: std::sync::Arc<crate::RasterImage>,
@@ -315,14 +319,14 @@ impl ElementKind {
     pub fn text_runs(&self) -> &[TextRun] {
         match self {
             Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => text_runs,
-            Self::Arrow { .. } | Self::Stroke { .. } | Self::Image { .. } => &[],
+            _ => &[],
         }
     }
 
     pub fn text_runs_mut(&mut self) -> Option<&mut Vec<TextRun>> {
         match self {
             Self::Shape { text_runs, .. } | Self::Text { text_runs, .. } => Some(text_runs),
-            Self::Arrow { .. } | Self::Stroke { .. } | Self::Image { .. } => None,
+            _ => None,
         }
     }
 }
@@ -348,6 +352,7 @@ impl Element {
             ElementKind::Arrow { .. } => "箭头",
             ElementKind::Stroke { .. } => "笔迹",
             ElementKind::Image { .. } => "图像",
+            ElementKind::Frame { .. } => "画框",
         }
     }
 
@@ -364,7 +369,8 @@ impl Element {
         match &self.kind {
             ElementKind::Shape { bounds, .. }
             | ElementKind::Text { bounds, .. }
-            | ElementKind::Image { bounds, .. } => *bounds,
+            | ElementKind::Image { bounds, .. }
+            | ElementKind::Frame { bounds, .. } => *bounds,
             ElementKind::Stroke { points } => points
                 .iter()
                 .map(|&p| Rect::from_points(p, p))

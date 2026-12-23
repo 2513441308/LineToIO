@@ -29,7 +29,7 @@ impl PropertyContext {
             Tool::Connect => Self::NewArrow,
             Tool::Text => Self::NewText,
             Tool::Pen => Self::NewStroke,
-            Tool::SmartPen => Self::None,
+            Tool::SmartPen | Tool::Frame => Self::None,
             Tool::Eraser => Self::Eraser,
             Tool::Select => session
                 .selection()
@@ -45,7 +45,9 @@ impl PropertyContext {
                             ElementKind::Arrow { .. } => PropertyKind::Arrow,
                             ElementKind::Text { .. } => PropertyKind::Text,
                             ElementKind::Stroke { .. } => PropertyKind::Stroke,
-                            ElementKind::Image { .. } => return Self::None,
+                            ElementKind::Image { .. } | ElementKind::Frame { .. } => {
+                                return Self::None;
+                            }
                         },
                     )
                 }),

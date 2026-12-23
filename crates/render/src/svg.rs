@@ -89,8 +89,43 @@ impl Scene {
         let b = display.bounds.unwrap_or_default();
         let mut pad = 18_f64;
         let mut out = String::new();
-        for item in &display.items {
+        for (index, (item, clip)) in display.items.iter().zip(&display.clips).enumerate() {
+            if let Some(b) = clip {
+                writeln!(
+                    out,
+                    r#"<defs><clipPath id="frame-{index}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath></defs><g clip-path="url(#frame-{index})">"#,
+                    b.min_x,
+                    b.min_y,
+                    b.width(),
+                    b.height()
+                )?;
+            }
             let s = match item {
+                DisplayItem::Frame {
+                    bounds: b, name, ..
+                } => {
+                    writeln!(
+                        out,
+                        r##"<rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="#8b7560"/>"##,
+                        b.min_x,
+                        b.min_y,
+                        b.width(),
+                        b.height()
+                    )?;
+                    let title = Rect::new(b.min_x, b.min_y - 22.0, b.max_x, b.min_y);
+                    label(
+                        &mut out,
+                        title,
+                        name,
+                        &Style {
+                            text_align: TextAlign::Left,
+                            font_size: 14.0,
+                            ..Style::default()
+                        },
+                    )?;
+                    pad = pad.max(24.0);
+                    continue;
+                }
                 DisplayItem::Image { bounds, data, .. } => {
                     let source = data
                         .source()
@@ -106,6 +141,9 @@ impl Scene {
                         bounds.height(),
                         source
                     )?;
+                    if clip.is_some() {
+                        writeln!(out, "</g>")?;
+                    }
                     continue;
                 }
                 DisplayItem::Shape(v) => &v.style,
@@ -116,7 +154,9 @@ impl Scene {
             pad = pad.max(f64::from(w));
             let stroke = format!(r#"{} stroke-width="{w}""#, color("stroke", s.stroke));
             match item {
-                DisplayItem::Image { .. } => unreachable!("image already emitted"),
+                DisplayItem::Frame { .. } | DisplayItem::Image { .. } => {
+                    unreachable!("already emitted")
+                }
                 DisplayItem::Shape(v) => {
                     let b = v.bounds;
                     let c = b.center();
@@ -206,6 +246,9 @@ impl Scene {
                 }
             }
             writeln!(out, "</g>")?;
+            if clip.is_some() {
+                writeln!(out, "</g>")?;
+            }
         }
         Ok(format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><desc>验证样本，字体由查看器替代，富文本和笔刷效果为近似显示。</desc>

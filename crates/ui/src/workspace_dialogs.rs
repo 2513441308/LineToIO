@@ -22,6 +22,7 @@ pub(super) enum Action {
     Save,
     SaveAs,
     InsertImage,
+    RenameFrame,
 }
 #[derive(Clone, Copy)]
 struct Shortcut {
@@ -274,6 +275,20 @@ const OTHER_ENTRIES: &[Entry] = &[
     },
     HISTORY[1].entry,
     Entry {
+        action: Action::Tool(Tool::Frame),
+        label: "画框工具",
+        icon: Icon::Frame,
+        group: "工具",
+        keywords: "frame 框 分组",
+    },
+    Entry {
+        action: Action::RenameFrame,
+        label: "重命名画框",
+        icon: Icon::Frame,
+        group: "编辑",
+        keywords: "frame rename 改名",
+    },
+    Entry {
         action: Action::Delete,
         label: "删除所选对象",
         icon: Icon::Delete,
@@ -332,16 +347,29 @@ impl Action {
             }
             Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
             Self::InsertImage => cfg!(windows) && !editing,
+            Self::RenameFrame => !editing && selected_frame(session).is_some(),
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }
     }
 }
+fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
+    let [id] = session.selection().ids() else {
+        return None;
+    };
+    session
+        .doc()
+        .elements()
+        .get(*id)
+        .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Dialog {
     Commands,
     Help,
     Settings,
+    RenameFrame(lineto_doc::ElementId),
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -351,8 +379,20 @@ pub(super) struct WorkspaceDialogs {
     focus: bool,
     restore: Option<egui::Id>,
     composing: bool,
+    frame_rename: Option<(lineto_doc::ElementId, String)>,
 }
 impl WorkspaceDialogs {
+    pub fn open_frame_name(&mut self, ctx: &egui::Context, session: &Session) {
+        if let Some(frame) = selected_frame(session) {
+            self.open(ctx, Dialog::RenameFrame(frame.id), None);
+            self.query = frame.display_name().into();
+        }
+    }
+
+    pub fn take_frame_rename(&mut self) -> Option<(lineto_doc::ElementId, String)> {
+        self.frame_rename.take()
+    }
+
     pub fn is_open(&self) -> bool {
         self.active.is_some()
     }
@@ -369,6 +409,7 @@ impl WorkspaceDialogs {
         self.active = None;
         ctx.memory_mut(|m| {
             m.surrender_focus(egui::Id::new("workspace_command_query"));
+            m.surrender_focus(egui::Id::new("workspace_frame_name"));
         });
     }
     pub fn restore_focus(&mut self, ctx: &egui::Context, editing: bool) {
@@ -428,6 +469,7 @@ impl WorkspaceDialogs {
             Dialog::Settings => (screen.height() - 64.0).clamp(220.0, 460.0),
             Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
+            Dialog::RenameFrame(_) => 112.0,
         }
         .min(screen.height() - margins.y - spacing.sm * 2.0);
         let outer = egui::vec2(width, height) + margins;
@@ -444,6 +486,39 @@ impl WorkspaceDialogs {
             ui.set_width(width);
             ui.set_height(height);
             match dialog {
+                Dialog::RenameFrame(id) => {
+                    ui.heading("重命名画框");
+                    let edit = ui.add_sized(
+                        [width, ui_style::CONTROL_HEIGHT],
+                        egui::TextEdit::singleline(&mut self.query)
+                            .id(egui::Id::new("workspace_frame_name"))
+                            .char_limit(120)
+                            .return_key(None)
+                            .hint_text("画框名称"),
+                    );
+                    if self.focus {
+                        edit.request_focus();
+                        self.focus = false;
+                    }
+                    ui.horizontal(|ui| {
+                        let accept = ui
+                            .add_enabled_ui(!self.query.trim().is_empty(), |ui| {
+                                ui_style::button(ui, "保存名称", true, egui::vec2(96.0, 32.0))
+                            })
+                            .inner;
+                        let enter = !composing_this_frame
+                            && edit.has_focus()
+                            && ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            });
+                        if !self.query.trim().is_empty() && (accept.clicked() || enter) {
+                            self.frame_rename = Some((id, self.query.trim().to_owned()));
+                            close = true;
+                        }
+                        close |=
+                            ui_style::button(ui, "取消", false, egui::vec2(64.0, 32.0)).clicked();
+                    });
+                }
                 Dialog::Settings => {
                     close = settings.show(ui, height);
                 }

@@ -182,11 +182,77 @@ impl ElementStore {
             self.reindex(i, self.len() - 1);
         }
         self.retain_valid_shared_members();
+        self.set_frame_owner(id, None);
         Some(removed)
     }
 
-    /// 单个元素的实际可见包围盒（含箭头绕行段）。
-    pub fn visible_bounds(&self, element: &Element) -> Option<lineto_geom::Rect> {
+    pub fn frame_of(&self, id: ElementId) -> Option<(ElementId, lineto_geom::Rect)> {
+        self.iter_rev().find_map(|element| match &element.kind {
+            ElementKind::Frame { bounds, members } if members.contains(&id) => {
+                Some((element.id, *bounds))
+            }
+            _ => None,
+        })
+    }
+
+    pub fn frame_clips(&self) -> HashMap<ElementId, lineto_geom::Rect> {
+        self.iter()
+            .filter_map(|element| match &element.kind {
+                ElementKind::Frame { bounds, members } => Some((*bounds, members)),
+                _ => None,
+            })
+            .flat_map(|(bounds, members)| members.iter().map(move |&id| (id, bounds)))
+            .collect()
+    }
+
+    pub fn set_frame_owner(&mut self, id: ElementId, owner: Option<ElementId>) {
+        if let Some(owner) = owner
+            && (!self
+                .get(id)
+                .is_some_and(|element| !matches!(element.kind, ElementKind::Frame { .. }))
+                || !self
+                    .get(owner)
+                    .is_some_and(|element| matches!(element.kind, ElementKind::Frame { .. })))
+        {
+            return;
+        }
+        let previous = self.frame_of(id).map(|(id, _)| id);
+        if previous == owner {
+            return;
+        }
+        if let Some(previous) = previous
+            && let Some(Element {
+                kind: ElementKind::Frame { members, .. },
+                ..
+            }) = self.get_mut(previous)
+        {
+            members.retain(|&member| member != id);
+        }
+        if let Some(owner) = owner
+            && let Some(Element {
+                kind: ElementKind::Frame { members, .. },
+                ..
+            }) = self.get_mut(owner)
+        {
+            members.push(id);
+        }
+    }
+
+    pub fn valid_frames(&self) -> bool {
+        let mut seen = HashSet::new();
+        self.iter().all(|element| match &element.kind {
+            ElementKind::Frame { members, .. } => members.iter().all(|&id| {
+                seen.insert(id)
+                    && self
+                        .get(id)
+                        .is_some_and(|member| !matches!(member.kind, ElementKind::Frame { .. }))
+            }),
+            _ => true,
+        })
+    }
+
+    /// 单个元素裁切前的包围盒（含箭头绕行段）。
+    pub fn content_bounds(&self, element: &Element) -> Option<lineto_geom::Rect> {
         match element.kind {
             crate::ElementKind::Arrow { start, end, .. } => self
                 .arrow_route_for(element.id, start, end)?
@@ -197,11 +263,24 @@ impl ElementStore {
         }
     }
 
+    pub fn visible_bounds(&self, element: &Element) -> Option<lineto_geom::Rect> {
+        let bounds = self.content_bounds(element)?;
+        match self.frame_of(element.id) {
+            Some((_, clip)) => bounds.intersection(clip),
+            None => Some(bounds),
+        }
+    }
+
     /// 所有元素的包围盒，空集合返回 `None`。
     pub fn bounds(&self) -> Option<lineto_geom::Rect> {
-        let mut bounds = self
-            .iter()
-            .filter_map(|element| self.visible_bounds(element));
+        let clips = self.frame_clips();
+        let mut bounds = self.iter().filter_map(|element| {
+            let bounds = self.content_bounds(element)?;
+            match clips.get(&element.id) {
+                Some(clip) => bounds.intersection(*clip),
+                None => Some(bounds),
+            }
+        });
         let first = bounds.next()?;
         Some(bounds.fold(first, |acc, rect| acc.union(rect)))
     }

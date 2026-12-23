@@ -101,7 +101,16 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         }
     }
     let has_images = !images.is_empty();
-    out.push_str(if has_images {
+    if !doc.elements().valid_frames() {
+        return Err(invalid("画框成员关系无效"));
+    }
+    let has_frames = doc
+        .elements()
+        .iter()
+        .any(|e| matches!(e.kind, ElementKind::Frame { .. }));
+    out.push_str(if has_frames {
+        "7"
+    } else if has_images {
         "6"
     } else if has_brush_style {
         "5"
@@ -157,6 +166,18 @@ fn write_element(
     write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
+        ElementKind::Frame { bounds, members } => {
+            out.push_str("{\"frame\":{\"bounds\":");
+            write_rect(out, *bounds)?;
+            out.push_str(",\"members\":[");
+            for (index, id) in members.iter().enumerate() {
+                if index != 0 {
+                    out.push(',');
+                }
+                out.push_str(&id.0.to_string());
+            }
+            out.push_str("]}}");
+        }
         ElementKind::Image { bounds, data } => {
             if !lineto_doc::valid_image_bounds(*bounds, data) {
                 return Err(invalid("图像边界或长宽比无效"));
@@ -562,6 +583,12 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
         doc.reserve_ids_above(element.id);
         doc.add(element);
     }
+    if !doc.elements().valid_frames() {
+        return Err(fail(
+            FailureKind::Element,
+            invalid("画框成员不存在、重复或包含画框"),
+        ));
+    }
     for element in doc.elements().iter() {
         if let ElementKind::Arrow { start, end, .. } = element.kind {
             for endpoint in [start, end] {
@@ -611,7 +638,40 @@ fn read_element<'a>(
         Some(Value::Bool(locked)) if version >= 4 => *locked,
         _ => return Err(invalid("locked 必须是版本 4 的布尔值")),
     };
-    let kind = if let Some(image) = kind_obj.get("image") {
+    let kind = if let Some(frame) = kind_obj.get("frame") {
+        if version < 7 {
+            return Err(invalid("画框需要版本 7 或更高"));
+        }
+        let obj = frame
+            .as_object()
+            .ok_or_else(|| invalid("frame 必须是对象"))?;
+        let bounds = read_rect(
+            obj.get("bounds")
+                .ok_or_else(|| invalid("frame 缺少 bounds"))?,
+        )?;
+        if bounds.width() <= 0.0
+            || bounds.height() <= 0.0
+            || !bounds.width().is_finite()
+            || !bounds.height().is_finite()
+        {
+            return Err(invalid("画框边界无效"));
+        }
+        let members = obj
+            .get("members")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("frame 缺少 members 数组"))?;
+        let members = members
+            .iter()
+            .map(|value| match value {
+                Value::Number(value) => value
+                    .parse()
+                    .map(ElementId)
+                    .map_err(|_| invalid("画框成员编号无效")),
+                _ => Err(invalid("画框成员编号无效")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ElementKind::Frame { bounds, members }
+    } else if let Some(image) = kind_obj.get("image") {
         if version < 6 {
             return Err(invalid("图像需要版本 6 或更高"));
         }
