@@ -28,7 +28,8 @@
 | `proposals/` | `2026-12-17-intent-confirmation.md` 需求确认单 | 部分确认，D1–D6 待答 |
 | `proposals/` | `2026-12-18-drawing-capabilities.md` | 模块地图已确认 |
 | `proposals/` | `2026-12-18-ui-consistency.md` UI 统一及渐进字体规范 | 已确认，原生交互待验 |
-| `proposals/` | `2026-12-18-ai-drawing.md` 智能绘图模式 | 草稿，暂缓实施 |
+| `proposals/` | [`2026-12-18-ai-drawing.md`](proposals/2026-12-18-ai-drawing.md) 旧智能绘图草案 | 已并入画布工具扩展草案 |
+| `proposals/` | [`2026-12-23-canvas-tools.md`](proposals/2026-12-23-canvas-tools.md) 画布工具扩展草案 | 草稿，首版细节待评审 |
 | `proposals/` | `2026-12-18-shape-style.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-18-shape-transform.md` | 规格已确认，实施计划待审 |
 | `proposals/` | `2026-12-18-text-editing.md` | 规格已确认，实施计划待审 |

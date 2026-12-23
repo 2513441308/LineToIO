@@ -15,7 +15,8 @@
   - `2026-12-18-desktop-verification.md` 模块规格（已确认，未实施）
 
   - `2026-12-18-ui-consistency.md` UI 统一与渐进字体规范（已确认，自动验证通过）
-  - `2026-12-18-ai-drawing.md` 智能绘图模式（草稿，暂缓实施）
+  - [画布工具扩展草案](2026-12-23-canvas-tools.md) 图像、画框、网页、智能画笔与 Mermaid（草稿，首版细节待评审）
+  - [旧智能绘图草案](2026-12-18-ai-drawing.md)（已并入画布工具扩展草案）
   - `2026-12-19-ui-foundation-stage.md` UI 基础层改造当前阶段（已确认，实施中）
   - `2026-12-20-bold-overlap-and-layout-alert-loop.md` 粗体重叠与布局告警循环修复（已被追补草案部分替代）
   - `2026-12-20-bold-and-overflow-followup.md` 粗体防重叠与文字溢出处理（已确认，已完成，release 目视待验）
