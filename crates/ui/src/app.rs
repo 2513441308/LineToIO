@@ -808,7 +808,6 @@ impl LineToIoApp {
     }
 
     fn history_controls(&mut self, ctx: &egui::Context, screen: Rect, left: f32) -> Rect {
-        use crate::ui_icons::Icon;
         let mut action = None;
         let enabled = self.pending_document_change.is_none() && !self.dialogs.is_open();
         let history = egui::Area::new(egui::Id::new("history_controls"))
@@ -818,20 +817,13 @@ impl LineToIoApp {
                 self.island_frame().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.horizontal(|ui| {
-                        for (id, icon, label, value) in [
-                            ("workspace_undo", Icon::Undo, "撤销 · Ctrl+Z", Action::Undo),
-                            (
-                                "workspace_redo",
-                                Icon::Redo,
-                                "重做 · Ctrl+Shift+Z",
-                                Action::Redo,
-                            ),
-                        ] {
+                        for item in &workspace_dialogs::HISTORY {
+                            let value = item.entry.action;
                             if crate::ui_style::icon_button(
                                 ui,
-                                id,
-                                icon,
-                                label,
+                                item.id,
+                                item.entry.icon,
+                                &item.tooltip(),
                                 enabled
                                     && value
                                         .enabled(&self.session, self.canvas.text_editor.is_open()),
@@ -1187,27 +1179,25 @@ impl LineToIoApp {
             {
                 self.execute_action(&ctx, Action::Tool(tool));
             }
-            ctx.input(|i| {
-                let delete =
-                    Action::Delete.shortcut_pressed(i) || i.key_pressed(egui::Key::Backspace);
-                let undo = Action::Undo.shortcut_pressed(i);
-                let redo = Action::Redo.shortcut_pressed(i)
-                    || (i.modifiers.command && i.key_pressed(egui::Key::Y));
-                let context_changes = delete || undo || redo;
-                if context_changes {
+            let (history, delete) = ctx.input(|i| {
+                (
+                    workspace_dialogs::history_shortcut(i),
+                    Action::Delete.shortcut_pressed(i) || i.key_pressed(egui::Key::Backspace),
+                )
+            });
+            if let Some(action) = history {
+                // 空历史的按键仍会中断拖动，禁用的按钮则不会收到点击。
+                if !action.enabled(&self.session, false) {
                     self.canvas.cancel_drag_drafts();
                 }
-                if undo {
-                    self.session.undo();
-                } else if redo {
-                    self.session.redo();
-                }
-                if delete {
-                    self.session.execute(lineto_engine::Command::Delete {
-                        ids: self.session.selection().ids().to_vec(),
-                    });
-                }
-            });
+                self.execute_action(&ctx, action);
+            }
+            if delete {
+                self.canvas.cancel_drag_drafts();
+                self.session.execute(lineto_engine::Command::Delete {
+                    ids: self.session.selection().ids().to_vec(),
+                });
+            }
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
             let mut chord = self.paste_chord;
             let (

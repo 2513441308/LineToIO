@@ -4,7 +4,7 @@ use crate::{toolbar::Tool, ui_icons::Icon, ui_style};
 use lineto_doc::ShapeKind;
 use lineto_engine::Session;
 use lineto_io::settings::ToolKeys;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Tool(Tool),
     Undo,
@@ -22,6 +22,7 @@ pub(super) enum Action {
     Save,
     SaveAs,
 }
+#[derive(Clone, Copy)]
 struct Shortcut {
     key: egui::Key,
     modifiers: egui::Modifiers,
@@ -40,12 +41,12 @@ impl Action {
                 Modifiers::COMMAND.plus(Modifiers::SHIFT),
                 "Ctrl+Shift+S",
             ),
-            Self::Undo => (Key::Z, Modifiers::COMMAND, "Ctrl+Z"),
-            Self::Redo => (
-                Key::Z,
-                Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                "Ctrl+Shift+Z",
-            ),
+            Self::Undo | Self::Redo => {
+                return HISTORY
+                    .iter()
+                    .find(|item| item.entry.action == self)
+                    .map(|item| item.shortcut);
+            }
             Self::Delete => (Key::Delete, Modifiers::NONE, "Delete"),
             Self::Commands => (Key::K, Modifiers::COMMAND, "Ctrl+K"),
             _ => return None,
@@ -87,6 +88,7 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Entry {
     pub action: Action,
     pub label: &'static str,
@@ -94,6 +96,69 @@ pub(super) struct Entry {
     group: &'static str,
     keywords: &'static str,
 }
+/// 按表顺序处理同帧按键，撤销优先。别名沿用旧版对 Shift 的宽松处理。
+pub(super) struct HistoryAction {
+    pub id: &'static str,
+    pub entry: Entry,
+    shortcut: Shortcut,
+    command_alias: Option<egui::Key>,
+}
+
+pub(super) const HISTORY: [HistoryAction; 2] = [
+    HistoryAction {
+        id: "workspace_undo",
+        entry: Entry {
+            action: Action::Undo,
+            label: "撤销",
+            icon: Icon::Undo,
+            group: "编辑",
+            keywords: "undo",
+        },
+        shortcut: Shortcut {
+            key: egui::Key::Z,
+            modifiers: egui::Modifiers::COMMAND,
+            text: "Ctrl+Z",
+        },
+        command_alias: None,
+    },
+    HistoryAction {
+        id: "workspace_redo",
+        entry: Entry {
+            action: Action::Redo,
+            label: "重做",
+            icon: Icon::Redo,
+            group: "编辑",
+            keywords: "redo",
+        },
+        shortcut: Shortcut {
+            key: egui::Key::Z,
+            modifiers: egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+            text: "Ctrl+Shift+Z",
+        },
+        command_alias: Some(egui::Key::Y),
+    },
+];
+
+impl HistoryAction {
+    fn help_row(&self) -> (Icon, &'static str, &'static str) {
+        (self.entry.icon, self.entry.label, self.shortcut.text)
+    }
+    pub fn tooltip(&self) -> String {
+        format!("{} · {}", self.entry.label, self.shortcut.text)
+    }
+}
+
+pub(super) fn history_shortcut(input: &egui::InputState) -> Option<Action> {
+    HISTORY
+        .iter()
+        .find(|item| {
+            item.entry.action.shortcut_pressed(input)
+                || (input.modifiers.command
+                    && item.command_alias.is_some_and(|key| input.key_pressed(key)))
+        })
+        .map(|item| item.entry.action)
+}
+
 const ENTRIES: &[Entry] = &[
     Entry {
         action: Action::Tool(Tool::Select),
@@ -207,20 +272,8 @@ const ENTRIES: &[Entry] = &[
         group: "文件",
         keywords: "save as 另存为 导出",
     },
-    Entry {
-        action: Action::Undo,
-        label: "撤销",
-        icon: Icon::Undo,
-        group: "编辑",
-        keywords: "undo",
-    },
-    Entry {
-        action: Action::Redo,
-        label: "重做",
-        icon: Icon::Redo,
-        group: "编辑",
-        keywords: "redo",
-    },
+    HISTORY[0].entry,
+    HISTORY[1].entry,
     Entry {
         action: Action::Delete,
         label: "删除所选对象",
@@ -470,16 +523,8 @@ impl WorkspaceDialogs {
                                 (Icon::Close, "取消草稿", "Escape"),
                                 (Icon::View, "平移画布", "中键 / 空格拖动"),
                                 (Icon::ZoomIn, "缩放画布", "滚轮"),
-                                (
-                                    Icon::Undo,
-                                    "撤销",
-                                    Action::Undo.shortcut_text().unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Redo,
-                                    "重做",
-                                    Action::Redo.shortcut_text().unwrap_or(""),
-                                ),
+                                HISTORY[0].help_row(),
+                                HISTORY[1].help_row(),
                                 (
                                     Icon::Search,
                                     "命令查找",

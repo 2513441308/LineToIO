@@ -108,17 +108,14 @@ pub(super) fn bottom_pen(
         );
     });
     bottom_group(ui, 100.0, "不透明度", |ui| {
-        let mut alpha = u16::from(style.stroke[3]) * 100 / 255;
         ui.spacing_mut().slider_width = 48.0;
-        if ui
-            .add_sized(
+        edit_opacity(&mut style.stroke[3], |alpha| {
+            ui.add_sized(
                 [ui.available_width(), ui_style::CONTROL_HEIGHT],
-                egui::Slider::new(&mut alpha, 0..=100).suffix("%"),
+                egui::Slider::new(alpha, 0..=100).suffix("%"),
             )
             .changed()
-        {
-            style.stroke[3] = (alpha * 255 / 100) as u8;
-        }
+        });
         if style.brush.kind != BrushKind::Laser {
             bottom_advanced(ui, style, shortcuts, placement);
         }
@@ -266,9 +263,34 @@ fn width_controls(ui: &mut egui::Ui, style: &mut Style, shortcuts: &ShortcutPres
 }
 
 fn opacity(ui: &mut egui::Ui, style: &mut Style) {
-    let mut alpha = u16::from(style.stroke[3]) * 100 / 255;
-    if percent_slider(ui, "不透明度", &mut alpha).changed() {
-        style.stroke[3] = (alpha * 255 / 100) as u8;
+    edit_opacity(&mut style.stroke[3], |alpha| {
+        percent_slider(ui, "不透明度", alpha).changed()
+    });
+}
+
+// 未操作时不将显示百分比写回，避免整数截断改变原始透明度。
+fn edit_opacity(byte: &mut u8, edit: impl FnOnce(&mut u16) -> bool) {
+    let mut percent = u16::from(*byte) * 100 / 255;
+    if edit(&mut percent) {
+        *byte = (percent.min(100) * 255 / 100) as u8;
+    }
+}
+
+#[test]
+fn opacity_preserves_bytes_until_edited() {
+    for original in 0..=255u8 {
+        let mut byte = original;
+        edit_opacity(&mut byte, |_| false);
+        assert_eq!(byte, original);
+    }
+    for (percent, expected) in [(0, 0), (1, 2), (50, 127), (99, 252), (100, 255)] {
+        let mut byte = 127;
+        edit_opacity(&mut byte, |shown| {
+            assert_eq!(*shown, 49);
+            *shown = percent;
+            true
+        });
+        assert_eq!(byte, expected);
     }
 }
 
@@ -373,9 +395,12 @@ fn kind_picker(
     let screen = ui.ctx().content_rect();
     let frame = ui_style::menu_frame();
     let gap = theme.spacing.sm;
-    let candidates = &PEN_KINDS[..if allow_laser { 5 } else { 4 }];
+    let candidates = PEN_KINDS
+        .iter()
+        .filter(|(kind, _)| allow_laser || *kind != BrushKind::Laser);
     let side_align = if screen.bottom() - response.rect.top()
-        >= ui_style::CONTROL_HEIGHT * candidates.len() as f32 + frame.total_margin().sum().y
+        >= ui_style::CONTROL_HEIGHT * candidates.clone().count() as f32
+            + frame.total_margin().sum().y
     {
         egui::RectAlign::RIGHT_START
     } else {
