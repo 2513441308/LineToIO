@@ -1396,6 +1396,8 @@ impl LineToIoApp {
         self.canvas.text_input_blocked = editing;
         let picker = crate::style_editor::font_popup_id();
         let was_open = egui::Popup::is_id_open(&ctx, picker);
+        let brush_picker = crate::style_editor::brush_popup_id();
+        let brush_was_open = egui::Popup::is_id_open(&ctx, brush_picker);
         if was_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             egui::Popup::close_id(&ctx, picker);
         }
@@ -1424,8 +1426,11 @@ impl LineToIoApp {
         let panel = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")));
         controls.panel = panel.unwrap_or(Rect::NOTHING);
         self.canvas.controls = controls;
-        self.canvas.overlay_input_blocked =
-            picker_open || self.pending_document_change.is_some() || self.dialogs.is_open();
+        self.canvas.overlay_input_blocked = picker_open
+            || brush_was_open
+            || egui::Popup::is_id_open(&ctx, brush_picker)
+            || self.pending_document_change.is_some()
+            || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if !editing
             && self.canvas.confirm_tool_style_on_blank

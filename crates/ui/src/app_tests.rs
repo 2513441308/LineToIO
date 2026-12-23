@@ -1152,16 +1152,11 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
             _ => None,
         })
         .collect();
-    for label in [
-        "笔迹颜色",
-        "笔宽",
-        "圆珠笔",
-        "钢笔",
-        "荧光笔",
-        "蜡笔",
-        "激光笔",
-    ] {
+    for label in ["笔迹颜色", "笔宽", "圆珠笔"] {
         assert!(labels.contains(&label), "画笔设置缺少 {label}: {labels:?}");
+    }
+    for label in ["钢笔", "荧光笔", "蜡笔", "激光笔"] {
+        assert!(!labels.contains(&label), "笔型选项应在小卡片里：{label}");
     }
     assert!(
         !labels
@@ -1190,26 +1185,6 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
             .iter()
             .any(|label| label.contains("property_panel actual"))
     );
-    output.drop_without_applying_deltas();
-    let panel_point = app.canvas.controls.panel.center();
-    frame(
-        &mut app,
-        vec![
-            Event::PointerMoved(panel_point),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -108.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-    )
-    .drop_without_applying_deltas();
-    for _ in 0..12 {
-        frame(&mut app, vec![]).drop_without_applying_deltas();
-    }
-    let mut output = frame(&mut app, vec![]);
-    output.textures_delta.clear();
     let coarse = output
         .shapes
         .iter()
@@ -1312,10 +1287,45 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
     assert!(app.session.doc().elements().get(locked).is_none());
 
     key(&mut app, Key::P);
-    let crayon = workspace_label(&ctx, &mut app, "蜡笔");
-    workspace_click(&ctx, &mut app, crayon);
+    let visible_label = |app: &mut LineToIoApp, name| {
+        let mut output = frame(app, vec![]);
+        output.textures_delta.clear();
+        let found = output.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                let pos = t.pos + t.galley.rect.center().to_vec2();
+                item.clip_rect.contains(pos).then_some(pos)
+            }
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        found
+    };
+    let picker = visible_label(&mut app, "圆珠笔").ok_or("笔型入口不可见")?;
+    gesture(&mut app, picker, picker);
+    let popup = crate::style_editor::brush_popup_id();
+    assert!(egui::Popup::is_id_open(&ctx, popup));
+    for name in ["钢笔", "荧光笔", "蜡笔", "激光笔"] {
+        let pos = visible_label(&mut app, name).ok_or("笔型选项不可见")?;
+        assert!(pos.x > app.canvas.controls.panel.right() && pos.x < 640.0);
+        assert!((0.0..400.0).contains(&pos.y));
+    }
+    let before = app.session.doc_version();
+    let blank = pos2(540.0, 198.0);
+    gesture(&mut app, blank, blank);
+    assert!(!egui::Popup::is_id_open(&ctx, popup));
+    assert_eq!(
+        app.session.doc_version(),
+        before,
+        "点空白关小卡片时不应落笔"
+    );
+    gesture(&mut app, picker, picker);
+    let crayon = visible_label(&mut app, "蜡笔").ok_or("蜡笔选项不可见")?;
+    gesture(&mut app, crayon, crayon);
+    assert!(!egui::Popup::is_id_open(&ctx, popup));
     let brush_style = app.canvas.new_style.clone();
     assert_eq!(brush_style.brush.kind, lineto_doc::BrushKind::Crayon);
+    assert!(visible_label(&mut app, "荧光笔").is_none());
+    assert!(visible_label(&mut app, "蜡笔").is_some());
     gesture(&mut app, pos2(360.0, 310.0), pos2(520.0, 310.0));
     let path = app_temp_save_path("crayon-ink");
     lineto_io::save(&path, app.session.doc())?;

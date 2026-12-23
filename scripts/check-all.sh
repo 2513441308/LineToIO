@@ -71,6 +71,8 @@ if [ "$FULL" -eq 0 ] && [ "$ALL" -eq 0 ] && [ "${#RUST_FILES[@]}" -gt 0 ]; then
     exit 1
   fi
   if [ -n "$packages" ]; then
+    # Windows Python 的标准输出可能使用 CRLF，Cargo 包名只保留正文。
+    packages=${packages//$'\r'/}
     mapfile -t AFFECTED_LIST <<< "$packages"
   fi
 fi

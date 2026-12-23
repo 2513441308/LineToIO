@@ -59,6 +59,14 @@ pub(crate) fn samples(points: &[Point], brush: BrushStyle, mut emit: impl FnMut(
             emit(b, factor(pressure));
             break;
         };
+        // 折返处保留实际笔尖位置，避免后续采样把已画出的端头往回拉。
+        if brush.kind == BrushKind::Highlighter
+            && (b.x - a.x) * (next.x - b.x) + (b.y - a.y) * (next.y - b.y)
+                < -0.8 * length * b.distance(next)
+        {
+            emit(b, factor(pressure));
+            continue;
+        }
         let reach = (length.min(b.distance(next)) * (0.45 * smooth).min(0.49)).min(3.0 * smooth);
         if reach == 0.0 {
             emit(b, factor(pressure));
@@ -102,6 +110,29 @@ pub(crate) fn paint(
     zoom: f32,
     opacity: f32,
 ) {
+    paint_at(painter, points, screen, style, zoom, opacity, 0.0);
+}
+
+pub(crate) fn paint_laser_trail(
+    painter: &Painter,
+    points: &[Point],
+    screen: impl Fn(&Point) -> Pos2,
+    style: &Style,
+    zoom: f32,
+    progress: f32,
+) {
+    paint_at(painter, points, screen, style, zoom, 1.0, progress);
+}
+
+fn paint_at(
+    painter: &Painter,
+    points: &[Point],
+    screen: impl Fn(&Point) -> Pos2,
+    style: &Style,
+    zoom: f32,
+    opacity: f32,
+    laser_progress: f32,
+) {
     let width = (style.stroke_width * zoom).clamp(0.5, 512.0);
     let ink = color(style.stroke).gamma_multiply(opacity);
     let pixel = painter.pixels_per_point().recip();
@@ -129,6 +160,11 @@ pub(crate) fn paint(
     });
     if path.len() < 2 {
         if let Some(pos) = previous {
+            let ink = if style.brush.kind == BrushKind::Laser {
+                ink.gamma_multiply((1.0 - laser_progress).powi(2))
+            } else {
+                ink
+            };
             painter.circle_filled(pos, width * 0.5, ink);
         }
         return;
@@ -143,19 +179,11 @@ pub(crate) fn paint(
     }
     match style.brush.kind {
         BrushKind::Laser => {
-            if opacity > 0.0 {
-                let line: Vec<_> = path.iter().map(|p| p.0).collect();
-                painter.add(egui::Shape::line(
-                    line.clone(),
-                    egui::Stroke::new(width + 5.0, ink.gamma_multiply(0.22)),
-                ));
-                painter.add(egui::Shape::line(line, egui::Stroke::new(width, ink)));
-            }
+            paint_laser(painter, &path, width, ink, laser_progress);
             return;
         }
         BrushKind::Highlighter => {
-            let line = path.iter().map(|p| p.0).collect();
-            painter.add(egui::Shape::line(line, egui::Stroke::new(width, ink)));
+            paint_highlighter(painter, &path, width, ink);
             return;
         }
         _ => {}
@@ -230,6 +258,81 @@ pub(crate) fn paint(
         direction = outgoing;
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_laser(
+    painter: &Painter,
+    path: &[(Pos2, f32, f32)],
+    width: f32,
+    ink: Color32,
+    progress: f32,
+) {
+    let total = path[path.len() - 1].2;
+    let fade_length = total * 0.65;
+    let tail = (total + fade_length) * progress - fade_length;
+    let head = tail + fade_length;
+    let pixel = painter.pixels_per_point().recip();
+    let mut glow = Mesh::default();
+    let mut core = Mesh::default();
+    let mut add = |pos, normal, distance: f32| {
+        let strength = ((distance - tail) / fade_length).clamp(0.0, 1.0);
+        let color = ink.gamma_multiply(strength);
+        section(
+            &mut glow,
+            pos,
+            normal,
+            width * 0.5 + 2.5,
+            pixel,
+            color.gamma_multiply(0.22),
+        );
+        section(&mut core, pos, normal, width * 0.5, pixel, color);
+    };
+    let mut incoming = (path[1].0 - path[0].0).normalized();
+    for (index, &(pos, _, at)) in path.iter().enumerate() {
+        let next = path.get(index + 1);
+        let outgoing = next.map_or(incoming, |p| (p.0 - pos).normalized());
+        if at >= tail {
+            if incoming.dot(outgoing) < -0.8 {
+                add(pos, incoming.rot90(), at);
+                add(pos, outgoing.rot90(), at);
+            } else {
+                add(pos, (incoming + outgoing).normalized().rot90(), at);
+            }
+        }
+        if let Some(&(end, _, end_at)) = next {
+            // 显式插入渐隐两端，即使整笔只收到首尾两个点也会从起点向前擦除。
+            for cut in [tail, head] {
+                if at < cut && cut < end_at {
+                    add(
+                        pos.lerp(end, (cut - at) / (end_at - at)),
+                        outgoing.rot90(),
+                        cut,
+                    );
+                }
+            }
+        }
+        incoming = outgoing;
+    }
+    painter.add(egui::Shape::mesh(glow));
+    painter.add(egui::Shape::mesh(core));
+}
+
+fn paint_highlighter(painter: &Painter, path: &[(Pos2, f32, f32)], width: f32, ink: Color32) {
+    let stroke = egui::Stroke::new(width, ink);
+    let radius = width * 0.5;
+    let mut line = vec![path[0].0];
+    for triple in path.windows(3) {
+        let [a, b, c] = [triple[0].0, triple[1].0, triple[2].0];
+        line.push(b);
+        // 将回折拆为两条连续线，避免折返点两侧的法线抵消，裁掉笔迹端头。
+        if (b - a).normalized().dot((c - b).normalized()) < -0.8 {
+            painter.add(egui::Shape::line(std::mem::take(&mut line), stroke));
+            painter.circle_filled(b, radius, ink);
+            line.push(b);
+        }
+    }
+    line.push(path[path.len() - 1].0);
+    painter.add(egui::Shape::line(line, stroke));
 }
 
 // 在水平扫描线中成对连接交点，凹形和自交轮廓同样适用。

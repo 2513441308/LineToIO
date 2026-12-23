@@ -27,6 +27,8 @@ pub(crate) fn font_popup_id() -> egui::Id {
     egui::Id::new("property_font_popup")
 }
 
+pub(crate) use brush_controls::popup_id as brush_popup_id;
+
 impl StyleEditor {
     #[cfg(test)]
     pub fn sync(&mut self, session: &Session, new_style: Style) {
@@ -130,6 +132,7 @@ impl StyleEditor {
         if !self.open && !is_editing {
             if self.panel_context.take().is_some() {
                 egui::Popup::close_id(ctx, font_popup_id());
+                egui::Popup::close_id(ctx, brush_popup_id());
             }
             ctx.data_mut(|d| d.remove::<egui::Rect>(rect_id));
             return;
@@ -143,6 +146,7 @@ impl StyleEditor {
         let panel_context = (kind, self.context, target, is_editing);
         if self.panel_context != Some(panel_context) {
             egui::Popup::close_id(ctx, font_popup_id());
+            egui::Popup::close_id(ctx, brush_popup_id());
             self.panel_context = Some(panel_context);
             self.panel_revision = self.panel_revision.wrapping_add(1);
         }

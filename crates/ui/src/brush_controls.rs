@@ -7,6 +7,17 @@ use lineto_io::settings::ShortcutPresets;
 use lineto_theme::Theme;
 
 const PEN_WIDTH: std::ops::RangeInclusive<f32> = 0.5..=32.0;
+const PEN_KINDS: [(BrushKind, &str); 5] = [
+    (BrushKind::Ballpoint, "圆珠笔"),
+    (BrushKind::Fountain, "钢笔"),
+    (BrushKind::Highlighter, "荧光笔"),
+    (BrushKind::Crayon, "蜡笔"),
+    (BrushKind::Laser, "激光笔"),
+];
+
+pub(crate) fn popup_id() -> egui::Id {
+    egui::Id::new("brush_kind_popup")
+}
 
 pub(super) fn pen(
     ui: &mut egui::Ui,
@@ -14,30 +25,15 @@ pub(super) fn pen(
     shortcuts: &ShortcutPresets,
     allow_laser: bool,
 ) {
+    kind_picker(ui, style, allow_laser);
+    ui.add_space(4.0);
     let (preview, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::hover());
-    ui.add_space(8.0);
-    ui_style::section(ui, "笔型");
-    let first = [
-        (BrushKind::Ballpoint, "圆珠笔"),
-        (BrushKind::Fountain, "钢笔"),
-        (BrushKind::Highlighter, "荧光笔"),
-    ];
-    let last = [(BrushKind::Crayon, "蜡笔"), (BrushKind::Laser, "激光笔")];
-    for row in [&first[..], &last[..if allow_laser { 2 } else { 1 }]] {
-        let mut kind = style.brush.kind;
-        options(ui, &mut kind, row);
-        if kind != style.brush.kind {
-            select_kind(style, kind);
-        }
-    }
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
     let laser = style.brush.kind == BrushKind::Laser;
-    ui.add_space(8.0);
-    ui_style::section(ui, "笔宽");
+    slider(ui, "笔宽", &mut style.stroke_width, PEN_WIDTH, " 点");
     if !laser {
         controls::stroke_presets(ui, &mut style.stroke_width, &shortcuts.stroke_widths);
     }
-    slider(ui, "精细调节", &mut style.stroke_width, PEN_WIDTH, " 点");
     ui.add_space(8.0);
     controls::color_row(ui, "笔迹颜色", &mut style.stroke, false, &shortcuts.colors);
     let mut alpha = u16::from(style.stroke[3]) * 100 / 255;
@@ -70,7 +66,89 @@ pub(super) fn pen(
             controls::color_row(ui, "填充色", &mut style.fill, false, &shortcuts.colors);
         }
     }
-    draw_preview(ui, preview, style);
+    ui.painter().rect_filled(
+        preview,
+        6.0,
+        ui_style::color(Theme::light().palette.background),
+    );
+    draw_preview(ui.painter(), preview, style);
+}
+
+fn kind_picker(ui: &mut egui::Ui, style: &mut Style, allow_laser: bool) {
+    let current = style.brush.kind;
+    let label = PEN_KINDS
+        .iter()
+        .find(|(kind, _)| *kind == current)
+        .map_or("圆珠笔", |entry| entry.1);
+    let theme = Theme::light();
+    let response = ui_style::menu_item_with(
+        ui,
+        |painter, center, color| crate::ui_icons::ToolbarIcon::Pen.paint(painter, center, color),
+        label,
+        Some("›"),
+        true,
+        egui::Popup::is_id_open(ui.ctx(), popup_id()),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::ComboBox,
+            ui.is_enabled(),
+            format!("笔型：{label}"),
+        )
+    });
+    let screen = ui.ctx().content_rect();
+    let frame = ui_style::menu_frame();
+    let gap = theme.spacing.sm
+        + ui_style::frame().total_margin().right
+        + ui_style::scroll_bar_width(ui.ctx());
+    let width = (screen.right() - response.rect.right() - gap - frame.total_margin().sum().x)
+        .clamp(1.0, 152.0);
+    let candidates = &PEN_KINDS[..if allow_laser { 5 } else { 4 }];
+    let align = if screen.bottom() - response.rect.top()
+        >= ui_style::CONTROL_HEIGHT * candidates.len() as f32 + frame.total_margin().sum().y
+    {
+        egui::RectAlign::RIGHT_START
+    } else {
+        egui::RectAlign::RIGHT_END
+    };
+    let selection = egui::Popup::from_toggle_button_response(&response)
+        .id(popup_id())
+        .align(align)
+        .align_alternatives(&[])
+        .gap(gap)
+        .frame(frame)
+        .width(width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(width);
+            let mut selected = None;
+            for &(kind, label) in candidates {
+                let mut sample = Style::default();
+                select_kind(&mut sample, kind);
+                let row = ui_style::menu_item_with(
+                    ui,
+                    |painter, center, _| {
+                        let rect = egui::Rect::from_center_size(center, egui::vec2(20.0, 20.0));
+                        draw_preview(painter, rect, &sample);
+                    },
+                    label,
+                    (current == kind).then_some("✓"),
+                    true,
+                    current == kind,
+                );
+                if row.clicked() {
+                    selected = Some(kind);
+                }
+            }
+            selected
+        })
+        .and_then(|popup| popup.inner);
+    if let Some(kind) = selection {
+        if kind != current {
+            select_kind(style, kind);
+        }
+        egui::Popup::close_id(ui.ctx(), popup_id());
+    }
 }
 
 fn select_kind(style: &mut Style, kind: BrushKind) {
@@ -97,10 +175,8 @@ fn select_kind(style: &mut Style, kind: BrushKind) {
     style.stroke[3] = opacity;
 }
 
-fn draw_preview(ui: &egui::Ui, rect: egui::Rect, style: &Style) {
-    let theme = Theme::light();
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.rect_filled(rect, 8.0, ui_style::color(theme.palette.background));
+fn draw_preview(painter: &egui::Painter, rect: egui::Rect, style: &Style) {
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let closed = style.brush.fill != BrushFill::None && style.brush.kind != BrushKind::Laser;
     let points: &[(f64, f64)] = if closed {
         &[
@@ -131,14 +207,15 @@ fn draw_preview(ui: &egui::Ui, rect: egui::Rect, style: &Style) {
         ]
     };
     let points: Vec<_> = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
-    let scale = (rect.width() / 138.0).min(1.5);
+    let scale = (rect.width() / 126.0).min(1.35);
+    let height_scale = (rect.height() / 60.0).min(1.0);
     let to_screen = |p: &Point| {
         egui::pos2(
             rect.center().x + (p.x as f32 - 65.0) * scale,
-            rect.top() + p.y as f32,
+            rect.center().y + (p.y as f32 - 30.0) * height_scale,
         )
     };
-    brush::paint(&painter, &points, to_screen, style, 1.0, 1.0);
+    brush::paint(&painter, &points, to_screen, style, scale.min(1.0), 1.0);
 }
 
 pub(super) fn eraser(ui: &mut egui::Ui, radius: &mut f32) {

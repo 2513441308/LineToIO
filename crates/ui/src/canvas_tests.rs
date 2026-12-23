@@ -169,25 +169,19 @@ fn brush_laser_fades_without_editing_and_eraser_matches_cursor() {
     let from = egui::pos2(160.0, 180.0);
     let to = egui::pos2(300.0, 180.0);
     let version = session.doc_version();
-    let laser_alpha = |out: egui::FullOutput| {
-        let alpha = out
+    let laser_ink = |out: egui::FullOutput| {
+        let ink: Vec<_> = out
             .shapes
             .iter()
-            .filter_map(|item| match &item.shape {
-                egui::Shape::Path(path)
-                    if path.points.first() == Some(&from) && path.points.last() == Some(&to) =>
-                {
-                    match path.stroke.color {
-                        egui::epaint::ColorMode::Solid(ink) => Some(ink.a()),
-                        _ => None,
-                    }
-                }
-                _ => None,
+            .flat_map(|item| match &item.shape {
+                egui::Shape::Mesh(mesh) => mesh.vertices.as_slice(),
+                _ => &[],
             })
-            .max()
-            .unwrap_or(0);
+            .filter(|vertex| vertex.color.a() > 0 && (vertex.pos.y - from.y).abs() < 5.0)
+            .map(|vertex| (vertex.pos.x, vertex.color.a()))
+            .collect();
         out.drop_without_applying_deltas();
-        alpha
+        ink
     };
     {
         let mut run = |time, events| {
@@ -211,13 +205,22 @@ fn brush_laser_fades_without_editing_and_eraser_matches_cursor() {
         );
         assert_eq!(down.platform_output.cursor_icon, egui::CursorIcon::None);
         down.drop_without_applying_deltas();
-        let full = laser_alpha(run(
+        let full = laser_ink(run(
             1.1,
             vec![egui::Event::PointerMoved(to), button(to, false)],
         ));
-        let faded = laser_alpha(run(1.5, vec![]));
-        assert!(full > faded && faded > 0);
-        assert_eq!(laser_alpha(run(2.0, vec![])), 0);
+        assert!(full.contains(&(from.x, 255)) && full.contains(&(to.x, 255)));
+        let faded = laser_ink(run(1.6, vec![]));
+        assert!(faded.iter().all(|&(x, _)| x > from.x + 20.0));
+        assert!(faded.contains(&(to.x, 255)), "最新的末端应继续亮着");
+        let near_end = laser_ink(run(1.9, vec![]));
+        assert!(
+            near_end
+                .iter()
+                .all(|&(x, alpha)| x > from.x + 100.0 && alpha < 255)
+        );
+        assert!(!near_end.is_empty());
+        assert!(laser_ink(run(2.0, vec![])).is_empty());
     }
     assert_eq!(session.doc_version(), version);
     assert_eq!(session.doc().elements().len(), 0);
@@ -254,6 +257,67 @@ fn brush_laser_fades_without_editing_and_eraser_matches_cursor() {
     );
     session.undo();
     assert_eq!(session.doc().elements().len(), 2);
+}
+
+#[test]
+fn brush_highlighter_retains_ink_at_fast_reversals_and_crossings() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let color = [237, 162, 13, 92];
+    view.new_style.brush.kind = BrushKind::Highlighter;
+    view.new_style.brush.smoothing = 65;
+    view.new_style.stroke_width = 15.0;
+    view.new_style.stroke = color;
+    let a = egui::pos2(150.0, 160.0);
+    let turn = egui::pos2(300.0, 160.0);
+    let end = egui::pos2(300.0, 205.0);
+    let mut run = |events| frame_output(&ctx, &mut view, &mut session, Tool::Pen, events);
+    run(vec![]).drop_without_applying_deltas();
+    run(vec![egui::Event::PointerMoved(a), button(a, true)]).drop_without_applying_deltas();
+    run(vec![egui::Event::PointerMoved(turn)]).drop_without_applying_deltas();
+    let preview = run(vec![
+        egui::Event::PointerMoved(a),
+        egui::Event::PointerMoved(egui::pos2(300.0, 115.0)),
+        egui::Event::PointerMoved(end),
+    ]);
+    let released = run(vec![button(end, false)]);
+    let ink = brush::color(color);
+    let tip = turn + egui::vec2(4.5, 0.0);
+    for frame in [preview, released] {
+        let pixels_per_point = frame.pixels_per_point;
+        let shapes = frame.shapes.clone();
+        frame.drop_without_applying_deltas();
+        let tessellated = ctx.tessellate(shapes, pixels_per_point);
+        let painted_at = |point| {
+            tessellated.iter().any(|primitive| {
+                let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else {
+                    return false;
+                };
+                primitive.clip_rect.contains(point)
+                    && mesh.indices.chunks_exact(3).any(|indices| {
+                        let [a, b, c] = [indices[0], indices[1], indices[2]]
+                            .map(|index| mesh.vertices[index as usize]);
+                        if [a, b, c].iter().any(|v| v.color != ink) {
+                            return false;
+                        }
+                        let side = |a: Pos2, b: Pos2| (b - a).rot90().dot(point - a);
+                        let signs = [side(a.pos, b.pos), side(b.pos, c.pos), side(c.pos, a.pos)];
+                        (b.pos - a.pos).rot90().dot(c.pos - a.pos).abs() > 0.001
+                            && (signs.iter().all(|&s| s >= 0.0) || signs.iter().all(|&s| s <= 0.0))
+                    })
+            })
+        };
+        assert!(painted_at(tip), "荧光笔在快速折返后应保留端头");
+        for point in [
+            egui::pos2(200.0, 160.0),
+            egui::pos2(300.0, 175.0),
+            egui::pos2(300.0, 160.0),
+        ] {
+            assert!(painted_at(point), "荧光笔中间及交叉点应连续 {point:?}");
+        }
+    }
+    assert_eq!(session.doc().elements().len(), 1);
 }
 
 #[test]

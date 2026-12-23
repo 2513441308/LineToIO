@@ -530,6 +530,9 @@ impl CanvasView {
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
             self.draw_elements(&painter, origin, session, None);
+            if self.draw_laser_trails(&painter, origin, ui.input(|i| i.time)) {
+                ui.ctx().request_repaint();
+            }
             if let Some(bounds) = self.text_editor.bounds() {
                 self.text_editor.paint_suspended(
                     &painter,
@@ -546,6 +549,9 @@ impl CanvasView {
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
             self.draw_elements(&painter, origin, session, None);
+            if self.draw_laser_trails(&painter, origin, ui.input(|i| i.time)) {
+                ui.ctx().request_repaint();
+            }
             if top_layer_owns_pointer
                 && response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pos) = response.interact_pointer_pos()
@@ -1096,21 +1102,7 @@ impl CanvasView {
                 .and_then(|draft| draft.shared_doc.as_ref())
         });
         self.draw_elements(&painter, origin, session, arrow_doc);
-        let now = ui.input(|i| i.time);
-        self.laser
-            .retain(|trail| now - trail.released_at < brush::LASER_LIFETIME);
-        for trail in &self.laser {
-            let fraction =
-                ((now - trail.released_at) / brush::LASER_LIFETIME).clamp(0.0, 1.0) as f32;
-            self.paint_stroke(
-                &painter,
-                origin,
-                &trail.points,
-                &trail.style,
-                (1.0 - fraction).powi(2),
-            );
-        }
-        repaint |= !self.laser.is_empty();
+        repaint |= self.draw_laser_trails(&painter, origin, ui.input(|i| i.time));
         if let Some(InkGesture::Pen { points, style }) = &self.ink {
             self.paint_stroke(&painter, origin, points, style, 1.0);
         }
@@ -1164,6 +1156,28 @@ impl CanvasView {
 
     pub(crate) fn has_creation_preview(&self) -> bool {
         self.placement.is_some()
+    }
+
+    fn draw_laser_trails(&mut self, painter: &egui::Painter, origin: Pos2, now: f64) -> bool {
+        self.laser
+            .retain(|trail| now - trail.released_at < brush::LASER_LIFETIME);
+        let screen = |p: &Point| {
+            let (x, y) = self.to_screen(p.x, p.y);
+            origin + egui::vec2(x as f32, y as f32)
+        };
+        for trail in &self.laser {
+            let progress =
+                ((now - trail.released_at) / brush::LASER_LIFETIME).clamp(0.0, 1.0) as f32;
+            brush::paint_laser_trail(
+                painter,
+                &trail.points,
+                screen,
+                &trail.style,
+                self.zoom as f32,
+                progress,
+            );
+        }
+        !self.laser.is_empty()
     }
 
     fn update_ink(
