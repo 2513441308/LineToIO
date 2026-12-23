@@ -1111,6 +1111,7 @@ impl LineToIoApp {
     /// 实际窗口与输入回归共用完整工作区入口。
     fn show_contents(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let frame_version = self.session.doc_version();
         self.canvas
             .trace_arrow_frame("workspace-in", &ctx, self.toolbar.active, &self.session);
         crate::ui_style::install(&ctx);
@@ -1179,21 +1180,15 @@ impl LineToIoApp {
             let (history, delete) = ctx.input(|i| {
                 (
                     workspace_dialogs::history_shortcut(i),
-                    Action::Delete.shortcut_pressed(i) || i.key_pressed(egui::Key::Backspace),
+                    Action::Delete.shortcut_pressed(i).then_some(Action::Delete),
                 )
             });
-            if let Some(action) = history {
-                // 空历史的按键仍会中断拖动，禁用的按钮则不会收到点击。
+            for action in [history, delete].into_iter().flatten() {
+                // 禁用的快捷键仍须中断拖动，避免松手误提交。
                 if !action.enabled(&self.session, false) {
                     self.canvas.cancel_drag_drafts();
                 }
                 self.execute_action(&ctx, action);
-            }
-            if delete {
-                self.canvas.cancel_drag_drafts();
-                self.session.execute(lineto_engine::Command::Delete {
-                    ids: self.session.selection().ids().to_vec(),
-                });
             }
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
             let mut chord = self.paste_chord;
@@ -1329,14 +1324,19 @@ impl LineToIoApp {
             if pointer_release_with_command {
                 self.canvas.cancel_drag_drafts();
             }
-            if new {
-                self.new_document(&ctx);
-            }
-            if self.pending_document_change.is_none() && (save_as || save) {
-                self.save(&ctx, save_as);
-            }
-            if self.pending_document_change.is_none() && open {
-                self.open(&ctx);
+            for action in [
+                new.then_some(Action::New),
+                (save_as || save).then_some(if save_as {
+                    Action::SaveAs
+                } else {
+                    Action::Save
+                }),
+                open.then_some(Action::Open),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.execute_action(&ctx, action);
             }
             if self.pending_document_change.is_none() && copy {
                 self.copy_selection(&ctx);
@@ -1520,6 +1520,10 @@ impl LineToIoApp {
             ctx.request_repaint();
         }
         self.show_unsaved_dialog(&ctx);
+        // 工具栏、属性、画布或弹窗都可能在其他区域已绘制后改变文档。
+        if self.session.doc_version() != frame_version {
+            ctx.request_repaint();
+        }
         if let Some(loader) = &mut self.font_loader {
             if let Some(family) = self.style_editor.take_font_request() {
                 loader.request(&family, &ctx);

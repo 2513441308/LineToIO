@@ -3289,6 +3289,29 @@ fn font_list_open_close_keeps_panel_within_allocated_width_for_all_families_and_
 }
 
 #[test]
+fn delete_actions_respect_locks_and_undo_once() {
+    for key in [None, Some(egui::Key::Delete), Some(egui::Key::Backspace)] {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        let locked = app_shape_for_drag(&mut app);
+        app.execute_action(&ctx, Action::ToggleLock);
+        let editable = app_shape_for_drag(&mut app);
+        app.session.selection_mut().set(vec![locked, editable]);
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        if let Some(key) = key {
+            workspace_frame(&ctx, &mut app, app_key(egui::Modifiers::NONE, key))
+                .drop_without_applying_deltas();
+        } else {
+            app.execute_action(&ctx, Action::Delete);
+        }
+        assert!(app.session.doc().elements().get(locked).is_some());
+        assert!(app.session.doc().elements().get(editable).is_none());
+        app.session.undo();
+        assert!(app.session.doc().elements().get(editable).is_some());
+    }
+}
+
+#[test]
 fn history_shortcuts_restore_once_and_empty_redo_interrupts_drag() {
     for (modifiers, key) in [
         (egui::Modifiers::COMMAND, egui::Key::Y),

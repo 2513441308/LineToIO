@@ -4547,6 +4547,44 @@ fn shape_drag_focus_loss_cancels_without_document_change() {
 }
 
 #[test]
+fn shape_drag_release_before_pointer_gone_commits_at_release() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(230.0, 132.0);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![
+            button(egui::pos2(240.0, 132.0), false),
+            egui::Event::PointerGone,
+        ],
+    );
+    assert_eq!(shape_x(&session, id), 170.0);
+    session.undo();
+    assert_eq!(shape_x(&session, id), 100.0);
+}
+
+#[test]
 fn shape_drag_pointer_gone_cancels_without_document_change() {
     let ctx = egui::Context::default();
     let mut view = CanvasView::new();

@@ -190,7 +190,9 @@ impl InkGesture {
 
     fn finish(self, session: &mut Session) {
         match self {
-            Self::Pen { points, style } => session.execute(Command::AddStroke { points, style }),
+            Self::Pen { points, style } => {
+                commit_gesture(session, Command::AddStroke { points, style });
+            }
             Self::Eraser { hits, .. } if !hits.is_empty() => {
                 let ids = session
                     .doc()
@@ -199,11 +201,18 @@ impl InkGesture {
                     .filter(|e| hits.contains(&e.id))
                     .map(|e| e.id)
                     .collect();
-                session.execute(Command::Delete { ids });
+                commit_gesture(session, Command::Delete { ids });
             }
             Self::Eraser { .. } => {}
         }
     }
+}
+
+// 每个完成的草稿只提交一条命令。实时平移由 Session 单独合并。
+fn commit_gesture(session: &mut Session, command: Command) -> bool {
+    let before = session.doc_version();
+    session.execute(command);
+    session.doc_version() != before
 }
 
 fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, style: &Style) -> bool {
@@ -370,6 +379,12 @@ impl CanvasView {
         self.marquee = None;
     }
 
+    fn interrupt_gesture(&mut self, session: &mut Session, held: bool) {
+        self.cancel_drag_drafts();
+        self.cancel_placement_until_release = held;
+        session.end_translation();
+    }
+
     pub(crate) fn reset_document_view(&mut self) {
         self.cancel_drag_drafts();
         self.panning = false;
@@ -522,10 +537,8 @@ impl CanvasView {
         }
 
         if self.overlay_input_blocked {
-            self.cancel_drag_drafts();
+            self.interrupt_gesture(session, ui.input(|i| i.pointer.primary_down()));
             self.panning = false;
-            self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
-            session.end_translation();
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
@@ -543,8 +556,7 @@ impl CanvasView {
             return;
         }
         if self.text_input_blocked || self.text_editor.is_open() {
-            self.cancel_drag_drafts();
-            session.end_translation();
+            self.interrupt_gesture(session, ui.input(|i| i.pointer.primary_down()));
             let painter = ui.painter_at(viewport);
             painter.rect_filled(viewport, 0.0, color32(self.theme.palette.background));
             self.draw_grid(&painter, viewport, origin);
@@ -628,18 +640,8 @@ impl CanvasView {
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let interrupted = want_pan || !focused || escape;
         if interrupted {
-            self.cancel_drag_drafts();
-            self.cancel_placement_until_release |= primary_down;
+            self.interrupt_gesture(session, primary_down);
             self.suppress_click = true;
-            session.end_translation();
-        }
-        if self
-            .placement
-            .as_ref()
-            .is_some_and(|draft| toolbar.active != Tool::Place(draft.kind))
-        {
-            self.placement = None;
-            self.cancel_placement_until_release |= primary_down;
         }
         if self.panning {
             if want_pan {
@@ -651,15 +653,6 @@ impl CanvasView {
             }
         } else if want_pan && canvas_press && response.contains_pointer() {
             self.panning = true;
-            self.shape_drag = None;
-            self.dragging = None;
-            self.marquee = None;
-            if let Some(op) = self.connect_op.take() {
-                log_arrow_end(op, "connect", "cancelled", Some("pan_started"));
-            }
-            self.connecting_from = None;
-            self.connect_shared_update = None;
-            session.end_translation();
             self.pan(pointer_delta);
             repaint = true;
         }
@@ -670,34 +663,24 @@ impl CanvasView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
-        if !matches!(toolbar.active, Tool::Select) {
-            // 切换离开选择工具时丢弃选择工具的草稿，但不影响连线工具自己的起点。
-            self.shape_drag = None;
-            self.resizing = None;
-            if let Some(draft) = self.arrow_body.take() {
-                log_arrow_end(draft.op, "body_drag", "cancelled", Some("tool_changed"));
-            }
-            if let Some(draft) = self.arrow_edit.take() {
-                log_arrow_end(draft.op, "endpoint_drag", "cancelled", Some("tool_changed"));
-            }
-            self.dragging = None;
-            self.marquee = None;
-            session.end_translation();
-        }
-        if !matches!(toolbar.active, Tool::Connect) {
-            self.connecting_from = None;
-            self.connect_shared_update = None;
-            if let Some(op) = self.connect_op.take() {
-                log_arrow_end(op, "connect", "cancelled", Some("tool_changed"));
-            }
-        }
-        if self
-            .ink
-            .as_ref()
-            .is_some_and(|ink| ink.tool() != toolbar.active)
+        let selecting = self.shape_drag.is_some()
+            || self.resizing.is_some()
+            || self.arrow_body.is_some()
+            || self.arrow_edit.is_some()
+            || self.dragging.is_some()
+            || self.marquee.is_some();
+        if (selecting && toolbar.active != Tool::Select)
+            || (self.connecting_from.is_some() && toolbar.active != Tool::Connect)
+            || self
+                .placement
+                .as_ref()
+                .is_some_and(|d| toolbar.active != Tool::Place(d.kind))
+            || self
+                .ink
+                .as_ref()
+                .is_some_and(|ink| ink.tool() != toolbar.active)
         {
-            self.ink = None;
-            self.cancel_placement_until_release |= primary_down;
+            self.interrupt_gesture(session, primary_down);
         }
         if !interrupted
             && !self.panning
@@ -919,15 +902,7 @@ impl CanvasView {
                     draft.update(x, y);
                 }
                 self.finish_resize(session);
-            }
-            if pointer_gone {
-                self.cancel_drag_drafts();
-            }
-            if response.drag_stopped_by(egui::PointerButton::Primary)
-                || (!primary_down
-                    && self.placement.is_some()
-                    && !self.cancel_placement_until_release)
-            {
+                let (doc_x, doc_y) = (x, y);
                 if let Some(draft) = &mut self.shape_drag {
                     draft.update(doc_x, doc_y);
                 }
@@ -935,20 +910,23 @@ impl CanvasView {
                     let (dx, dy) = draft.delta();
                     if dx != 0.0 || dy != 0.0 {
                         let snap_threshold = draft.snap_threshold();
-                        session.execute(if snap_threshold > 0.0 {
-                            Command::TranslateShapeAndSnap {
-                                shape_id: draft.shape_id,
-                                dx,
-                                dy,
-                                snap_threshold,
-                            }
-                        } else {
-                            Command::Translate {
-                                ids: vec![draft.shape_id],
-                                dx,
-                                dy,
-                            }
-                        });
+                        commit_gesture(
+                            session,
+                            if snap_threshold > 0.0 {
+                                Command::TranslateShapeAndSnap {
+                                    shape_id: draft.shape_id,
+                                    dx,
+                                    dy,
+                                    snap_threshold,
+                                }
+                            } else {
+                                Command::Translate {
+                                    ids: vec![draft.shape_id],
+                                    dx,
+                                    dy,
+                                }
+                            },
+                        );
                     }
                 }
                 if !self.placement_moved {
@@ -956,11 +934,14 @@ impl CanvasView {
                 }
                 if let Some(mut draft) = self.placement.take() {
                     draft.update(doc_x, doc_y);
-                    session.execute(Command::AddShape {
-                        kind: draft.kind,
-                        bounds: draft.bounds,
-                        style: self.new_style.clone(),
-                    });
+                    commit_gesture(
+                        session,
+                        Command::AddShape {
+                            kind: draft.kind,
+                            bounds: draft.bounds,
+                            style: self.new_style.clone(),
+                        },
+                    );
                 }
                 self.placement_moved = false;
                 self.dragging = None;
@@ -1009,6 +990,9 @@ impl CanvasView {
                     session.selection_mut().set(hits);
                 }
                 session.end_translation();
+            } else if pointer_gone {
+                self.interrupt_gesture(session, primary_down);
+                self.suppress_click = true;
             }
 
             // 单击：选择工具选中/取消选中；放置工具生成默认大小的形状。
@@ -1039,11 +1023,14 @@ impl CanvasView {
                             doc_x + w / 2.0,
                             doc_y + h / 2.0,
                         );
-                        session.execute(Command::AddShape {
-                            kind,
-                            bounds,
-                            style: self.new_style.clone(),
-                        });
+                        commit_gesture(
+                            session,
+                            Command::AddShape {
+                                kind,
+                                bounds,
+                                style: self.new_style.clone(),
+                            },
+                        );
                     }
                     Tool::Text => {
                         self.begin_text(session, doc_x, doc_y);
@@ -1074,8 +1061,7 @@ impl CanvasView {
         }
         // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !focused {
-            self.cancel_drag_drafts();
-            session.end_translation();
+            self.interrupt_gesture(session, ui.input(|i| i.pointer.primary_down()));
         }
         if !primary_down {
             self.cancel_placement_until_release = false;
@@ -1320,24 +1306,18 @@ impl CanvasView {
                 if shared_update.is_some()
                     || session.doc().elements().arrow_route(start, end).is_some()
                 {
-                    let count = session.doc().elements().len();
-                    lineto_log::with_op(op, || {
-                        if let Some((existing_id, _)) = shared_update {
-                            session.execute(Command::AddArrowWithSharedStart {
-                                existing_id,
-                                start,
-                                end,
-                                style: self.new_style.clone(),
-                            });
-                        } else {
-                            session.execute(Command::AddArrow {
-                                start,
-                                end,
-                                style: self.new_style.clone(),
-                            });
+                    let style = self.new_style.clone();
+                    let command = if let Some((existing_id, _)) = shared_update {
+                        Command::AddArrowWithSharedStart {
+                            existing_id,
+                            start,
+                            end,
+                            style,
                         }
-                    });
-                    if session.doc().elements().len() > count {
+                    } else {
+                        Command::AddArrow { start, end, style }
+                    };
+                    if lineto_log::with_op(op, || commit_gesture(session, command)) {
                         result = "committed";
                         reason = None;
                     } else {
@@ -1357,15 +1337,16 @@ impl CanvasView {
             let mut result = "no_change";
             let mut reason = Some("unchanged");
             if let Some((start, end)) = draft.endpoints {
-                let before = session.doc_version();
-                lineto_log::with_op(op, || {
-                    session.execute(Command::SetArrowEndpoints {
-                        id: draft.id,
-                        start,
-                        end,
-                    });
-                });
-                if session.doc_version() != before {
+                if lineto_log::with_op(op, || {
+                    commit_gesture(
+                        session,
+                        Command::SetArrowEndpoints {
+                            id: draft.id,
+                            start,
+                            end,
+                        },
+                    )
+                }) {
                     result = "committed";
                     reason = None;
                 } else {
@@ -1383,15 +1364,16 @@ impl CanvasView {
                 && matches!(session.doc().elements().get(draft.id).map(|e| &e.kind),
                     Some(ElementKind::Arrow { start, end, .. }) if (*start, *end) == draft.original)
             {
-                let before = session.doc_version();
-                lineto_log::with_op(op, || {
-                    session.execute(Command::SetArrowEndpoints {
-                        id: draft.id,
-                        start: draft.endpoints.0,
-                        end: draft.endpoints.1,
-                    });
-                });
-                if session.doc_version() != before {
+                if lineto_log::with_op(op, || {
+                    commit_gesture(
+                        session,
+                        Command::SetArrowEndpoints {
+                            id: draft.id,
+                            start: draft.endpoints.0,
+                            end: draft.endpoints.1,
+                        },
+                    )
+                }) {
                     result = "committed";
                     reason = None;
                 } else {
@@ -1412,10 +1394,13 @@ impl CanvasView {
                 .get(draft.id)
                 .is_some_and(|e| e.bounds() == draft.original)
         {
-            session.execute(Command::Resize {
-                id: draft.id,
-                bounds: draft.bounds,
-            });
+            commit_gesture(
+                session,
+                Command::Resize {
+                    id: draft.id,
+                    bounds: draft.bounds,
+                },
+            );
         }
     }
 

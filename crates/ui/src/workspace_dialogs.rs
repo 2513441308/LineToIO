@@ -79,6 +79,7 @@ impl Action {
                 return false;
             }
             input.key_pressed(shortcut.key)
+                || (self == Self::Delete && input.key_pressed(egui::Key::Backspace))
         })
     }
 
