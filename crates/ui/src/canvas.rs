@@ -6,7 +6,8 @@ use lineto_doc::{
     ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, StrokeStyle, Style,
 };
 use lineto_engine::{
-    Command, CommandOutcome, HitTolerance, MarqueeGesture, ResizeGesture, Session, ShapeDragGesture,
+    ArrowEditGesture, ArrowEditTarget, ArrowEndpointMode, Command, CommandOutcome, HitTolerance,
+    MarqueeGesture, ResizeGesture, Session, ShapeDragGesture,
 };
 use lineto_geom::{Point, Rect, Segment, Transform};
 use lineto_log::{DocVersion, current_op, next_op};
@@ -111,8 +112,7 @@ pub struct CanvasView {
     connect_shared_update: Option<(ElementId, ArrowEndpoint)>,
     /// 当前连线手势的操作编号，随草稿跨帧保留。
     connect_op: Option<u64>,
-    arrow_edit: Option<arrow_edit::EndpointDraft>,
-    arrow_body: Option<arrow_edit::BodyDraft>,
+    arrow_edit: Option<arrow_edit::ArrowEdit>,
     resizing: Option<ResizeGesture>,
     document_generation: u64,
     placement: Option<placement::Placement>,
@@ -286,7 +286,6 @@ impl CanvasView {
             connect_shared_update: None,
             connect_op: None,
             arrow_edit: None,
-            arrow_body: None,
             resizing: None,
             document_generation: 0,
             placement: None,
@@ -500,11 +499,8 @@ impl CanvasView {
     }
 
     fn cancel_drag_drafts_with(&mut self, reason: &'static str) {
-        if let Some(draft) = self.arrow_body.take() {
-            log_arrow_end(draft.op, "body_drag", "cancelled", Some(reason));
-        }
-        if let Some(draft) = self.arrow_edit.take() {
-            log_arrow_end(draft.op, "endpoint_drag", "cancelled", Some(reason));
+        if let Some(edit) = self.arrow_edit.take() {
+            log_arrow_end(edit.op, edit.label(), "cancelled", Some(reason));
         }
         if let Some(op) = self.connect_op.take() {
             log_arrow_end(op, "connect", "cancelled", Some(reason));
@@ -662,8 +658,8 @@ impl CanvasView {
             arrow_count = doc.iter().filter(|e| e.is_arrow()).count() as u64,
             has_selection = has_selection,
             connecting = self.connecting_from.is_some(),
-            body_drag = self.arrow_body.is_some(),
-            endpoint_drag = self.arrow_edit.is_some()
+            body_drag = self.arrow_edit.as_ref().is_some_and(|edit| edit.draft.target() == ArrowEditTarget::Body),
+            endpoint_drag = self.arrow_edit.as_ref().is_some_and(|edit| edit.draft.target() != ArrowEditTarget::Body)
         );
     }
 
@@ -689,6 +685,10 @@ impl CanvasView {
                 .resizing
                 .as_ref()
                 .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .arrow_edit
+                .as_ref()
+                .is_some_and(|edit| !edit.draft.is_current(session))
         {
             // Discard these drafts without finalizing another gesture in Session.
             self.cancel_drag_drafts_with("stale_gesture");
@@ -857,7 +857,6 @@ impl CanvasView {
 
         let selecting = self.shape_drag.is_some()
             || self.resizing.is_some()
-            || self.arrow_body.is_some()
             || self.arrow_edit.is_some()
             || self.dragging.is_some()
             || self.marquee.is_some();
@@ -977,12 +976,18 @@ impl CanvasView {
                                 handle,
                                 Point::new(start_x, start_y),
                             );
-                        } else if let Some(mut draft) =
-                            self.arrow_endpoint_hit(session, origin, origin + press)
-                        {
-                            draft.op = next_op();
-                            log_arrow_begin(draft.op, "endpoint_drag", toolbar.active);
-                            self.arrow_edit = Some(draft);
+                        } else if let Some(draft) = self.arrow_endpoint_hit(
+                            session,
+                            origin,
+                            origin + press,
+                            Point::new(start_x, start_y),
+                        ) {
+                            let edit = arrow_edit::ArrowEdit {
+                                draft,
+                                op: next_op(),
+                            };
+                            log_arrow_begin(edit.op, edit.label(), toolbar.active);
+                            self.arrow_edit = Some(edit);
                         } else {
                             match self.hit_test(session, start_x, start_y) {
                                 Some(id)
@@ -1008,14 +1013,18 @@ impl CanvasView {
                                             Point::new(start_x, start_y),
                                             self.preferences.snap_radius / self.zoom,
                                         );
-                                    } else if let Some(mut draft) = arrow_edit::BodyDraft::new(
-                                        session.doc().elements(),
+                                    } else if let Some(draft) = ArrowEditGesture::begin(
+                                        session,
                                         id,
+                                        ArrowEditTarget::Body,
                                         Point::new(start_x, start_y),
                                     ) {
-                                        draft.op = next_op();
-                                        log_arrow_begin(draft.op, "body_drag", toolbar.active);
-                                        self.arrow_body = Some(draft);
+                                        let edit = arrow_edit::ArrowEdit {
+                                            draft,
+                                            op: next_op(),
+                                        };
+                                        log_arrow_begin(edit.op, edit.label(), toolbar.active);
+                                        self.arrow_edit = Some(edit);
                                     } else {
                                         self.shape_drag = None;
                                         self.dragging = Some((id, start_x, start_y));
@@ -1052,7 +1061,7 @@ impl CanvasView {
                             self.connect_shared_update = update;
                         } else {
                             self.connecting_from =
-                                self.arrow_endpoint_at(session, start_x, start_y, None);
+                                self.arrow_endpoint_at(session, start_x, start_y);
                             self.connect_shared_update = None;
                         }
                         if self.connecting_from.is_some() {
@@ -1084,15 +1093,13 @@ impl CanvasView {
             }
 
             if response.dragged_by(egui::PointerButton::Primary) {
-                if let Some(draft) = &self.arrow_edit {
-                    let endpoint =
-                        self.edited_arrow_endpoint_at(session, Point::new(doc_x, doc_y), draft.id);
-                    if let Some(draft) = &mut self.arrow_edit {
-                        draft.update(endpoint);
-                    }
-                    repaint = true;
-                } else if let Some(draft) = &mut self.arrow_body {
-                    draft.update(session.doc().elements(), Point::new(doc_x, doc_y));
+                if let Some(edit) = &mut self.arrow_edit {
+                    edit.draft.update(
+                        session,
+                        Point::new(doc_x, doc_y),
+                        &HitTolerance::for_zoom(self.zoom),
+                        self.preferences.snap_radius / self.zoom,
+                    );
                     repaint = true;
                 } else if let Some(draft) = &mut self.placement {
                     draft.update(doc_x, doc_y);
@@ -1601,7 +1608,7 @@ impl CanvasView {
             let mut result = "rejected";
             let mut reason = Some("no_target");
             if matches!(tool, Tool::Connect)
-                && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y, None)
+                && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y)
             {
                 if shared_update.is_some()
                     || session.doc().elements().arrow_route(start, end).is_some()
@@ -1631,58 +1638,22 @@ impl CanvasView {
             }
             log_arrow_end(op, "connect", result, reason);
         }
-        if let Some(mut draft) = self.arrow_body.take() {
-            draft.update(session.doc().elements(), pointer);
-            let op = draft.op;
-            let mut result = "no_change";
-            let mut reason = Some("unchanged");
-            if let Some((start, end)) = draft.endpoints {
-                if lineto_log::with_op(op, || {
-                    commit_gesture(
-                        session,
-                        Command::SetArrowEndpoints {
-                            id: draft.id,
-                            start,
-                            end,
-                        },
-                    )
-                }) {
-                    result = "committed";
-                    reason = None;
-                } else {
-                    reason = Some("command_rejected");
-                }
-            }
-            log_arrow_end(op, "body_drag", result, reason);
-        }
-        if let Some(mut draft) = self.arrow_edit.take() {
-            draft.update(self.edited_arrow_endpoint_at(session, pointer, draft.id));
-            let op = draft.op;
-            let mut result = "no_change";
-            let mut reason = Some("unchanged");
-            if draft.valid
-                && matches!(session.doc().elements().get(draft.id).map(|e| &e.kind),
-                    Some(ElementKind::Arrow { start, end, .. }) if (*start, *end) == draft.original)
-            {
-                if lineto_log::with_op(op, || {
-                    commit_gesture(
-                        session,
-                        Command::SetArrowEndpoints {
-                            id: draft.id,
-                            start: draft.endpoints.0,
-                            end: draft.endpoints.1,
-                        },
-                    )
-                }) {
-                    result = "committed";
-                    reason = None;
-                } else {
-                    reason = Some("command_rejected");
-                }
-            } else if !draft.valid {
-                reason = Some("invalid_arrow");
-            }
-            log_arrow_end(op, "endpoint_drag", result, reason);
+        if let Some(edit) = self.arrow_edit.take() {
+            let label = edit.label();
+            let result = lineto_log::with_op(edit.op, || {
+                edit.draft.finish(
+                    session,
+                    pointer,
+                    &HitTolerance::for_zoom(self.zoom),
+                    self.preferences.snap_radius / self.zoom,
+                )
+            });
+            let (result, reason) = match result {
+                CommandOutcome::Applied { .. } => ("committed", None),
+                CommandOutcome::Unchanged => ("no_change", Some("unchanged")),
+                CommandOutcome::Rejected { reason } => ("rejected", Some(reason)),
+            };
+            log_arrow_end(edit.op, label, result, reason);
         }
     }
 
@@ -1836,13 +1807,10 @@ impl CanvasView {
     }
 
     fn arrow_preview(&self) -> Option<(ElementId, (ArrowEndpoint, ArrowEndpoint))> {
-        if let Some(draft) = &self.arrow_body {
-            return draft.endpoints.map(|endpoints| (draft.id, endpoints));
-        }
-        self.arrow_edit
-            .as_ref()
-            .filter(|d| d.valid)
-            .map(|d| (d.id, d.endpoints))
+        let edit = self.arrow_edit.as_ref()?;
+        edit.draft
+            .preview_endpoints()
+            .map(|endpoints| (edit.draft.id(), endpoints))
     }
 
     /// 记录实际提交绘制的文档版本。同一版本、同一预览状态和同一触发操作的重绘不重复记录。
@@ -1854,7 +1822,6 @@ impl CanvasView {
         let op = if preview {
             current_op()
                 .or_else(|| self.arrow_edit.as_ref().map(|draft| draft.op))
-                .or_else(|| self.arrow_body.as_ref().map(|draft| draft.op))
                 .or(self.connect_op)
         } else {
             session.last_command_op()
@@ -1915,11 +1882,8 @@ impl CanvasView {
             || self.resizing.is_some()
             || self.shape_drag.is_some()
             || self.text_editor.is_open();
-        let has_preview = other_preview
-            || self.ink.is_some()
-            || arrow_doc.is_some()
-            || self.arrow_edit.is_some()
-            || self.arrow_body.is_some();
+        let has_preview =
+            other_preview || self.ink.is_some() || arrow_doc.is_some() || self.arrow_edit.is_some();
         let base_doc = arrow_doc.unwrap_or_else(|| session.doc());
         let mut preview;
         let doc = if other_preview {
@@ -2413,7 +2377,7 @@ impl CanvasView {
 
     fn connection_preview(&self, session: &Session, x: f64, y: f64) -> Option<ConnectionPreview> {
         let start = self.connecting_from?;
-        let end = self.arrow_endpoint_at(session, x, y, None)?;
+        let end = self.arrow_endpoint_at(session, x, y)?;
         let (route, shared_doc) = if let Some((existing_id, _)) = self.connect_shared_update {
             let (doc, id) = session
                 .preview_arrow_change(&Command::AddArrowWithSharedStart {

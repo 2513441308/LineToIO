@@ -123,39 +123,14 @@ impl CanvasView {
         session: &Session,
         x: f64,
         y: f64,
-        ignore: Option<ElementId>,
     ) -> Option<ArrowEndpoint> {
-        self.endpoint_at(session, Point::new(x, y), ignore, false)
-    }
-
-    pub(super) fn edited_arrow_endpoint_at(
-        &self,
-        session: &Session,
-        point: Point,
-        arrow: ElementId,
-    ) -> Option<ArrowEndpoint> {
-        self.endpoint_at(session, point, Some(arrow), true)
-    }
-
-    fn endpoint_at(
-        &self,
-        session: &Session,
-        point: Point,
-        ignore: Option<ElementId>,
-        fixed: bool,
-    ) -> Option<ArrowEndpoint> {
-        let elements = session.doc().elements();
-        if let Some(id) = self.snap_shape_at(session, point) {
-            return if fixed {
-                elements.fixed_endpoint_at(id, point)
-            } else {
-                Some(ArrowEndpoint::Bound(id))
-            };
-        }
-        self.hit_test(session, point.x, point.y)
-            .and_then(|id| elements.get(id))
-            .is_none_or(|element| Some(element.id) == ignore || element.is_shape())
-            .then_some(ArrowEndpoint::Free(point))
+        lineto_engine::arrow_endpoint_at(
+            session.doc(),
+            Point::new(x, y),
+            &HitTolerance::for_zoom(self.zoom),
+            self.preferences.snap_radius / self.zoom,
+            ArrowEndpointMode::Connect,
+        )
     }
 
     /// 吸附阈值使用屏幕距离，不随缩放变化。
@@ -205,7 +180,8 @@ impl CanvasView {
         session: &Session,
         origin: Pos2,
         pointer: Pos2,
-    ) -> Option<arrow_edit::EndpointDraft> {
+        press: Point,
+    ) -> Option<ArrowEditGesture> {
         let id = *session.selection().ids().first()?;
         let e = session.doc().elements().get(id).filter(|e| !e.locked)?;
         let ElementKind::Arrow { start, end, .. } = e.kind else {
@@ -220,14 +196,12 @@ impl CanvasView {
                 clip.contains(*p) && self.screen_rect(origin, clip).contains(pointer)
             }) && screen.distance(pointer) <= 7.0
             {
-                return Some(arrow_edit::EndpointDraft {
-                    id,
-                    op: 0,
-                    original: (start, end),
-                    endpoints: (start, end),
-                    editing_start,
-                    valid: true,
-                });
+                let target = if editing_start {
+                    ArrowEditTarget::Start
+                } else {
+                    ArrowEditTarget::End
+                };
+                return ArrowEditGesture::begin(session, id, target, press);
             }
         }
         None
@@ -274,11 +248,11 @@ impl CanvasView {
         }
         if preview.is_some()
             && let Some(draft) = &self.arrow_edit
-            && draft.id == e.id
-            && let Some(point) = if draft.editing_start {
-                start.binding().and_then(|_| route.first())
-            } else {
-                end.binding().and_then(|_| route.last())
+            && draft.draft.id() == e.id
+            && let Some(point) = match draft.draft.target() {
+                ArrowEditTarget::Start => start.binding().and_then(|_| route.first()),
+                ArrowEditTarget::End => end.binding().and_then(|_| route.last()),
+                ArrowEditTarget::Body => None,
             }
         {
             let (x, y) = self.to_screen(point.x, point.y);

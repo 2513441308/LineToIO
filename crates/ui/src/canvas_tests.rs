@@ -3624,6 +3624,61 @@ fn bound_arrow_body_drag_moves_both_ends_and_undo_restores_bindings() -> Result<
 }
 
 #[test]
+fn stale_arrow_edit_cannot_commit_after_bound_shape_moves() {
+    for press in [egui::pos2(340.0, 132.0), egui::pos2(440.0, 132.0)] {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut session = Session::new();
+        let shape = add_shape(&mut session, ShapeKind::Rect, 100.0);
+        let start = ArrowEndpoint::Bound(shape);
+        let end = ArrowEndpoint::Free(Point::new(440.0, 132.0));
+        session.execute(Command::AddArrow {
+            start,
+            end,
+            style: Style::default(),
+        });
+        let id = session.selection().ids()[0];
+        let release = press + egui::vec2(20.0, 70.0);
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(press), button(press, true)],
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(release)],
+        );
+        assert!(view.arrow_preview().is_some());
+        session.execute(Command::Translate {
+            ids: vec![shape],
+            dx: 10.0,
+            dy: 0.0,
+        });
+        let version = session.doc_version();
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![button(release, false)],
+        );
+        assert_eq!(
+            arrow_endpoints(&session, id),
+            (start, end),
+            "press={press:?}"
+        );
+        assert_eq!(session.doc_version(), version);
+        assert!(view.arrow_preview().is_none());
+    }
+}
+
+#[test]
 fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
     let ctx = egui::Context::default();
     let mut v = CanvasView::new();
@@ -3685,7 +3740,11 @@ fn arrow_endpoint_drag_binds_detaches_and_tracks_shape_with_undo() {
         Tool::Select,
         vec![egui::Event::PointerMoved(free)],
     );
-    assert!(v.arrow_edit.as_ref().is_some_and(|d| d.valid));
+    assert!(
+        v.arrow_edit
+            .as_ref()
+            .is_some_and(|edit| edit.draft.preview_endpoints().is_some())
+    );
     assert_eq!(
         visible(&s).map(|v| v.1),
         Some(p(240.0, 132.0)),
@@ -3786,9 +3845,9 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
     let shape = add_shape(&mut s, ShapeKind::Rect, 100.0);
     let v = CanvasView::new();
     // 形状右边中点约在 (240, 132)，10 像素内吸附，20 像素外保持自由。
-    let inside = v.arrow_endpoint_at(&s, 250.0, 132.0, None);
+    let inside = v.arrow_endpoint_at(&s, 250.0, 132.0);
     assert_eq!(inside, Some(ArrowEndpoint::Bound(shape)));
-    let outside = v.arrow_endpoint_at(&s, 262.0, 132.0, None);
+    let outside = v.arrow_endpoint_at(&s, 262.0, 132.0);
     assert!(matches!(outside, Some(ArrowEndpoint::Free(_))));
 
     for zoom in [0.5, 1.0, 2.0] {
@@ -3805,35 +3864,47 @@ fn arrow_endpoint_snaps_inside_screen_radius_and_stays_free_outside() {
         let id = source.selection().ids()[0];
         let corner = Point::new(5.0, 5.0);
         assert_eq!(
-            view.arrow_endpoint_at(&source, corner.x, corner.y, None),
+            view.arrow_endpoint_at(&source, corner.x, corner.y),
             Some(ArrowEndpoint::Free(corner))
         );
         assert_eq!(
-            view.edited_arrow_endpoint_at(&source, corner, ElementId(999)),
+            lineto_engine::arrow_endpoint_at(
+                source.doc(),
+                corner,
+                &HitTolerance::for_zoom(view.zoom),
+                view.preferences.snap_radius / view.zoom,
+                ArrowEndpointMode::Edit(ElementId(999))
+            ),
             Some(ArrowEndpoint::Free(corner))
         );
         let near_edge = Point::new(200.0 + 10.0 / zoom, 100.0);
         assert_eq!(
-            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y, None),
+            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y),
             Some(ArrowEndpoint::Bound(id))
         );
         assert!(
-            matches!(view.edited_arrow_endpoint_at(&source, near_edge, ElementId(999)),
+            matches!(lineto_engine::arrow_endpoint_at(source.doc(), near_edge, &HitTolerance::for_zoom(view.zoom), view.preferences.snap_radius / view.zoom, ArrowEndpointMode::Edit(ElementId(999))),
             Some(ArrowEndpoint::Fixed { target, .. }) if target == id)
         );
         view.preferences.snap_radius = 9.0;
         assert_eq!(
-            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y, None),
+            view.arrow_endpoint_at(&source, near_edge.x, near_edge.y),
             Some(ArrowEndpoint::Free(near_edge))
         );
         view.preferences.snap_radius = 0.0;
         let center = Point::new(100.0, 100.0);
         assert_eq!(
-            view.arrow_endpoint_at(&source, center.x, center.y, None),
+            view.arrow_endpoint_at(&source, center.x, center.y),
             Some(ArrowEndpoint::Free(center))
         );
         assert_eq!(
-            view.edited_arrow_endpoint_at(&source, center, ElementId(999)),
+            lineto_engine::arrow_endpoint_at(
+                source.doc(),
+                center,
+                &HitTolerance::for_zoom(view.zoom),
+                view.preferences.snap_radius / view.zoom,
+                ArrowEndpointMode::Edit(ElementId(999))
+            ),
             Some(ArrowEndpoint::Free(center))
         );
     }

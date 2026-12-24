@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+mod arrow_edit;
 mod changes;
 mod command;
 mod history;
@@ -20,6 +21,7 @@ mod session;
 mod shape_drag;
 mod snap;
 
+pub use arrow_edit::{ArrowEditGesture, ArrowEditTarget, ArrowEndpointMode, arrow_endpoint_at};
 pub use changes::{ChangeSet, SessionId};
 pub use command::Command;
 pub use history::History;
