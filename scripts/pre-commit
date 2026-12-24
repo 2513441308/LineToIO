@@ -1,5 +1,5 @@
 #!/bin/sh
-# 提交前快速门禁：格式化、docs 结构、流程文档。
+# 提交前快速门禁：格式、暂存区 Rust 行数、docs 结构、流程文档。
 # 项目门禁请手动运行 scripts/check-all.sh（默认只跑受影响包，--full 全量）；自动归档不得跳过检查。
 #
 # Git 运行钩子时工作目录是 .git/，不能用脚本自身位置推导仓库根目录，
@@ -8,26 +8,28 @@ set -u
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 fail=0
+mkdir -p .tmp || exit 1
+export TEMP="$PWD/.tmp" TMP="$PWD/.tmp" TMPDIR="$PWD/.tmp"
+log=$(mktemp .tmp/pre-commit-check.XXXXXX) || exit 1
+trap 'rm -f "$log"' EXIT
 
 run() {
   name="$1"
   shift
-  if "$@" >/tmp/pre-commit-check.log 2>&1; then
+  if "$@" >"$log" 2>&1; then
     echo "  ok    $name"
   else
     echo "  FAIL  $name"
-    cat /tmp/pre-commit-check.log
+    cat "$log"
     fail=$((fail + 1))
   fi
 }
 
 echo "pre-commit 检查："
 run "cargo fmt"  cargo fmt --all --check
+run "Rust 行数"  bash scripts/check-rust-length.sh --staged
 run "docs"       python scripts/check-docs.py
 run "流程文档"   python project-development/scripts/check_skill.py
-
-# Windows 下 /tmp 可能不可写，失败不影响结论
-rm -f /tmp/pre-commit-check.log 2>/dev/null
 
 if [ "$fail" -ne 0 ]; then
   echo

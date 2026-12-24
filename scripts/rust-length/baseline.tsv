@@ -1,0 +1,33 @@
+# 既有超限项。列为路径、函数名（文件为空）、实际行数，使用 Tab 分隔。
+apps/lineto/src/log.rs		1268
+crates/doc/src/outline.rs		2207
+crates/engine/src/session.rs		3924
+crates/engine/src/session.rs	plan_command	756
+crates/io/src/json.rs		1776
+crates/io/src/json.rs	read_element	209
+crates/render/src/text_layout.rs		1147
+crates/ui/src/app.rs		1940
+crates/ui/src/app.rs	<LineToIoApp>::show_contents	500
+crates/ui/src/app_tests.rs		7184
+crates/ui/src/app_tests.rs	all_property_cards_resize_drag_and_paint_the_actual_snap_target	263
+crates/ui/src/app_tests.rs	brush_panel_docks_resizes_and_opens_popups_inside_the_workspace	216
+crates/ui/src/app_tests.rs	ink_tools_draw_erase_and_protect_locked_strokes	243
+crates/ui/src/app_tests.rs	right_click_picks_group_variant_and_left_click_uses_it	212
+crates/ui/src/app_tests.rs	settings_menu_reloads_applies_and_saves_new_tool_defaults	242
+crates/ui/src/app_tests.rs	shape_menu_icons_are_distinct_and_menu_clears_toolbar	216
+crates/ui/src/app_tests.rs	webpage_card_placement_activation_and_reopen	309
+crates/ui/src/app_tests.rs	workspace_ellipse_arrow_body_and_endpoint_drag_do_not_snap_to_blank_corner	211
+crates/ui/src/canvas.rs		2498
+crates/ui/src/canvas.rs	<CanvasView>::show	792
+crates/ui/src/canvas_tests.rs		5831
+crates/ui/src/canvas_tests.rs	gui_shared_start_invariant_survives_move_resize_selection_zoom_and_undo	240
+crates/ui/src/canvas_tests.rs	shared_start_stays_coincident_across_source_and_target_direction_changes	230
+crates/ui/src/fonts.rs		1931
+crates/ui/src/property_panel.rs	<PropertyPanel>::show	293
+crates/ui/src/settings_editor.rs	<SettingsEditor>::show_page	227
+crates/ui/src/style_controls.rs		1085
+crates/ui/src/style_controls.rs	font_picker	238
+crates/ui/src/text_editor.rs		1125
+crates/ui/src/ui_icons.rs	<Icon>::paint	249
+crates/ui/src/workspace_dialogs.rs		1428
+crates/ui/src/workspace_dialogs.rs	<WorkspaceDialogs>::show	306

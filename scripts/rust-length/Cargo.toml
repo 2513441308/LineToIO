@@ -1,0 +1,13 @@
+[package]
+name = "lineto-rust-length"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the checker out of the application dependency graph.
+[workspace]
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "=2.0.119", features = ["full", "visit"] }

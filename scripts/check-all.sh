@@ -93,6 +93,16 @@ fi
 echo
 
 run "cargo fmt" cargo fmt --all --check
+if [ "$FULL" -eq 1 ] || [ "$ALL" -eq 1 ] || [ "${#FILES[@]}" -eq 0 ]; then
+  run "Rust 行数" bash scripts/check-rust-length.sh
+else
+  run "Rust 行数" bash scripts/check-rust-length.sh --paths "${FILES[@]}"
+fi
+case " ${FILES[*]} " in
+  *" scripts/rust-length/"*|*" scripts/check-rust-length.sh "*)
+    run "Rust 行数检查自测" bash scripts/check-rust-length.sh --self-test
+    ;;
+esac
 
 if [ "$FULL" -eq 1 ] || [ "$ALL" -eq 1 ]; then
   run "cargo clippy" cargo clippy --locked --quiet --all-targets
