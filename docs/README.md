@@ -2,6 +2,11 @@
 
 按 `project-development` v9 的文档体系组织，所有文档为 UTF-8 Markdown。
 
+## 使用说明
+
+- [命令行 API](API.md) · 无窗口与桌面命令、参数、返回值、错误码和日志。
+- [MCP 使用说明](MCP.md) · AI 客户端配置、工具参数、调用示例和排错。
+
 | 目录 | 放什么 | 命名 | 对应模板 |
 |---|---|---|---|
 | `proposals/` | 开发草案、需求确认单 | `YYYY-MM-DD-<主题>.md` | `assets/proposal.md`、`assets/intent.md` |
