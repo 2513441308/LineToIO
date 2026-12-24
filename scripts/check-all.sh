@@ -95,14 +95,14 @@ echo
 run "cargo fmt" cargo fmt --all --check
 
 if [ "$FULL" -eq 1 ] || [ "$ALL" -eq 1 ]; then
-  run "cargo clippy" cargo clippy --quiet --all-targets
-  run "cargo test" cargo test --quiet
+  run "cargo clippy" cargo clippy --locked --quiet --all-targets
+  run "cargo test" cargo test --locked --quiet
 elif [ "${#AFFECTED_LIST[@]}" -eq 0 ]; then
   skip "cargo clippy" "未涉及 Rust 包"
   skip "cargo test" "未涉及 Rust 包"
 else
-  run "cargo clippy" cargo clippy --quiet --all-targets "${CARGO_SCOPE[@]}"
-  run "cargo test" cargo test --quiet "${CARGO_SCOPE[@]}"
+  run "cargo clippy" cargo clippy --locked --quiet --all-targets "${CARGO_SCOPE[@]}"
+  run "cargo test" cargo test --locked --quiet "${CARGO_SCOPE[@]}"
 fi
 
 run "crate 分层" bash -c 'bash scripts/check-layers-test.sh && bash scripts/check-layers.sh'
