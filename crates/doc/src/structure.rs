@@ -96,7 +96,130 @@ fn name_valid(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 
+fn can_contain(element: &Element) -> bool {
+    matches!(
+        element.kind,
+        ElementKind::Shape { .. }
+            | ElementKind::Text { .. }
+            | ElementKind::Image { .. }
+            | ElementKind::Webpage { .. }
+    )
+}
+
+fn validate_acyclic(parents: &BTreeMap<ElementId, ElementId>) -> Result<(), &'static str> {
+    let mut finished = BTreeSet::new();
+    let mut active = BTreeSet::new();
+    let mut chain = Vec::new();
+    for &child in parents.keys() {
+        let mut at = child;
+        while let Some(&parent) = parents.get(&at) {
+            if finished.contains(&at) {
+                break;
+            }
+            if !active.insert(at) {
+                return Err("cyclic_parent");
+            }
+            chain.push(at);
+            at = parent;
+        }
+        for id in chain.drain(..) {
+            active.remove(&id);
+            finished.insert(id);
+        }
+    }
+    Ok(())
+}
+
 impl ElementStore {
+    /// Install complete persisted layer and container metadata after loading the elements.
+    /// Existing element and frame order are unchanged. Loading preserves locked layers
+    /// without replaying editing commands. Invalid metadata leaves the store untouched.
+    pub fn restore_persisted_structure(
+        &mut self,
+        layers: Vec<DocumentLayer>,
+        assignments: &[(ElementId, LayerId)],
+        container_links: &[(ElementId, ElementId)],
+    ) -> Result<(), &'static str> {
+        let mut layer_ids = BTreeSet::new();
+        for layer in &layers {
+            if !name_valid(&layer.name) {
+                return Err("invalid_layer_name");
+            }
+            if !layer_ids.insert(layer.id) {
+                return Err("duplicate_layer");
+            }
+        }
+        if !layer_ids.contains(&LayerId::DEFAULT) {
+            return Err("missing_default_layer");
+        }
+        let mut next = Structure {
+            next_layer: layer_ids
+                .last()
+                .ok_or("missing_default_layer")?
+                .0
+                .saturating_add(1),
+            layers,
+            membership: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            children: BTreeMap::new(),
+        };
+        for &(element, layer) in assignments {
+            if self.get(element).is_none() || !layer_ids.contains(&layer) {
+                return Err("invalid_layer_assignment");
+            }
+            if next.membership.insert(element, layer).is_some() {
+                return Err("duplicate_layer_assignment");
+            }
+        }
+        next.membership
+            .retain(|_, layer| *layer != LayerId::DEFAULT);
+        let layer_of = |id| {
+            next.membership
+                .get(&id)
+                .copied()
+                .unwrap_or(LayerId::DEFAULT)
+        };
+        let mut framed = BTreeSet::new();
+        for element in self.iter() {
+            if let ElementKind::Frame { members, .. } = &element.kind {
+                for &child in members {
+                    if !self
+                        .get(child)
+                        .is_some_and(|e| !matches!(e.kind, ElementKind::Frame { .. }))
+                        || !framed.insert(child)
+                    {
+                        return Err("invalid_frame");
+                    }
+                    if layer_of(child) != layer_of(element.id) {
+                        return Err("cross_layer_parent");
+                    }
+                }
+            }
+        }
+        for &(child, parent) in container_links {
+            if !self
+                .get(child)
+                .is_some_and(|e| !matches!(e.kind, ElementKind::Frame { .. }))
+                || !self.get(parent).is_some_and(can_contain)
+            {
+                return Err("invalid_container");
+            }
+            if framed.contains(&child) || next.parents.insert(child, parent).is_some() {
+                return Err("multiple_parents");
+            }
+            if layer_of(child) != layer_of(parent) {
+                return Err("cross_layer_parent");
+            }
+        }
+        // Frames cannot be children in either relation. Only generic links can form cycles.
+        validate_acyclic(&next.parents)?;
+        for (&child, &parent) in &next.parents {
+            next.children.entry(parent).or_default().insert(child);
+        }
+        self.structure = Arc::new(next);
+        Ok(())
+    }
+
     pub fn layers(&self) -> &[DocumentLayer] {
         &self.structure.layers
     }
@@ -272,13 +395,8 @@ impl ElementStore {
         }
         if let Some(parent) = parent {
             let parent_element = self.get(parent).ok_or("missing_target")?;
-            if !matches!(
-                parent_element.kind,
-                ElementKind::Shape { .. }
-                    | ElementKind::Text { .. }
-                    | ElementKind::Image { .. }
-                    | ElementKind::Webpage { .. }
-            ) || matches!(child_element.kind, ElementKind::Frame { .. })
+            if !can_contain(parent_element)
+                || matches!(child_element.kind, ElementKind::Frame { .. })
             {
                 return Err("invalid_container");
             }
@@ -399,15 +517,7 @@ impl ElementStore {
             && self.container_links().all(|(child, parent)| {
                 self.get(child)
                     .is_some_and(|e| !matches!(e.kind, ElementKind::Frame { .. }))
-                    && self.get(parent).is_some_and(|e| {
-                        matches!(
-                            e.kind,
-                            ElementKind::Shape { .. }
-                                | ElementKind::Text { .. }
-                                | ElementKind::Image { .. }
-                                | ElementKind::Webpage { .. }
-                        )
-                    })
+                    && self.get(parent).is_some_and(can_contain)
                     && self.frame_of(child).is_none()
                     && self.element_layer(child) == self.element_layer(parent)
             })
@@ -494,6 +604,121 @@ mod tests {
             z: 0,
         });
         id
+    }
+
+    #[test]
+    fn persisted_structure_preserves_order_ids_and_locked_layers() -> Result<(), &'static str> {
+        let mut doc = Document::new();
+        let root = shape(&mut doc);
+        let child = shape(&mut doc);
+        let layer = DocumentLayer {
+            id: LayerId((1 << 53) + 1),
+            name: "锁定的隐藏图层".into(),
+            visible: false,
+            locked: true,
+        };
+        let layers = vec![layer.clone(), DocumentLayer::default_layer()];
+        let store = doc.elements_mut();
+        store.restore_persisted_structure(
+            layers.clone(),
+            &[(root, layer.id), (child, layer.id)],
+            &[(child, root)],
+        )?;
+        assert_eq!(store.layers(), layers);
+        assert_eq!(store.element_layer(child), layer.id);
+        assert_eq!(
+            store.parent_of(child),
+            Some(ParentRelation::Container(root))
+        );
+        assert!(store.is_locked(root));
+        assert!(store.visible_in_draw_order().next().is_none());
+        assert_eq!(
+            store.create_layer("新图层".into())?,
+            LayerId(layer.id.0 + 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_structure_rejects_invalid_bulk_edits_atomically() -> Result<(), &'static str> {
+        let mut doc = Document::new();
+        let a = shape(&mut doc);
+        let b = shape(&mut doc);
+        let c = shape(&mut doc);
+        let store = doc.elements_mut();
+        let layer = store.create_layer("既有图层".into())?;
+        store.move_to_layer(&[c], layer)?;
+        let old = store.clone();
+        let layers = store.layers().to_vec();
+        assert_eq!(
+            store.restore_persisted_structure(layers.clone(), &[], &[(a, b), (b, a)],),
+            Err("cyclic_parent")
+        );
+        assert_eq!(
+            store.restore_persisted_structure(layers.clone(), &[(b, layer)], &[(a, b)],),
+            Err("cross_layer_parent")
+        );
+        assert_eq!(
+            store.restore_persisted_structure(
+                layers.clone(),
+                &[(b, LayerId::DEFAULT), (b, layer)],
+                &[],
+            ),
+            Err("duplicate_layer_assignment")
+        );
+        assert_eq!(
+            store.restore_persisted_structure(layers.clone(), &[], &[(a, b), (a, c)],),
+            Err("multiple_parents")
+        );
+        assert_eq!(
+            store.restore_persisted_structure(vec![layers[1].clone()], &[], &[],),
+            Err("missing_default_layer")
+        );
+        assert!(store.shares_structure_with(&old));
+        assert_eq!(store.element_layer(c), layer);
+        assert_eq!(store.container_of(a), None);
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_structure_validates_frames_and_deep_container_chains() -> Result<(), &'static str>
+    {
+        let mut doc = Document::new();
+        let ids: Vec<_> = (0..2048).map(|_| shape(&mut doc)).collect();
+        let (&leaf, &root) = (ids.first().ok_or("leaf")?, ids.last().ok_or("root")?);
+        let frame = doc.alloc_id();
+        let clip = Rect::new(0.0, 0.0, 25.0, 25.0);
+        doc.add(Element {
+            id: frame,
+            name: "画框".into(),
+            kind: ElementKind::Frame {
+                bounds: clip,
+                members: vec![root],
+            },
+            style: Style::default(),
+            locked: false,
+            z: 0,
+        });
+        let store = doc.elements_mut();
+        let layer = store.create_layer("另一个图层".into())?;
+        let layers = store.layers().to_vec();
+        let mut links: Vec<_> = ids.windows(2).map(|pair| (pair[0], pair[1])).collect();
+        store.restore_persisted_structure(layers.clone(), &[], &links)?;
+        assert_eq!(store.clip_of(leaf), Some(clip));
+        let live = store.clone();
+        assert_eq!(
+            store.restore_persisted_structure(layers.clone(), &[(frame, layer)], &links),
+            Err("cross_layer_parent"),
+        );
+        links.push((root, leaf));
+        assert_eq!(
+            store.restore_persisted_structure(layers, &[], &links),
+            Err("multiple_parents"),
+        );
+        assert!(store.shares_structure_with(&live));
+        assert_eq!(store.parent_of(root), Some(ParentRelation::Frame(frame)));
+        assert_eq!(store.clip_of(leaf), Some(clip));
+        Ok(())
     }
 
     #[test]
