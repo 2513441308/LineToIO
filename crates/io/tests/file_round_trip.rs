@@ -4,6 +4,33 @@ use lineto_doc::{ArrowEndpoint, Document, Element, ElementKind, ShapeKind, Style
 use lineto_geom::Rect;
 
 #[test]
+fn legacy_save_refuses_document_settings_without_replacing_existing_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::DocumentSettings;
+    let path =
+        std::env::temp_dir().join(format!("lineto-settings-guard-{}.lto", std::process::id()));
+    let mut doc = Document::new();
+    lineto_io::save(&path, &doc)?;
+    let prior = std::fs::read(&path)?;
+    let settings = DocumentSettings {
+        background: Some([0, 0, 0, 0]),
+        ..DocumentSettings::default()
+    };
+    assert!(doc.set_settings(settings).is_ok());
+    assert!(matches!(
+        lineto_io::save(&path, &doc),
+        Err(lineto_io::json::Error::UnsupportedDocumentSettings)
+    ));
+    assert_eq!(std::fs::read(&path)?, prior);
+    assert_eq!(
+        lineto_io::open(&path)?.settings(),
+        DocumentSettings::default()
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn save_then_open_restores_the_same_document() {
     let dir = std::env::temp_dir().join(format!("lineto-io-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("建临时目录");

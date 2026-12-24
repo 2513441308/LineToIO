@@ -33,12 +33,17 @@ pub enum Error {
     Invalid(String),
     /// 文件版本高于当前程序。
     UnsupportedVersion(u32),
+    /// The current legacy writer cannot preserve formal document settings.
+    UnsupportedDocumentSettings,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Invalid(msg) => write!(f, "文件格式错误：{msg}"),
+            Error::UnsupportedDocumentSettings => {
+                write!(f, "当前文件格式无法保留页面、背景或文档网格设置")
+            }
             Error::UnsupportedVersion(v) => {
                 write!(
                     f,
@@ -61,6 +66,9 @@ impl From<std::io::Error> for Error {
 
 /// 把文档写成 JSON 文本。
 pub fn to_string(doc: &Document) -> Result<String, Error> {
+    if doc.settings() != lineto_doc::DocumentSettings::default() {
+        return Err(Error::UnsupportedDocumentSettings);
+    }
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
     out.push_str("{\n  \"version\": ");
     let has_fixed = doc.elements().iter().any(|e| {

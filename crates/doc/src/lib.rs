@@ -16,7 +16,7 @@ mod raster;
 mod store;
 mod stroke;
 
-pub use document::Document;
+pub use document::{Document, DocumentGrid, DocumentSettings, DocumentSettingsError};
 pub use element::{
     ArrowEndpoint, ArrowHead, BrushFill, BrushKind, BrushStyle, Element, ElementKind, FontFamily,
     FontWeight, MAX_STROKE_POINTS, ShapeKind, ShapeSpec, StrokeStyle, Style, TextAlign, TextRun,

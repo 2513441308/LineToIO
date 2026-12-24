@@ -199,21 +199,39 @@ impl ElementStore {
             .all(|&id| self.shared_member_is_valid(id))
     }
 
-    /// Enumerates IDs in blocks not shared with the other snapshot, in drawing order.
+    /// IDs at differing positions in two snapshots. Shared blocks are skipped;
+    /// equal records at the same position inside detached blocks are skipped too.
+    /// A position can contribute both its old and its new ID.
     pub fn changed_block_ids<'a>(
         &'a self,
         other: &'a Self,
     ) -> impl Iterator<Item = ElementId> + 'a {
-        self.blocks
-            .iter()
-            .enumerate()
-            .filter(move |(index, block)| {
-                !other
-                    .blocks
-                    .get(*index)
-                    .is_some_and(|b| Arc::ptr_eq(block, b))
+        (0..self.blocks.len().max(other.blocks.len()))
+            .filter_map(move |index| {
+                let a = self.blocks.get(index);
+                let b = other.blocks.get(index);
+                if matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(a, b)) {
+                    return None;
+                }
+                Some((
+                    a.map_or(&[][..], |block| block.elements.as_slice()),
+                    b.map_or(&[][..], |block| block.elements.as_slice()),
+                ))
             })
-            .flat_map(|(_, block)| block.iter().map(|element| element.id))
+            .flat_map(|(a, b)| {
+                (0..a.len().max(b.len())).flat_map(move |i| {
+                    let (a, b) = (a.get(i), b.get(i));
+                    if a == b {
+                        [None, None]
+                    } else if a.zip(b).is_some_and(|(a, b)| a.id == b.id) {
+                        [a.map(|e| e.id), None]
+                    } else {
+                        [a.map(|e| e.id), b.map(|e| e.id)]
+                    }
+                    .into_iter()
+                    .flatten()
+                })
+            })
     }
 
     pub fn changed_shared_starts<'a>(
@@ -427,6 +445,11 @@ mod tests {
                 .elements()
                 .get(ids[BLOCK])
                 .is_some_and(|e| !e.locked)
+        );
+        assert!(
+            store
+                .changed_block_ids(snapshot.elements())
+                .eq([ids[BLOCK]])
         );
         assert!(Arc::ptr_eq(&store.index, &snapshot.elements().index));
         for (i, b) in store.blocks.iter().enumerate() {

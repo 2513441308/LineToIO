@@ -114,6 +114,11 @@ impl Session {
         }
     }
 
+    /// A process-local identity independent of numeric IDs in loaded documents.
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
     pub fn doc(&self) -> &Document {
         &self.doc
     }
@@ -345,7 +350,8 @@ impl Session {
         }
         let before = self.doc_version();
         let finalized = self.finalized_translation();
-        let mut working = finalized.as_ref().unwrap_or(&self.doc).clone();
+        let base = finalized.as_ref().unwrap_or(&self.doc);
+        let mut working = base.clone();
         let mut changed = Vec::new();
         let mut selection = SelectionChange::Keep;
         for command in &commands {
@@ -369,14 +375,16 @@ impl Session {
                 }
             }
         }
-        if changed.is_empty() {
-            self.log_rejected("batch", before, "unchanged");
-            return CommandOutcome::Unchanged;
-        }
-        let change = self.compare_documents(&working);
+        // Pending ownership is the batch's starting point, not part of its net
+        // effect. A no-op cannot finalize a gesture or change undo/redo.
+        let mut change = ChangeSet::new(self.id, before, before);
+        change.compare(base, &working);
         if change.is_empty() {
             self.log_rejected("batch", before, "unchanged");
             return CommandOutcome::Unchanged;
+        }
+        if finalized.is_some() {
+            change = self.compare_documents(&working);
         }
         self.translation = None;
         let previous = std::mem::replace(&mut self.doc, working);
@@ -562,6 +570,14 @@ impl Session {
 fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'static str> {
     use lineto_doc::ElementKind;
     match command {
+        Command::SetDocumentSettings(settings) => {
+            let mut next = doc.clone();
+            match next.set_settings(*settings) {
+                Ok(true) => Ok(planned(next, SelectionChange::Keep, Vec::new())),
+                Ok(false) => Err("unchanged"),
+                Err(_) => Err("invalid_document_settings"),
+            }
+        }
         Command::AddWebpage { bounds, url } => {
             let size = ShapeKind::MIN_INTERACTIVE_SIZE;
             let url = lineto_doc::webpage_url(url)
@@ -1715,6 +1731,21 @@ mod tests {
             });
             let before = session.doc_version();
             assert_eq!(session.doc().elements().frame_of(shape), None);
+            let receipt = session.last_change().cloned();
+            let settings = lineto_doc::DocumentSettings {
+                background: Some([0, 0, 0, 0]),
+                ..Default::default()
+            };
+            assert_eq!(
+                session.execute_batch(vec![
+                    Command::SetDocumentSettings(settings),
+                    Command::SetDocumentSettings(Default::default()),
+                ]),
+                CommandOutcome::Unchanged
+            );
+            assert_eq!(session.doc_version(), before);
+            assert_eq!(session.last_change(), receipt.as_ref());
+            assert_eq!(session.doc().elements().frame_of(shape), None);
             let command = Command::SetText {
                 id: shape,
                 text: "after drag".into(),
@@ -1751,6 +1782,90 @@ mod tests {
                     .min_x,
                 0.0
             );
+        }
+    }
+
+    #[test]
+    fn document_settings_are_atomic_undoable_and_distinct_from_object_changes() {
+        use lineto_doc::{DocumentGrid, DocumentSettings};
+        let mut session = Session::new();
+        let id = add_shape(&mut session, 0.0);
+        let old_version = session.doc_version();
+        let old_receipt = session.last_change().cloned();
+        let initial = session.doc().settings();
+        let settings = DocumentSettings {
+            page: Some(Rect::new(-20.0, -10.0, 500.0, 320.0)),
+            background: Some([18, 30, 90, 0]),
+            grid: Some(DocumentGrid {
+                origin: Point::new(1.0, 2.0),
+                spacing: 12.0,
+            }),
+        };
+        let invalid = DocumentSettings {
+            page: Some(Rect::new(-f64::MAX, 0.0, f64::MAX, 1.0)),
+            ..settings
+        };
+        assert_eq!(
+            session.execute_batch(vec![
+                Command::SetDocumentSettings(settings),
+                Command::SetDocumentSettings(invalid)
+            ]),
+            CommandOutcome::Rejected {
+                reason: "invalid_document_settings"
+            }
+        );
+        assert_eq!(session.doc().settings(), initial);
+        assert_eq!(session.doc_version(), old_version);
+        assert_eq!(session.last_change(), old_receipt.as_ref());
+        assert_eq!(
+            session.execute_batch(vec![
+                Command::SetDocumentSettings(settings),
+                Command::SetDocumentSettings(initial)
+            ]),
+            CommandOutcome::Unchanged
+        );
+        assert_eq!(session.doc_version(), old_version);
+        for batch in [true, false] {
+            // Undo clears selection; verify each settings entrypoint preserves it.
+            session.selection_mut().set(vec![id]);
+            let command = Command::SetDocumentSettings(settings);
+            let outcome = if batch {
+                session.execute_batch(vec![command])
+            } else {
+                session.execute(command)
+            };
+            assert_eq!(
+                outcome,
+                CommandOutcome::Applied {
+                    changed: Vec::new()
+                }
+            );
+            assert_eq!(session.doc().settings(), settings);
+            assert_eq!(session.selection().ids(), &[id]);
+            let receipt = session.last_change().expect("settings receipt");
+            assert!(receipt.settings_changed);
+            assert!(
+                receipt.modified.is_empty()
+                    && receipt.added.is_empty()
+                    && receipt.removed.is_empty()
+            );
+            let receipt = receipt.clone();
+            assert_eq!(
+                session.execute(Command::SetDocumentSettings(settings)),
+                CommandOutcome::Unchanged
+            );
+            assert_eq!(session.last_change(), Some(&receipt));
+            session.undo();
+            assert_eq!(session.doc().settings(), initial);
+            assert!(
+                session
+                    .last_change()
+                    .expect("undo receipt")
+                    .settings_changed
+            );
+            session.redo();
+            assert_eq!(session.doc().settings(), settings);
+            session.undo();
         }
     }
 

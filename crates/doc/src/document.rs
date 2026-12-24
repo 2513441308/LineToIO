@@ -1,12 +1,37 @@
 //! 文档根类型。
 
+use lineto_geom::{Point, Rect};
+
 use crate::{Element, ElementId, ElementStore, IdGen};
+
+/// A square grid, expressed in document units, not screen pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DocumentGrid {
+    pub origin: Point,
+    pub spacing: f64,
+}
+
+/// Formal document overrides. `None` preserves the inherited canvas behavior;
+/// an explicit transparent background is distinct from no override.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DocumentSettings {
+    pub page: Option<Rect>,
+    pub background: Option<[u8; 4]>,
+    pub grid: Option<DocumentGrid>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentSettingsError {
+    InvalidPage,
+    InvalidGrid,
+}
 
 /// 一张图。克隆开销低，可作为撤销快照。
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     elements: ElementStore,
     ids: IdGen,
+    settings: DocumentSettings,
 }
 
 impl Document {
@@ -14,7 +39,37 @@ impl Document {
         Document {
             elements: ElementStore::new(),
             ids: IdGen::new(),
+            settings: DocumentSettings::default(),
         }
+    }
+
+    pub fn settings(&self) -> DocumentSettings {
+        self.settings
+    }
+
+    /// Validates the entire update before writing. Returns whether content changed.
+    pub fn set_settings(
+        &mut self,
+        settings: DocumentSettings,
+    ) -> Result<bool, DocumentSettingsError> {
+        if let Some(page) = settings.page
+            && ![page.width(), page.height()]
+                .into_iter()
+                .all(|n| n.is_finite() && n > 0.0)
+        {
+            return Err(DocumentSettingsError::InvalidPage);
+        }
+        if let Some(grid) = settings.grid
+            && (!grid.origin.x.is_finite()
+                || !grid.origin.y.is_finite()
+                || !grid.spacing.is_finite()
+                || grid.spacing <= 0.0)
+        {
+            return Err(DocumentSettingsError::InvalidGrid);
+        }
+        let changed = self.settings != settings;
+        self.settings = settings;
+        Ok(changed)
     }
 
     pub fn elements(&self) -> &ElementStore {

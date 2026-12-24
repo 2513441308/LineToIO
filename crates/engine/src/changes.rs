@@ -25,6 +25,7 @@ pub struct ChangeSet {
     pub modified: Vec<ElementId>,
     /// A surviving object changed its position in the drawing sequence.
     pub order_changed: bool,
+    pub settings_changed: bool,
     pub relations_changed: Vec<ElementId>,
     /// Includes objects with unchanged records whose derived route or clip may change.
     pub invalidated: Vec<ElementId>,
@@ -41,6 +42,7 @@ impl ChangeSet {
             removed: Vec::new(),
             modified: Vec::new(),
             order_changed: false,
+            settings_changed: false,
             relations_changed: Vec::new(),
             invalidated: Vec::new(),
             replaced: before.generation != after.generation,
@@ -48,6 +50,7 @@ impl ChangeSet {
     }
 
     pub(crate) fn compare(&mut self, before: &Document, after: &Document) {
+        self.settings_changed = before.settings() != after.settings();
         let (old, new) = (before.elements(), after.elements());
         let mut invalidated = BTreeSet::new();
         let mut relations = BTreeSet::new();
@@ -56,7 +59,6 @@ impl ChangeSet {
         let shared_ids: BTreeSet<_> = old.changed_shared_starts(new).collect();
         let candidates: BTreeSet<_> = old
             .changed_block_ids(new)
-            .chain(new.changed_block_ids(old))
             .chain(shared_ids.iter().copied())
             .collect();
         let endpoints = |kind: &ElementKind| match kind {
@@ -150,6 +152,7 @@ impl ChangeSet {
             && self.modified.is_empty()
             && self.relations_changed.is_empty()
             && !self.order_changed
+            && !self.settings_changed
             && !self.replaced
     }
 }

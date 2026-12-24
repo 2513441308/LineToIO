@@ -6,6 +6,8 @@ use lineto_geom::{Point, Rect};
 /// 一条可执行、可记录的命令。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    /// Update formal page, background and grid in one transaction.
+    SetDocumentSettings(lineto_doc::DocumentSettings),
     AddWebpage {
         bounds: Rect,
         url: String,
@@ -128,6 +130,7 @@ impl Command {
     /// 稳定的命令标识，用于日志的 `command` 字段；不包含任何参数值。
     pub fn name(&self) -> &'static str {
         match self {
+            Command::SetDocumentSettings(_) => "set_document_settings",
             Command::AddWebpage { .. } => "add_webpage",
             Command::AddFrame { .. } => "add_frame",
             Command::RenameFrame { .. } => "rename_frame",
