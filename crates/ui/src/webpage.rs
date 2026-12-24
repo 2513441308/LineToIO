@@ -1,10 +1,11 @@
 use egui::{Pos2, Rect, Vec2};
-use lineto_doc::ElementId;
+use lineto_doc::{ElementId, WebpageSource};
+use std::collections::HashMap;
 
 /// Geometry in egui points relative to the desktop window's content.
 pub struct WebPreview<'a> {
     pub id: ElementId,
-    pub url: &'a str,
+    pub source: &'a WebpageSource,
     pub bounds: Rect,
     pub clip: Rect,
     pub pixels_per_point: f32,
@@ -13,14 +14,16 @@ pub struct WebPreview<'a> {
 pub enum WebPreviewEvent {
     Loading,
     Loaded,
-    Hidden,
     Exit,
     Failed(String),
 }
 
 pub trait WebPreviewHost {
-    fn update(&mut self, frame: &eframe::Frame, preview: Option<WebPreview<'_>>)
-    -> WebPreviewEvent;
+    fn update(
+        &mut self,
+        frame: &eframe::Frame,
+        previews: &[WebPreview<'_>],
+    ) -> Vec<(ElementId, WebPreviewEvent)>;
 
     /// 临时隐藏网页视图（菜单、弹窗或文字编辑遮挡），保留活动页面和加载状态。
     fn hide(&mut self) {}
@@ -28,18 +31,42 @@ pub trait WebPreviewHost {
 
 #[derive(Debug, Default)]
 pub(crate) struct WebpageState {
-    pub placement: Option<String>,
-    pub active: Option<ElementId>,
-    pub loading: bool,
-    pub error: Option<(ElementId, String)>,
+    pub placement: Option<WebpageSource>,
+    pub cards: HashMap<ElementId, CardStatus>,
+    pub edit: Option<ElementId>,
     pub open_external: Option<String>,
     pub viewport: Option<Rect>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CardStatus {
+    Loading,
+    Loaded,
+    Error(String),
+}
+
+impl WebpageState {
+    pub fn is_open(&self, id: ElementId) -> bool {
+        matches!(
+            self.cards.get(&id),
+            Some(CardStatus::Loading | CardStatus::Loaded)
+        )
+    }
+
+    pub fn toggle(&mut self, id: ElementId) {
+        if self.is_open(id) {
+            self.cards.remove(&id);
+        } else {
+            self.cards.insert(id, CardStatus::Loading);
+        }
+    }
 }
 
 const HEADER_HEIGHT: f32 = 68.0;
 const BUTTON_TOP: f32 = 32.0;
 const BUTTON_HEIGHT: f32 = 28.0;
 const MIN_BODY_HEIGHT: f32 = 20.0;
+const FULL_BROWSER_BUTTON_WIDTH: f32 = 118.0;
 
 /// 卡片缩小时按比例压缩头部，优先给网页主体保留空间；默认尺寸保持原布局。
 pub(crate) fn header_height(rect: Rect) -> f32 {
@@ -55,7 +82,7 @@ pub(crate) fn header_height(rect: Rect) -> f32 {
     }
 }
 
-pub(crate) fn buttons(rect: Rect, active: bool) -> (Rect, Option<Rect>) {
+pub(crate) fn buttons(rect: Rect, has_url: bool) -> (Rect, Option<Rect>) {
     let header = header_height(rect);
     let scale = (header / HEADER_HEIGHT).clamp(0.0, 1.0);
     let y = rect.top() + BUTTON_TOP * scale;
@@ -63,20 +90,56 @@ pub(crate) fn buttons(rect: Rect, active: bool) -> (Rect, Option<Rect>) {
     let height = (BUTTON_HEIGHT * scale).min(available);
     let left = rect.left() + 10.0;
     let width = (rect.width() - 20.0).max(1.0);
-    let primary = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width.min(92.0), height));
-    let browser = (!active && width >= 218.0).then(|| {
+    let browser_width = if has_url && width >= 218.0 {
+        FULL_BROWSER_BUTTON_WIDTH
+    } else if has_url && width >= 128.0 {
+        54.0
+    } else {
+        0.0
+    };
+    let primary_width = if browser_width > 0.0 {
+        width - browser_width - 8.0
+    } else {
+        width
+    };
+    let primary = Rect::from_min_size(
+        Pos2::new(left, y),
+        Vec2::new(primary_width.min(92.0), height),
+    );
+    let browser = (browser_width > 0.0).then(|| {
         Rect::from_min_size(
             Pos2::new(primary.right() + 8.0, y),
-            Vec2::new(118.0, height),
+            Vec2::new(browser_width, height),
         )
     });
     (primary, browser)
 }
 
+pub(crate) fn browser_label(button: Rect) -> &'static str {
+    if button.width() >= FULL_BROWSER_BUTTON_WIDTH {
+        "在浏览器中打开"
+    } else {
+        "浏览器"
+    }
+}
+
+pub(crate) fn settings_button(rect: Rect) -> Rect {
+    let height = 24.0 * header_height(rect) / HEADER_HEIGHT;
+    let width = rect.width().min(54.0) - 4.0;
+    Rect::from_min_size(
+        egui::pos2(rect.right() - width - 4.0, rect.top() + height * 0.15),
+        Vec2::new(width.max(0.0), height),
+    )
+}
+
 pub(crate) fn body(rect: Rect) -> Rect {
+    let bezel = (rect.width() * 0.04).clamp(1.0, 6.0);
     Rect::from_min_max(
-        Pos2::new(rect.left() + 1.0, rect.top() + header_height(rect)),
-        rect.max - Vec2::splat(1.0),
+        Pos2::new(rect.left() + bezel, rect.top() + header_height(rect)),
+        Pos2::new(
+            rect.right() - bezel,
+            rect.bottom() - (rect.height() * 0.04).clamp(1.0, 6.0),
+        ),
     )
 }
 
@@ -88,12 +151,19 @@ mod tests {
     fn default_layout_keeps_header_and_body_inside_card() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
         let body = body(rect);
-        let (primary, browser) = buttons(rect, false);
+        let (primary, browser) = buttons(rect, true);
         assert_eq!(body.top(), 68.0);
         assert!(body.is_positive());
         assert!(rect.contains_rect(body));
         assert!(rect.contains_rect(primary));
         assert!(browser.is_some_and(|button| rect.contains_rect(button)));
+        let narrow = rect.with_max_x(158.0);
+        let (primary, browser) = buttons(narrow, true);
+        assert!(browser.is_some_and(|button| {
+            narrow.contains_rect(button)
+                && button.left() > primary.right()
+                && browser_label(button) == "浏览器"
+        }));
     }
 
     #[test]
@@ -101,7 +171,7 @@ mod tests {
         for height in [2.0, 20.0, 32.0, 60.0, 88.0] {
             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, height));
             let body = body(rect);
-            let (primary, browser) = buttons(rect, false);
+            let (primary, browser) = buttons(rect, true);
             assert!(body.min.y < body.max.y, "高度 {height} 的网页主体应为正");
             assert!(rect.contains_rect(body), "高度 {height} 的网页主体不应越界");
             assert!(

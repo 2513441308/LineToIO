@@ -57,7 +57,7 @@ pub enum DisplayItem {
     Webpage {
         id: lineto_doc::ElementId,
         bounds: Rect,
-        url: String,
+        source: lineto_doc::WebpageSource,
         selected: bool,
     },
     Frame {
@@ -154,10 +154,10 @@ impl Scene {
         for element in doc.elements().visible_in_draw_order() {
             let selected = false;
             match &element.kind {
-                ElementKind::Webpage { bounds, url } => items.push(DisplayItem::Webpage {
+                ElementKind::Webpage { bounds, source } => items.push(DisplayItem::Webpage {
                     id: element.id,
                     bounds: *bounds,
-                    url: url.clone(),
+                    source: source.clone(),
                     selected,
                 }),
                 ElementKind::Frame { bounds, .. } => items.push(DisplayItem::Frame {

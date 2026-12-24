@@ -101,7 +101,7 @@ impl Scene {
                 )?;
             }
             let s = match item {
-                DisplayItem::Webpage { bounds, url, .. } => {
+                DisplayItem::Webpage { bounds, source, .. } => {
                     writeln!(
                         out,
                         r##"<rect x="{}" y="{}" width="{}" height="{}" fill="white" stroke="#8b7560"/>"##,
@@ -110,7 +110,7 @@ impl Scene {
                         bounds.width(),
                         bounds.height()
                     )?;
-                    label(&mut out, *bounds, url, &Style::default())?;
+                    label(&mut out, *bounds, source.label(), &Style::default())?;
                     if clip.is_some() {
                         writeln!(out, "</g>")?;
                     }

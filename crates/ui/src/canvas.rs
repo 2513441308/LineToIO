@@ -342,8 +342,8 @@ impl CanvasView {
         self.cancel_drag_drafts_with("user_action");
     }
 
-    pub(crate) fn begin_webpage_placement(&mut self, url: String) {
-        self.webpage.placement = Some(url);
+    pub(crate) fn begin_webpage_placement(&mut self, source: lineto_doc::WebpageSource) {
+        self.webpage.placement = Some(source);
         self.cancel_placement_until_release = true;
     }
 
@@ -358,14 +358,32 @@ impl CanvasView {
         )
     }
 
-    pub(crate) fn webpage_preview<'a>(
+    pub(crate) fn webpage_previews<'a>(
         &self,
         session: &'a Session,
         ctx: &egui::Context,
+    ) -> Vec<crate::WebPreview<'a>> {
+        if self.webpage.cards.is_empty() {
+            return Vec::new();
+        }
+        session
+            .doc()
+            .elements()
+            .visible_in_draw_order()
+            .filter(|element| self.webpage.is_open(element.id))
+            .filter_map(|element| self.webpage_preview(session, ctx, element))
+            .collect()
+    }
+
+    fn webpage_preview<'a>(
+        &self,
+        session: &Session,
+        ctx: &egui::Context,
+        element: &'a lineto_doc::Element,
     ) -> Option<crate::WebPreview<'a>> {
-        let id = self.webpage.active?;
+        let id = element.id;
         let viewport = self.webpage.viewport?;
-        let ElementKind::Webpage { bounds, url } = &session.doc().elements().get(id)?.kind else {
+        let ElementKind::Webpage { bounds, source } = &element.kind else {
             return None;
         };
         let bounds = self.edited_shape_bounds(id, *bounds);
@@ -387,31 +405,33 @@ impl CanvasView {
         // 原生网页视图在画布上方，需按层级裁掉位于网页卡之上的对象区域，
         // 避免盖住上层图元；画框只绘制边线和标题，仅裁掉其标题区域。
         let store = session.doc().elements();
-        if let Some(position) = store.position(id) {
-            for element in store.iter().skip(position + 1) {
-                if !clip.is_positive() {
-                    break;
+        for element in store
+            .visible_in_draw_order()
+            .skip_while(|element| element.id != id)
+            .skip(1)
+        {
+            if !clip.is_positive() {
+                break;
+            }
+            match &element.kind {
+                ElementKind::Frame { bounds, .. } => {
+                    let rect = self.screen_rect(viewport.min, *bounds);
+                    let title = ERect::from_min_max(
+                        Pos2::new(rect.min.x, rect.min.y - 22.0),
+                        Pos2::new(rect.max.x, rect.min.y + 1.0),
+                    );
+                    clip = subtract_clip_rect(clip, title);
                 }
-                match &element.kind {
-                    ElementKind::Frame { bounds, .. } => {
-                        let rect = self.screen_rect(viewport.min, *bounds);
-                        let title = ERect::from_min_max(
-                            Pos2::new(rect.min.x, rect.min.y - 22.0),
-                            Pos2::new(rect.max.x, rect.min.y + 1.0),
-                        );
-                        clip = subtract_clip_rect(clip, title);
-                    }
-                    _ => {
-                        if let Some(bounds) = store.visible_bounds(element) {
-                            clip = subtract_clip_rect(clip, self.screen_rect(viewport.min, bounds));
-                        }
+                _ => {
+                    if let Some(bounds) = store.visible_bounds(element) {
+                        clip = subtract_clip_rect(clip, self.screen_rect(viewport.min, bounds));
                     }
                 }
             }
         }
         Some(crate::WebPreview {
             id,
-            url,
+            source,
             bounds: body,
             clip,
             pixels_per_point: ctx.pixels_per_point(),
@@ -780,7 +800,9 @@ impl CanvasView {
         if escape {
             self.image_placement = None;
             self.webpage.placement = None;
-            self.webpage.active = None;
+            if let [id] = session.selection().ids() {
+                self.webpage.cards.remove(id);
+            }
             if toolbar.active == Tool::Frame && self.frame_creation.is_none() {
                 toolbar.active = Tool::Select;
             }
@@ -877,14 +899,14 @@ impl CanvasView {
             && !self.cancel_placement_until_release
             && response.clicked_by(egui::PointerButton::Primary)
             && let Some(pointer) = pointer_pos.filter(|&pos| on_canvas(pos))
-            && let Some(url) = self.webpage.placement.take()
+            && let Some(source) = self.webpage.placement.take()
         {
             let (x, y) = self.to_doc(
                 f64::from(pointer.x - origin.x),
                 f64::from(pointer.y - origin.y),
             );
             let bounds = self.webpage_placement_bounds(Point::new(x, y));
-            commit_gesture(session, Command::AddWebpage { bounds, url });
+            commit_gesture(session, Command::AddWebpage { bounds, source });
             self.suppress_click = true;
             repaint = true;
         }
@@ -1197,17 +1219,24 @@ impl CanvasView {
                     Tool::Select => {
                         if let Some(id) = hit
                             && let Some(element) = session.doc().elements().get(id)
-                            && let ElementKind::Webpage { bounds, url } = &element.kind
+                            && let ElementKind::Webpage { bounds, source } = &element.kind
                         {
-                            let active = self.webpage.active == Some(id);
-                            let (primary, browser) =
-                                crate::webpage::buttons(self.screen_rect(origin, *bounds), active);
+                            let rect = self.screen_rect(origin, *bounds);
+                            let url = match source {
+                                lineto_doc::WebpageSource::Url { url, .. } => Some(url),
+                                lineto_doc::WebpageSource::Html(_) => None,
+                            };
+                            let (primary, browser) = crate::webpage::buttons(rect, url.is_some());
                             if primary.contains(pointer) {
-                                self.webpage.active = if active { None } else { Some(id) };
-                                self.webpage.loading = !active;
-                                self.webpage.error = None;
-                            } else if browser.is_some_and(|button| button.contains(pointer)) {
+                                self.webpage.toggle(id);
+                            } else if let Some(url) = url
+                                && browser.is_some_and(|button| button.contains(pointer))
+                            {
                                 self.webpage.open_external = Some(url.clone());
+                            } else if crate::webpage::settings_button(rect).contains(pointer)
+                                && !session.doc().elements().is_locked(id)
+                            {
+                                self.webpage.edit = Some(id);
                             }
                         }
                         match hit {
@@ -1332,7 +1361,7 @@ impl CanvasView {
             self.paint_frame(&painter, origin, draft.bounds(), "画框", true);
         }
         if !interrupted
-            && let Some(url) = &self.webpage.placement
+            && let Some(source) = &self.webpage.placement
             && let Some(pointer) = pointer_hover.filter(|&pos| on_canvas(pos))
         {
             let (x, y) = self.to_doc(
@@ -1343,7 +1372,7 @@ impl CanvasView {
                 &painter,
                 origin,
                 self.webpage_placement_bounds(Point::new(x, y)),
-                url,
+                source,
                 None,
                 true,
             );
@@ -1887,10 +1916,10 @@ impl CanvasView {
                 DisplayItem::Webpage {
                     id,
                     bounds,
-                    url,
+                    source,
                     selected,
                 } => {
-                    self.paint_webpage(painter, origin, *bounds, url, Some(*id), *selected);
+                    self.paint_webpage(painter, origin, *bounds, source, Some(*id), *selected);
                 }
                 DisplayItem::Frame {
                     bounds,
@@ -2018,13 +2047,15 @@ impl CanvasView {
         painter: &egui::Painter,
         origin: Pos2,
         bounds: Rect,
-        url: &str,
+        source: &lineto_doc::WebpageSource,
         id: Option<ElementId>,
         selected: bool,
     ) {
+        use crate::webpage::CardStatus;
+
         let rect = self.screen_rect(origin, bounds);
         let palette = self.theme.palette;
-        let color = color32(palette.on_surface);
+        let foreground = color32(palette.on_surface);
         let border = color32(if selected {
             palette.selection
         } else {
@@ -2032,78 +2063,106 @@ impl CanvasView {
         });
         painter.rect(
             rect,
-            6.0,
+            12.0,
             color32(palette.island),
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
         let painter = painter.with_clip_rect(rect.shrink(1.0));
         let font = crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size);
-        painter.text(
-            rect.min + Vec2::new(10.0, 8.0),
-            egui::Align2::LEFT_TOP,
-            url,
-            font.clone(),
-            color,
+        let settings = crate::webpage::settings_button(rect);
+        painter
+            .with_clip_rect(rect.with_max_x(settings.left() - 4.0))
+            .text(
+                rect.min + Vec2::new(10.0, 7.0),
+                egui::Align2::LEFT_TOP,
+                source.label(),
+                font.clone(),
+                foreground,
+            );
+
+        let body = crate::webpage::body(rect);
+        if !body.is_positive() {
+            return;
+        }
+        painter.rect(
+            body,
+            9.0,
+            Color32::from_rgb(30, 32, 39),
+            Stroke::new(1.0, Color32::from_rgb(55, 59, 70)),
+            StrokeKind::Inside,
         );
-        if let Some(id) = id {
-            let active = self.webpage.active == Some(id);
-            let (primary, browser) = crate::webpage::buttons(rect, active);
-            for (button, label) in [
-                (
-                    Some(primary),
-                    if active {
-                        "退出网页"
+
+        let Some(id) = id else { return };
+        let active = self.webpage.is_open(id);
+        let has_url = matches!(source, lineto_doc::WebpageSource::Url { .. });
+        let (primary, browser) = crate::webpage::buttons(rect, has_url);
+        for (button, label) in [
+            (
+                Some(primary),
+                if active {
+                    "关闭卡片"
+                } else {
+                    "开启卡片"
+                },
+            ),
+            (Some(settings), "设置"),
+            (browser, browser.map_or("", crate::webpage::browser_label)),
+        ] {
+            if let Some(button) = button {
+                let hover = painter
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|p| button.contains(p));
+                painter.rect(
+                    button,
+                    6.0,
+                    color32(if hover {
+                        palette.surface_high
                     } else {
-                        "加载网页"
-                    },
-                ),
-                (browser, "在浏览器中打开"),
-            ] {
-                if let Some(button) = button {
-                    let hover = painter
-                        .ctx()
-                        .pointer_hover_pos()
-                        .is_some_and(|p| button.contains(p));
-                    painter.rect(
-                        button,
-                        4.0,
-                        color32(if hover {
-                            palette.surface_high
-                        } else {
-                            palette.surface_mid
-                        }),
-                        Stroke::new(1.0, color32(palette.border)),
-                        StrokeKind::Inside,
-                    );
-                    painter.text(
-                        button.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        font.clone(),
-                        color,
-                    );
-                }
-            }
-            let message = if active && self.webpage.loading {
-                Some("正在加载网页…")
-            } else {
-                self.webpage
-                    .error
-                    .as_ref()
-                    .filter(|(page, _)| *page == id)
-                    .map(|(_, message)| message.as_str())
-            };
-            if let Some(message) = message {
-                let body = crate::webpage::body(rect);
-                painter.text(
-                    body.min + Vec2::new(9.0, 7.0),
-                    egui::Align2::LEFT_TOP,
-                    message,
-                    font,
-                    color,
+                        palette.surface_mid
+                    }),
+                    Stroke::new(1.0, color32(palette.border)),
+                    StrokeKind::Inside,
+                );
+                painter.with_clip_rect(button).text(
+                    button.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    font.clone(),
+                    foreground,
                 );
             }
+        }
+        let progress = painter.ctx().animate_bool_with_time(
+            egui::Id::new(("webpage_power", id)),
+            active,
+            0.38,
+        );
+        let display = painter.with_clip_rect(body.shrink(1.0));
+        if progress > 0.0 && progress < 1.0 {
+            let width = (progress * 2.4).min(1.0) * body.width();
+            let height = ((progress - 0.37) / 0.63).max(0.0).powf(2.2) * body.height();
+            let glow = Color32::from_rgb(220, 235, 255).gamma_multiply((progress * 3.0).min(1.0));
+            display.rect_filled(
+                ERect::from_center_size(body.center(), Vec2::new(width, height.max(2.0))),
+                3.0,
+                glow,
+            );
+        }
+        let message = match self.webpage.cards.get(&id) {
+            Some(CardStatus::Loading) => Some("正在加载…"),
+            Some(CardStatus::Error(message)) => Some(message.as_str()),
+            _ => None,
+        };
+        if let Some(message) = message {
+            display.text(
+                body.center(),
+                egui::Align2::CENTER_CENTER,
+                message,
+                font,
+                Color32::from_rgb(231, 234, 244),
+            );
         }
     }
 

@@ -35,7 +35,11 @@ pub enum Command {
     },
     AddWebpage {
         bounds: Rect,
-        url: String,
+        source: lineto_doc::WebpageSource,
+    },
+    SetWebpageSource {
+        id: ElementId,
+        source: lineto_doc::WebpageSource,
     },
     AddFrame {
         bounds: Rect,
@@ -164,6 +168,7 @@ impl Command {
             Command::SetContainer { .. } => "set_container",
             Command::PasteFragment { .. } => "paste_fragment",
             Command::AddWebpage { .. } => "add_webpage",
+            Command::SetWebpageSource { .. } => "set_webpage_source",
             Command::AddFrame { .. } => "add_frame",
             Command::RenameFrame { .. } => "rename_frame",
             Command::AddImage { .. } => "add_image",

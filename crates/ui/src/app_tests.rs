@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::error::Error>> {
-    use lineto_doc::ElementKind;
+    use lineto_doc::{ElementKind, WebpageSource};
+    use lineto_engine::{Command, CommandOutcome};
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     for _ in 0..3 {
@@ -33,8 +34,8 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     let before = app.session.doc_version();
     workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
     click_label(&mut app, "嵌入网页…");
-    paste(&mut app, "http://example.com");
-    workspace_label(&ctx, &mut app, "请输入有效的 HTTPS 地址");
+    paste(&mut app, "file:///local.html");
+    workspace_label(&ctx, &mut app, "请输入有效的 HTTP 或 HTTPS 地址");
     click_label(&mut app, "放置网页");
     assert!(app.dialogs.is_open());
     click_label(&mut app, "取消");
@@ -43,7 +44,7 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
 
     app.execute_action(&ctx, Action::EmbedWebpage);
     workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-    paste(&mut app, "https://example.com");
+    paste(&mut app, "http://example.com");
     click_label(&mut app, "放置网页");
     assert_eq!(app.session.doc_version(), before);
     workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
@@ -55,19 +56,29 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     };
     let id = element.id;
     let initial_bounds = element.bounds();
-    let url = "https://example.com/";
-    assert!(matches!(&element.kind, ElementKind::Webpage { url: saved, .. } if saved == url));
-    assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
+    let url = "http://example.com/";
+    assert!(
+        matches!(&element.kind, ElementKind::Webpage { source: WebpageSource::Url { url: saved, direct: false }, .. } if saved == url)
+    );
+    assert!(
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_none()
+    );
     app.session.undo();
     assert!(app.session.doc().is_empty());
     app.session.redo();
 
-    click_label(&mut app, "加载网页");
+    click_label(&mut app, "开启卡片");
     let preview = app
         .canvas
-        .webpage_preview(&app.session, &ctx)
+        .webpage_previews(&app.session, &ctx)
+        .into_iter()
+        .next()
         .ok_or("未请求网页预览")?;
-    assert_eq!(preview.url, url);
+    assert_eq!(preview.source.label(), url);
     assert!(preview.clip.is_positive() && preview.bounds.contains_rect(preview.clip));
     let above = lineto_engine::Command::AddShape {
         kind: ShapeKind::Rect,
@@ -80,18 +91,28 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     ));
     let occluded = app
         .canvas
-        .webpage_preview(&app.session, &ctx)
+        .webpage_previews(&app.session, &ctx)
+        .into_iter()
+        .next()
         .ok_or("上层对象不应清除活动网页状态")?;
     assert!(!occluded.clip.is_positive(), "上层对象遮挡区域应被裁掉");
     app.session.undo();
     let restored = app
         .canvas
-        .webpage_preview(&app.session, &ctx)
+        .webpage_previews(&app.session, &ctx)
+        .into_iter()
+        .next()
         .ok_or("撤销上层对象后应恢复预览")?;
     assert!(restored.clip.is_positive());
-    click_label(&mut app, "退出网页");
-    assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
-    click_label(&mut app, "加载网页");
+    click_label(&mut app, "关闭卡片");
+    assert!(
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_none()
+    );
+    click_label(&mut app, "开启卡片");
     workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
     workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
     workspace_frame(
@@ -101,7 +122,11 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     )
     .drop_without_applying_deltas();
     assert!(
-        app.canvas.webpage_preview(&app.session, &ctx).is_some(),
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_some(),
         "按 Esc 只关闭弹出菜单时不应退出活动网页"
     );
     workspace_frame(
@@ -110,7 +135,13 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
         vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
     )
     .drop_without_applying_deltas();
-    assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
+    assert!(
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_none()
+    );
 
     let browser = workspace_label(&ctx, &mut app, "在浏览器中打开");
     workspace_frame(
@@ -127,7 +158,13 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
         matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == url)
     }));
     output.drop_without_applying_deltas();
-    assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
+    assert!(
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_none()
+    );
 
     let delta = egui::vec2(40.0, 20.0);
     let drag = |app: &mut LineToIoApp, start, end| {
@@ -172,10 +209,16 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
     let path = app_temp_save_path("webpage-round-trip");
     lineto_io::save(&path, app.session.doc())?;
     app.session.mark_saved();
-    click_label(&mut app, "加载网页");
+    click_label(&mut app, "开启卡片");
     app.open_with_picker(&ctx, || Some(path.clone()));
     std::fs::remove_file(path)?;
-    assert!(app.canvas.webpage_preview(&app.session, &ctx).is_none());
+    assert!(
+        app.canvas
+            .webpage_previews(&app.session, &ctx)
+            .into_iter()
+            .next()
+            .is_none()
+    );
     let reopened = app
         .session
         .doc()
@@ -183,8 +226,88 @@ fn webpage_card_placement_activation_and_reopen() -> Result<(), Box<dyn std::err
         .get(id)
         .ok_or("重开后缺少网页卡片")?;
     assert_eq!(reopened.bounds(), bounds);
-    assert!(matches!(&reopened.kind, ElementKind::Webpage { url: saved, .. } if saved == url));
-    workspace_label(&ctx, &mut app, "加载网页");
+    assert!(
+        matches!(&reopened.kind, ElementKind::Webpage { source: WebpageSource::Url { url: saved, direct: false }, .. } if saved == url)
+    );
+    workspace_label(&ctx, &mut app, "开启卡片");
+
+    let markup = "<style>h1{color:tomato}</style><h1>静态预览</h1>";
+    let html = WebpageSource::Html(markup.into());
+    let second_center = egui::pos2(1020.0, 655.0);
+    app.execute_action(&ctx, Action::EmbedWebpage);
+    click_label(&mut app, "静态 HTML");
+    paste(&mut app, markup);
+    click_label(&mut app, "放置网页");
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    workspace_click(&ctx, &mut app, second_center);
+    let second = app
+        .session
+        .doc()
+        .elements()
+        .iter()
+        .find(|element| element.id != id)
+        .ok_or("静态 HTML 卡片未放置")?;
+    assert!(matches!(&second.kind, ElementKind::Webpage { source, .. } if *source == html));
+    let second_id = second.id;
+    let power_button = |app: &LineToIoApp, id| -> Result<egui::Pos2, Box<dyn std::error::Error>> {
+        let element = app.session.doc().elements().get(id).ok_or("卡片丢失")?;
+        let bounds = element.bounds();
+        let origin = app.canvas.webpage.viewport.ok_or("找不到画布视口")?.min;
+        let (left, top) = app.canvas.to_screen(bounds.min_x, bounds.min_y);
+        let (right, bottom) = app.canvas.to_screen(bounds.max_x, bounds.max_y);
+        let rect = egui::Rect::from_min_max(
+            origin + egui::vec2(left as f32, top as f32),
+            origin + egui::vec2(right as f32, bottom as f32),
+        );
+        Ok(crate::webpage::buttons(rect, id != second_id).0.center())
+    };
+    for card in [id, second_id] {
+        let button = power_button(&app, card)?;
+        workspace_click(&ctx, &mut app, button);
+        assert!(
+            app.canvas.webpage.is_open(card),
+            "卡片 {card:?} 的开关未触发：{button:?}"
+        );
+    }
+    assert_eq!(app.canvas.webpage_previews(&app.session, &ctx).len(), 2);
+    let button = power_button(&app, id)?;
+    workspace_click(&ctx, &mut app, button);
+    let previews = app.canvas.webpage_previews(&app.session, &ctx);
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].id, second_id);
+    app.canvas
+        .webpage
+        .cards
+        .insert(id, crate::webpage::CardStatus::Error("网页无法加载".into()));
+    workspace_label(&ctx, &mut app, "网页无法加载");
+    workspace_label(&ctx, &mut app, "在浏览器中打开");
+
+    let direct = WebpageSource::Url {
+        url: "http://localhost:8000/".into(),
+        direct: true,
+    };
+    let edited = app.session.execute(Command::SetWebpageSource {
+        id,
+        source: direct.clone(),
+    });
+    assert!(matches!(edited, CommandOutcome::Applied { .. }));
+    app.session.undo();
+    let first = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("撤销后缺少网页卡片")?;
+    assert!(
+        matches!(&first.kind, ElementKind::Webpage { source: WebpageSource::Url { url: saved, direct: false }, .. } if saved == url)
+    );
+    app.session.redo();
+    let encoded = lineto_io::json::to_string(app.session.doc())?;
+    let decoded = lineto_io::json::from_str(&encoded)?;
+    for (card, expected) in [(id, direct), (second_id, html)] {
+        let saved = decoded.elements().get(card).ok_or("保存后缺少网页卡片")?;
+        assert!(matches!(&saved.kind, ElementKind::Webpage { source, .. } if *source == expected));
+    }
     Ok(())
 }
 
@@ -198,9 +321,9 @@ fn hiding_web_preview_keeps_active_page() {
         fn update(
             &mut self,
             _frame: &eframe::Frame,
-            _preview: Option<crate::WebPreview<'_>>,
-        ) -> crate::WebPreviewEvent {
-            crate::WebPreviewEvent::Hidden
+            _previews: &[crate::WebPreview<'_>],
+        ) -> Vec<(ElementId, crate::WebPreviewEvent)> {
+            Vec::new()
         }
         fn hide(&mut self) {
             self.0.set(true);
@@ -210,12 +333,11 @@ fn hiding_web_preview_keeps_active_page() {
     let mut app = LineToIoApp::new();
     let hidden = Rc::new(Cell::new(false));
     app.set_web_preview_host(HideHost(hidden.clone()));
-    app.canvas.webpage.active = Some(ElementId(1));
+    app.canvas.webpage.toggle(ElementId(1));
     app.hide_web_preview();
     assert!(hidden.get(), "遮挡时应通知宿主隐藏网页视图");
-    assert_eq!(
-        app.canvas.webpage.active,
-        Some(ElementId(1)),
+    assert!(
+        app.canvas.webpage.is_open(ElementId(1)),
         "临时隐藏不应退出活动网页"
     );
 }
@@ -1108,6 +1230,71 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
     app.session.undo();
     assert_eq!(app.session.doc().elements().get(id).cloned(), original);
 }
+#[test]
+fn toolbar_hub_retracts_wings_and_opens_them_again() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+    let mut time = 0.0;
+    let mut frame = |app: &mut LineToIoApp, events| {
+        time += 1.0 / 60.0;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |_| app.top_toolbar(&ctx, screen),
+        )
+        .drop_without_applying_deltas();
+        ctx.data(|data| data.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
+            .unwrap_or(Rect::NOTHING)
+    };
+    let mut expanded = Rect::NOTHING;
+    for _ in 0..3 {
+        expanded = frame(&mut app, vec![]);
+    }
+    assert!(expanded.width() > 400.0 && screen.contains_rect(expanded));
+    let center = expanded.center();
+    let click = |pressed| {
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    frame(&mut app, click(true));
+    frame(&mut app, click(false));
+    assert!(!app.toolbar_expanded);
+    let moving = (0..12)
+        .map(|_| frame(&mut app, vec![]))
+        .next_back()
+        .unwrap_or(Rect::NOTHING);
+    assert!(moving.width() < expanded.width() && moving.width() > 64.0);
+    let mut collapsed = moving;
+    for _ in 0..30 {
+        collapsed = frame(&mut app, vec![]);
+    }
+    assert_eq!(collapsed.size(), egui::Vec2::splat(64.0));
+    assert_eq!(collapsed.center(), center);
+    assert!(!collapsed.contains(egui::pos2(expanded.left() + 25.0, center.y)));
+
+    frame(&mut app, click(true));
+    frame(&mut app, click(false));
+    assert!(app.toolbar_expanded);
+    let mut reopened = collapsed;
+    for _ in 0..35 {
+        reopened = frame(&mut app, vec![]);
+    }
+    assert_eq!(reopened, expanded);
+}
+
 #[test]
 fn toolbar_has_no_more_button_and_keeps_uniform_icon_sizes() {
     let ctx = egui::Context::default();
@@ -2409,12 +2596,12 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
         let picker = label(&mut app, "圆珠笔")?;
         gesture(&mut app, picker, picker);
         let option = label(&mut app, "荧光笔")?;
-        let assert_popup = |point: egui::Pos2| match position {
-            Right => assert!(point.x < panel.left(), "{point:?}, {panel:?}"),
-            Bottom => assert!(point.y < panel.top(), "{point:?}, {panel:?}"),
-            Left => assert!(point.x > panel.right(), "{point:?}, {panel:?}"),
+        let assert_popup = |name: &str, point: egui::Pos2| match position {
+            Right => assert!(point.x < panel.left(), "{name}: {point:?}, {panel:?}"),
+            Bottom => assert!(point.y < panel.top(), "{name}: {point:?}, {panel:?}"),
+            Left => assert!(point.x > panel.right(), "{name}: {point:?}, {panel:?}"),
         };
-        assert_popup(option);
+        assert_popup("笔型", option);
         gesture(&mut app, panel.center(), panel.center());
         let color = crate::color_picker::brush_swatch_id("笔迹颜色");
         if position != Bottom {
@@ -2445,7 +2632,15 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             "{position:?}, {swatch:?}, {panel:?}, {:?}",
             trigger.interact_rect
         );
-        assert_popup(label(&mut app, "R")?);
+        let popup = ctx
+            .memory(|memory| memory.area_rect(color))
+            .ok_or("找不到色盘的边框")?;
+        let nearest_edge = match position {
+            Right => popup.right_center(),
+            Bottom => popup.center_bottom(),
+            Left => popup.left_center(),
+        };
+        assert_popup("色盘边框", nearest_edge);
         let blank = pos2(if position == Left { 600.0 } else { 35.0 }, 95.0);
         gesture(&mut app, blank, blank);
         assert!(!egui::Popup::is_id_open(&ctx, color), "{position:?}");
@@ -2492,7 +2687,7 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
                 scroll_advanced(&mut app)?;
             }
             let fill = label(&mut app, "纯色")?;
-            assert_popup(fill);
+            assert_popup("填充", fill);
             gesture(&mut app, fill, fill);
             scroll_advanced(&mut app)?;
             let fill_id = crate::color_picker::brush_swatch_id("填充色");
@@ -2506,7 +2701,7 @@ fn brush_panel_docks_resizes_and_opens_popups_inside_the_workspace() -> Result<(
             let picker = ctx
                 .memory(|m| m.area_rect(fill_id))
                 .ok_or("缺少填充色盘布局")?;
-            assert_popup(picker.center());
+            assert_popup("填充色盘", picker.center());
             gesture(&mut app, blank, blank);
             assert!(!crate::style_editor::brush_popup_open(&ctx));
             assert!(app.session.doc().is_empty());

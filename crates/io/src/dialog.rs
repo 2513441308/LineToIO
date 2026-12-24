@@ -14,6 +14,13 @@ pub fn pick_image() -> Option<PathBuf> {
         .pick_file()
 }
 
+pub fn pick_html() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("导入静态 HTML")
+        .add_filter("HTML", &["html", "htm"])
+        .pick_file()
+}
+
 /// 弹出"打开"对话框。用户取消时返回 `None`。
 pub fn pick_open() -> Option<PathBuf> {
     rfd::FileDialog::new()

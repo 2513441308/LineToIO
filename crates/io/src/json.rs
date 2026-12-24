@@ -20,7 +20,7 @@
 use lineto_doc::{
     ArrowEndpoint, ArrowHead, BrushFill, BrushKind, BrushStyle, Document, Element, ElementId,
     ElementKind, FontFamily, FontWeight, ShapeKind, StrokeStyle, Style, TextAlign, TextRun,
-    TextStyle, VerticalAlign,
+    TextStyle, VerticalAlign, WebpageSource,
 };
 use lineto_geom::{Point, Rect};
 
@@ -121,12 +121,22 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         .elements()
         .iter()
         .any(|e| matches!(e.kind, ElementKind::Frame { .. }));
-    let has_webpages = doc
+    let webpage_version = doc
         .elements()
         .iter()
-        .any(|e| matches!(e.kind, ElementKind::Webpage { .. }));
-    out.push_str(if has_webpages {
-        "8"
+        .filter_map(|element| match &element.kind {
+            ElementKind::Webpage {
+                source: WebpageSource::Url { url, direct: false },
+                ..
+            } if lineto_doc::webpage_url(url).is_some_and(|url| url.scheme() == "https") => {
+                Some("8")
+            }
+            ElementKind::Webpage { .. } => Some("9"),
+            _ => None,
+        })
+        .max();
+    out.push_str(if let Some(version) = webpage_version {
+        version
     } else if has_frames {
         "7"
     } else if has_images {
@@ -185,14 +195,25 @@ fn write_element(
     write_style(out, &element.style)?;
     out.push_str(",\"kind\":");
     match &element.kind {
-        ElementKind::Webpage { bounds, url } => {
-            if lineto_doc::webpage_url(url).is_none() || !valid_webpage_bounds(*bounds) {
-                return Err(invalid("网页地址或边界无效"));
+        ElementKind::Webpage { bounds, source } => {
+            if source.normalized().is_none() || !valid_webpage_bounds(*bounds) {
+                return Err(invalid("网页内容或边界无效"));
             }
             out.push_str("{\"webpage\":{\"bounds\":");
             write_rect(out, *bounds)?;
-            out.push_str(",\"url\":");
-            write_string(out, url);
+            match source {
+                WebpageSource::Url { url, direct } => {
+                    out.push_str(",\"url\":");
+                    write_string(out, url);
+                    if *direct {
+                        out.push_str(",\"direct\":true");
+                    }
+                }
+                WebpageSource::Html(html) => {
+                    out.push_str(",\"html\":");
+                    write_string(out, html);
+                }
+            }
             out.push_str("}}");
         }
         ElementKind::Frame { bounds, members } => {
@@ -681,12 +702,29 @@ fn read_element<'a>(
         if !valid_webpage_bounds(bounds) {
             return Err(invalid("网页边界无效"));
         }
-        let url =
-            lineto_doc::webpage_url(get_str(obj, "url")?).ok_or_else(|| invalid("网页地址无效"))?;
-        ElementKind::Webpage {
-            bounds,
-            url: url.into(),
-        }
+        let source = match (obj.get("url"), obj.get("html"), obj.get("direct")) {
+            (Some(Value::Str(url)), None, direct) => {
+                let direct = match direct {
+                    None => false,
+                    Some(Value::Bool(direct)) if version >= 9 => *direct,
+                    _ => return Err(invalid("网页视图模式需要版本 9 的布尔值")),
+                };
+                let url = lineto_doc::webpage_url(url)
+                    .filter(|url| version >= 9 || url.scheme() == "https")
+                    .ok_or_else(|| invalid("网页地址无效"))?;
+                WebpageSource::Url {
+                    url: url.into(),
+                    direct,
+                }
+            }
+            (None, Some(Value::Str(html)), None) if version >= 9 => {
+                WebpageSource::Html(html.as_str().into())
+                    .normalized()
+                    .ok_or_else(|| invalid("静态 HTML 内容无效"))?
+            }
+            _ => return Err(invalid("网页卡片必须指定网址或静态 HTML")),
+        };
+        ElementKind::Webpage { bounds, source }
     } else if let Some(frame) = kind_obj.get("frame") {
         if version < 7 {
             return Err(invalid("画框需要版本 7 或更高"));

@@ -26,7 +26,42 @@ pub use element::{
 pub use id::{ElementId, IdGen};
 pub use raster::{MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, RasterImage, valid_image_bounds};
 
-/// Accept canonical, credential-free HTTPS addresses for webpage cards.
+/// 留出空间给 Windows 网页视图的 HTML 文档包装。
+pub const MAX_WEBPAGE_HTML_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebpageSource {
+    Url { url: String, direct: bool },
+    Html(std::sync::Arc<str>),
+}
+
+impl WebpageSource {
+    pub fn normalized(&self) -> Option<Self> {
+        match self {
+            Self::Url { url, direct } => Some(Self::Url {
+                url: webpage_url(url)?.into(),
+                direct: *direct,
+            }),
+            Self::Html(html)
+                if html.len() <= MAX_WEBPAGE_HTML_BYTES
+                    && !html.trim().is_empty()
+                    && !html.contains('\0') =>
+            {
+                Some(self.clone())
+            }
+            Self::Html(_) => None,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Url { url, .. } => url,
+            Self::Html(_) => "静态 HTML",
+        }
+    }
+}
+
+/// Accept canonical, credential-free HTTP(S) addresses for webpage cards.
 pub fn webpage_url(input: &str) -> Option<url::Url> {
     let input = input.trim();
     if input.len() > 2048
@@ -37,7 +72,7 @@ pub fn webpage_url(input: &str) -> Option<url::Url> {
         return None;
     }
     let (scheme, _) = input.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("https") {
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
         return None;
     }
     let url = url::Url::parse(input).ok()?;

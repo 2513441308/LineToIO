@@ -1,7 +1,8 @@
-use lineto_doc::ElementId;
+use lineto_doc::{ElementId, WebpageSource};
 use lineto_ui::{WebPreview, WebPreviewEvent, WebPreviewHost};
 use std::{
     cell::Cell,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -15,8 +16,9 @@ use webview2_com::{
         COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
         COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
         COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, ICoreWebView2_4, ICoreWebView2_18,
-        ICoreWebView2Frame2, ICoreWebView2Settings4,
+        ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings4,
     },
+    NavigationCompletedEventHandler,
 };
 use windows::{
     Win32::{
@@ -38,8 +40,7 @@ enum State {
 }
 
 struct Active {
-    id: ElementId,
-    url: String,
+    source: WebpageSource,
     view: WebView,
     state: Rc<Cell<State>>,
     created: Instant,
@@ -49,56 +50,46 @@ struct Active {
 
 pub(crate) struct NativeWebPreview {
     ctx: egui::Context,
-    active: Option<Active>,
+    active: HashMap<ElementId, Active>,
 }
 
 impl NativeWebPreview {
     pub(crate) fn new(ctx: egui::Context) -> Self {
-        Self { ctx, active: None }
-    }
-
-    fn close(&mut self) {
-        if let Some(active) = self.active.take() {
-            let _ = active.view.set_visible(false);
-            let _ = active.view.focus_parent();
+        Self {
+            ctx,
+            active: HashMap::new(),
         }
     }
-}
 
-impl WebPreviewHost for NativeWebPreview {
-    fn update(
+    fn update_card(
         &mut self,
         frame: &eframe::Frame,
-        preview: Option<WebPreview<'_>>,
-    ) -> WebPreviewEvent {
-        let Some(preview) = preview else {
-            self.close();
-            return WebPreviewEvent::Exit;
-        };
+        preview: &WebPreview<'_>,
+    ) -> Option<WebPreviewEvent> {
         let bounds = pixels(preview.bounds, preview.pixels_per_point);
         let clip = pixels(preview.clip, preview.pixels_per_point);
         let visible = bounds[2] > bounds[0]
             && bounds[3] > bounds[1]
             && clip[2] > clip[0]
             && clip[3] > clip[1];
+
         if self
             .active
-            .as_ref()
-            .is_some_and(|active| active.id != preview.id || active.url != preview.url)
+            .get(&preview.id)
+            .is_some_and(|view| &view.source != preview.source)
+            && let Some(mut old) = self.active.remove(&preview.id)
         {
-            self.close();
+            old.hide();
         }
-        if self.active.is_none() {
-            if !visible {
-                return WebPreviewEvent::Hidden;
+        let active = match self.active.entry(preview.id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) if visible => {
+                match Active::new(frame, preview.source, &self.ctx) {
+                    Ok(active) => entry.insert(active),
+                    Err(error) => return Some(WebPreviewEvent::Failed(error)),
+                }
             }
-            match Active::new(frame, preview.id, preview.url, &self.ctx) {
-                Ok(active) => self.active = Some(active),
-                Err(error) => return WebPreviewEvent::Failed(error),
-            }
-        }
-        let Some(active) = self.active.as_mut() else {
-            return WebPreviewEvent::Exit;
+            std::collections::hash_map::Entry::Vacant(_) => return None,
         };
         let mut state = active.state.get();
         if state == State::Loading && active.created.elapsed() >= Duration::from_secs(15) {
@@ -115,25 +106,48 @@ impl WebPreviewHost for NativeWebPreview {
                 active.visible = show;
             }
         }
-        match state {
+        let event = match state {
             State::Loading => WebPreviewEvent::Loading,
             State::Loaded => WebPreviewEvent::Loaded,
-            State::Exit => {
-                self.close();
-                WebPreviewEvent::Exit
+            State::Exit => WebPreviewEvent::Exit,
+            State::Failed(message) => WebPreviewEvent::Failed(message.into()),
+        };
+        if matches!(state, State::Exit | State::Failed(_)) {
+            if state == State::Exit {
+                let _ = active.view.focus_parent();
             }
-            State::Failed(message) => {
-                self.close();
-                WebPreviewEvent::Failed(message.into())
-            }
+            active.hide();
+            self.active.remove(&preview.id);
         }
+        Some(event)
+    }
+}
+
+impl WebPreviewHost for NativeWebPreview {
+    fn update(
+        &mut self,
+        frame: &eframe::Frame,
+        previews: &[WebPreview<'_>],
+    ) -> Vec<(ElementId, WebPreviewEvent)> {
+        self.active.retain(|id, view| {
+            let requested = previews.iter().any(|preview| preview.id == *id);
+            if !requested {
+                view.hide();
+            }
+            requested
+        });
+        previews
+            .iter()
+            .filter_map(|preview| {
+                self.update_card(frame, preview)
+                    .map(|event| (preview.id, event))
+            })
+            .collect()
     }
 
     fn hide(&mut self) {
-        if let Some(active) = self.active.as_mut() {
-            let _ = active.view.set_visible(false);
-            let _ = active.view.focus_parent();
-            active.visible = false;
+        for active in self.active.values_mut() {
+            active.hide();
         }
     }
 }
@@ -141,11 +155,13 @@ impl WebPreviewHost for NativeWebPreview {
 impl Active {
     fn new(
         frame: &eframe::Frame,
-        id: ElementId,
-        url: &str,
+        source: &WebpageSource,
         ctx: &egui::Context,
     ) -> Result<Self, String> {
-        let url = lineto_doc::webpage_url(url).ok_or("网页地址无效")?;
+        let source = source.normalized().ok_or("网页内容无效")?;
+        let embedded = matches!(&source, WebpageSource::Url { direct: false, .. });
+        let direct = matches!(&source, WebpageSource::Url { direct: true, .. });
+        let static_html = matches!(&source, WebpageSource::Html(_));
         let wrapper_pending = Cell::new(true);
         let view = WebViewBuilder::new()
             .with_visible(false)
@@ -160,37 +176,39 @@ impl Active {
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_navigation_handler(move |target| {
-                // NavigateToString sends our wrapper as a single data: navigation.
-                target.starts_with("data:text/html") && wrapper_pending.replace(false)
+                if direct {
+                    lineto_doc::webpage_url(&target).is_some()
+                } else {
+                    (target.starts_with("data:text/html") || target == "about:blank")
+                        && wrapper_pending.replace(false)
+                }
             })
             .build_as_child(frame)
             .map_err(|error| format!("无法启动 WebView2：{error}"))?;
         let state = Rc::new(Cell::new(State::Loading));
-        attach_native_events(&view, &state, ctx)
+        attach_native_events(&view, &state, ctx, embedded, static_html)
             .map_err(|error| format!("无法接入网页视图：{error}"))?;
-        let url_html = url
-            .as_str()
-            .replace('&', "&amp;")
-            .replace('"', "&quot;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let html = format!(
-            r#"<!doctype html><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https:; style-src 'unsafe-inline'">
-<style>html,body,iframe{{margin:0;width:100%;height:100%;overflow:hidden;border:0;display:block}}</style>
-<iframe sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer" src="{url_html}" title="网页预览"></iframe>"#,
-        );
-        view.load_html(&html)
-            .map_err(|error| format!("无法加载网页：{error}"))?;
+        match &source {
+            WebpageSource::Url { url, direct: true } => view.load_url(url),
+            WebpageSource::Url { url, direct: false } => view.load_html(&iframe_document(url)),
+            WebpageSource::Html(html) => view.load_html(&static_document(html)),
+        }
+        .map_err(|error| format!("无法加载网页：{error}"))?;
         Ok(Self {
-            id,
-            url: url.into(),
+            source,
             view,
             state,
             created: Instant::now(),
             geometry: None,
             visible: false,
         })
+    }
+
+    fn hide(&mut self) {
+        if self.visible {
+            let _ = self.view.set_visible(false);
+            self.visible = false;
+        }
     }
 
     fn apply_geometry(&self, bounds: [i32; 4], clip: [i32; 4], visible: bool) -> Result<(), ()> {
@@ -225,6 +243,29 @@ impl Active {
     }
 }
 
+fn iframe_document(url: &str) -> String {
+    let url = url
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src http: https:; style-src 'unsafe-inline'">
+<style>html,body,iframe{{margin:0;width:100%;height:100%;overflow:hidden;border:0;display:block}}</style>
+<iframe sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer" src="{url}" title="网页预览"></iframe>"#,
+    )
+}
+
+fn static_document(html: &str) -> String {
+    // 固定在用户内容之前，静态 HTML 可带样式与内嵌资源，加载时无需联网。
+    format!(
+        r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+{html}"#,
+    )
+}
+
 fn pixels(rect: egui::Rect, scale: f32) -> [i32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|value| (value * scale).round() as i32)
 }
@@ -233,6 +274,8 @@ fn attach_native_events(
     view: &WebView,
     state: &Rc<Cell<State>>,
     ctx: &egui::Context,
+    embedded: bool,
+    static_html: bool,
 ) -> windows::core::Result<()> {
     let exit = state.clone();
     let page = state.clone();
@@ -245,6 +288,9 @@ fn attach_native_events(
         let settings = view.webview().Settings()?;
         settings.SetIsWebMessageEnabled(false)?;
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        if static_html {
+            settings.SetIsScriptEnabled(false)?;
+        }
         settings
             .cast::<ICoreWebView2Settings4>()?
             .SetIsPasswordAutosaveEnabled(false)?;
@@ -277,6 +323,32 @@ fn attach_native_events(
             })),
             &mut token,
         )?;
+        if !embedded {
+            view.webview().add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args
+                        && page.get() != State::Exit
+                    {
+                        let mut success = BOOL::default();
+                        args.IsSuccess(&mut success)?;
+                        let mut status = 0;
+                        if let Ok(http) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                        {
+                            http.HttpStatusCode(&mut status)?;
+                        }
+                        if success.as_bool() && status < 400 {
+                            page.set(State::Loaded);
+                        } else {
+                            page.set(State::Failed("页面加载失败，请检查地址或在浏览器中打开"));
+                        }
+                        page_ctx.request_repaint();
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            return Ok(());
+        }
         let webview = view.webview().cast::<ICoreWebView2_4>()?;
         let attached = Cell::new(false);
         webview.add_FrameCreated(
@@ -296,13 +368,13 @@ fn attach_native_events(
                             let mut raw = PWSTR::null();
                             args.Uri(&mut raw)?;
                             let uri = CoTaskMemPWSTR::from(raw).to_string();
-                            if lineto_doc::webpage_url(&uri).is_some() || uri == "about:blank" {
+                            if lineto_doc::webpage_url(&uri).is_some() {
                                 if let Some(started) = &started {
                                     let mut id = 0;
                                     args.NavigationId(&mut id)?;
                                     started.set(Some(id));
                                 }
-                            } else {
+                            } else if uri != "about:blank" {
                                 args.SetCancel(true)?;
                             }
                         }
@@ -325,7 +397,12 @@ fn attach_native_events(
                         }
                         let mut success = BOOL::default();
                         args.IsSuccess(&mut success)?;
-                        if success.as_bool() {
+                        let mut http_status = 0;
+                        if let Ok(http) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                        {
+                            http.HttpStatusCode(&mut http_status)?;
+                        }
+                        if success.as_bool() && http_status < 400 {
                             page.set(State::Loaded);
                         } else {
                             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();

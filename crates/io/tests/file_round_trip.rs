@@ -273,8 +273,10 @@ fn frozen_v1_to_v8_fixtures_preserve_semantics() -> Result<(), Box<dyn std::erro
                     Some(Rect::new(0.0, 0.0, 56.0, 64.0))
                 );
             }
-            8 => assert!(matches!(&first.kind, ElementKind::Webpage { url, bounds }
-                if url == "https://example.invalid/diagram" && *bounds == Rect::new(0.0, 0.0, 240.0, 160.0))),
+            8 => assert!(
+                matches!(&first.kind, ElementKind::Webpage { source: lineto_doc::WebpageSource::Url { url, direct: false }, bounds }
+                if url == "https://example.invalid/diagram" && *bounds == Rect::new(0.0, 0.0, 240.0, 160.0))
+            ),
             _ => unreachable!(),
         }
         let encoded = lineto_io::json::to_string(&doc)?;

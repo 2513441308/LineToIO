@@ -685,9 +685,10 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 *dy,
             )
         }
-        Command::AddWebpage { bounds, url } => {
+        Command::AddWebpage { bounds, source } => {
             let size = ShapeKind::MIN_INTERACTIVE_SIZE;
-            let url = lineto_doc::webpage_url(url)
+            let source = source
+                .normalized()
                 .filter(|_| {
                     valid_frame_bounds(*bounds) && bounds.width() >= size && bounds.height() >= size
                 })
@@ -700,7 +701,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 name,
                 kind: ElementKind::Webpage {
                     bounds: *bounds,
-                    url: url.into(),
+                    source,
                 },
                 style: lineto_doc::Style::default(),
                 locked: false,
@@ -750,6 +751,25 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 z: 0,
             });
             Ok(planned(next, SelectionChange::Set(vec![id]), vec![id]))
+        }
+        Command::SetWebpageSource { id, source } => {
+            ensure_unlocked(doc, *id)?;
+            let source = source.normalized().ok_or("invalid_webpage")?;
+            let mut next = doc.clone();
+            let Some(ElementKind::Webpage {
+                source: current, ..
+            }) = next
+                .elements_mut()
+                .get_mut(*id)
+                .map(|element| &mut element.kind)
+            else {
+                return Err("wrong_kind");
+            };
+            if *current == source {
+                return Err("unchanged");
+            }
+            *current = source;
+            Ok(planned(next, SelectionChange::Keep, vec![*id]))
         }
         Command::RenameFrame { id, name } => {
             ensure_unlocked(doc, *id)?;
@@ -1386,9 +1406,9 @@ fn plan_paste_fragment(
         let mut element = source.clone();
         element.id = remap[&element.id];
         match &mut element.kind {
-            ElementKind::Webpage { bounds, url } => {
+            ElementKind::Webpage { bounds, source } => {
                 *bounds = offset_rect(*bounds, dx, dy);
-                if !valid_frame_bounds(*bounds) || lineto_doc::webpage_url(url).is_none() {
+                if !valid_frame_bounds(*bounds) || source.normalized().is_none() {
                     return Err("invalid_webpage");
                 }
             }

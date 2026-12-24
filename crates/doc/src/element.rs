@@ -288,7 +288,7 @@ impl ArrowEndpoint {
 pub enum ElementKind {
     Webpage {
         bounds: Rect,
-        url: String,
+        source: crate::WebpageSource,
     },
     Frame {
         bounds: Rect,

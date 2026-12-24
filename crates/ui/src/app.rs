@@ -31,6 +31,7 @@ use settings_editor::SettingsEditor;
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
+const TOOLBAR_HUB_RADIUS: f32 = 32.0;
 
 #[cfg(test)]
 type TestSavePicker =
@@ -85,6 +86,8 @@ pub struct LineToIoApp {
     canvas: CanvasView,
     web_host: Option<Box<dyn crate::WebPreviewHost>>,
     toolbar: Toolbar,
+    toolbar_expanded: bool,
+    toolbar_logo: Option<egui::TextureHandle>,
     /// 三类形状槽位各自记住的变体。
     shape_variants: ShapeVariants,
     pen_variant: Tool,
@@ -156,6 +159,8 @@ impl LineToIoApp {
             canvas,
             web_host: None,
             toolbar,
+            toolbar_expanded: true,
+            toolbar_logo: None,
             shape_variants: ShapeVariants::default(),
             pen_variant: Tool::Pen,
             tool_styles,
@@ -552,146 +557,229 @@ impl LineToIoApp {
     /// 顶部居中工具栏。
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
-        let area = egui::Area::new(egui::Id::new("top_tools"))
-            .fixed_pos(screen.center_top() + Vec2::new(0.0, theme.spacing.md))
-            .pivot(egui::Align2::CENTER_TOP)
-            .show(ctx, |ui| {
-                crate::ui_style::Card::new().padding(4).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-
-                        ui.add_enabled_ui(
-                            self.pending_document_change.is_none()
-                                && !self.canvas.text_editor.is_open(),
-                            |ui| {
-                                let locked = self.selection_is_locked();
-                                let lock = ui.add_enabled_ui(
-                                    self.toolbar.is_select()
-                                        && Action::ToggleLock.enabled(&self.session, false),
-                                    |ui| {
-                                        tool_button(
-                                            ui,
-                                            &theme,
-                                            ToolbarIcon::Lock(locked),
-                                            if locked {
-                                                "解锁所选对象"
-                                            } else {
-                                                "锁定所选对象"
-                                            },
-                                            locked,
-                                            None,
-                                        )
-                                    },
-                                );
-                                if lock.inner.clicked() {
-                                    self.execute_action(ctx, Action::ToggleLock);
-                                }
-                                ui.separator();
-                                if tool_button(
-                                    ui,
-                                    &theme,
-                                    ToolbarIcon::Select,
-                                    "选择",
-                                    matches!(self.toolbar.active, Tool::Select),
-                                    Tool::Select.shortcut_text(&self.preferences.tool_keys),
-                                )
-                                .clicked()
-                                {
-                                    self.toolbar.active = Tool::Select;
-                                }
-                                ui.add_space(2.0);
-                                ui.separator();
-                                ui.add_space(2.0);
-                                // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
-                                for group in ShapeGroup::ALL {
-                                    let kind = self.shape_variants.get(group);
-                                    let label = shape_label(kind);
-                                    let active =
-                                        matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-                                    let response = tool_button(
-                                        ui,
-                                        &theme,
-                                        ToolbarIcon::Shape(kind),
-                                        label,
-                                        active,
-                                        Tool::Place(kind)
-                                            .shortcut_text(&self.preferences.tool_keys),
-                                    );
-                                    shape_variant_menu(
-                                        &response,
-                                        group,
-                                        &mut self.shape_variants,
-                                        &mut self.toolbar,
-                                    );
-                                }
-                                let connect_active = matches!(self.toolbar.active, Tool::Connect);
-                                let connect = tool_button(
-                                    ui,
-                                    &theme,
-                                    ToolbarIcon::Arrow(self.toolbar.arrow_head),
-                                    "箭头",
-                                    connect_active,
-                                    Tool::Connect.shortcut_text(&self.preferences.tool_keys),
-                                );
-                                if connect.clicked() {
-                                    self.toolbar.active = Tool::Connect;
-                                }
-                                if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar)
-                                {
-                                    let mut style = self.tool_styles.get(Tool::Connect);
-                                    style.arrow_head = head;
-                                    self.tool_styles.set(Tool::Connect, style);
-                                }
-                                ui.add_space(2.0);
-                                ui.separator();
-                                ui.add_space(2.0);
-                                if tool_button(
-                                    ui,
-                                    &theme,
-                                    ToolbarIcon::Text,
-                                    "文字",
-                                    matches!(self.toolbar.active, Tool::Text),
-                                    Tool::Text.shortcut_text(&self.preferences.tool_keys),
-                                )
-                                .clicked()
-                                {
-                                    self.toolbar.active = Tool::Text;
-                                }
-                                for (tool, icon, label) in [
-                                    (
-                                        self.pen_variant,
-                                        pen_icon(self.pen_variant),
-                                        self.pen_variant.pen_label(),
-                                    ),
-                                    (Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
-                                ] {
-                                    let response = tool_button(
-                                        ui,
-                                        &theme,
-                                        icon,
-                                        label,
-                                        self.toolbar.active == tool,
-                                        tool.shortcut_text(&self.preferences.tool_keys),
-                                    );
-                                    let variant = if matches!(tool, Tool::Pen | Tool::SmartPen) {
-                                        pen_variant_menu(&response, self.pen_variant)
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(chosen) =
-                                        variant.or_else(|| response.clicked().then_some(tool))
-                                    {
-                                        self.execute_action(ctx, Action::Tool(chosen));
-                                    }
-                                }
-                            },
-                        );
-                    });
-                });
-            });
-        ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new("top_tools_rect"), area.response.rect);
+        let center = screen.center_top() + Vec2::new(0.0, TOOLBAR_HUB_RADIUS);
+        let progress = ctx.animate_bool_with_time(
+            egui::Id::new("top_tools_extension"),
+            self.toolbar_expanded,
+            0.42,
+        );
+        let tools_enabled =
+            self.pending_document_change.is_none() && !self.canvas.text_editor.is_open();
+        let mut bounds = Rect::NOTHING;
+        if progress > 0.0 {
+            bounds = toolbar_wing(ctx, screen, center, progress, true, tools_enabled, |ui| {
+                self.left_toolbar_tools(ui, ctx, &theme);
+            })
+            .union(toolbar_wing(
+                ctx,
+                screen,
+                center,
+                progress,
+                false,
+                tools_enabled,
+                |ui| {
+                    self.right_toolbar_tools(ui, ctx, &theme);
+                },
+            ));
+        }
+        let button = self.toolbar_hub(ctx, center, progress);
+        if button.clicked() {
+            self.toolbar_expanded = !self.toolbar_expanded;
+            egui::Popup::close_all(ctx);
+            ctx.request_repaint();
+        }
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("top_tools_rect"), bounds.union(button.rect));
         });
+    }
+
+    fn toolbar_hub(&mut self, ctx: &egui::Context, center: egui::Pos2, progress: f32) -> Response {
+        let theme = self.theme;
+        let diameter = 2.0 * TOOLBAR_HUB_RADIUS;
+        let tip = if self.toolbar_expanded {
+            "收起工具栏"
+        } else {
+            "展开工具栏"
+        };
+        egui::Area::new(egui::Id::new("top_tools_hub"))
+            .fixed_pos(center)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_size(Vec2::splat(diameter))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+                let radius = CornerRadius::same(TOOLBAR_HUB_RADIUS as u8);
+                let painter = ui.painter();
+                painter.add(crate::ui_style::shadow().as_shape(rect, radius));
+                painter.circle(
+                    rect.center(),
+                    TOOLBAR_HUB_RADIUS - 0.5,
+                    color32(if response.hovered() {
+                        theme.palette.surface_mid
+                    } else {
+                        theme.palette.island
+                    }),
+                    egui::Stroke::new(1.0, color32(theme.palette.border)),
+                );
+                if self.toolbar_logo.is_none()
+                    && let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
+                        "../../../assets/icon.png"
+                    ))
+                {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    );
+                    self.toolbar_logo =
+                        Some(ctx.load_texture("LineToIO", image, egui::TextureOptions::LINEAR));
+                }
+                if let Some(logo) = &self.toolbar_logo {
+                    painter.image(
+                        logo.id(),
+                        Rect::from_center_size(rect.center(), Vec2::splat(TOOL_BUTTON_SIZE)),
+                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if progress > 0.0 && progress < 1.0 {
+                    let stroke = egui::Stroke::new(2.0, color32(theme.palette.brand));
+                    for tooth in 0..12 {
+                        let angle = (tooth as f32 / 12.0 + progress * 0.75) * std::f32::consts::TAU;
+                        let spoke = Vec2::angled(angle);
+                        painter.line_segment(
+                            [rect.center() + 25.0 * spoke, rect.center() + 29.0 * spoke],
+                            stroke,
+                        );
+                    }
+                }
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip)
+                });
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tip)
+            })
+            .inner
+    }
+
+    fn left_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
+        let locked = self.selection_is_locked();
+        let lock = ui.add_enabled_ui(
+            self.toolbar.is_select() && Action::ToggleLock.enabled(&self.session, false),
+            |ui| {
+                tool_button(
+                    ui,
+                    theme,
+                    ToolbarIcon::Lock(locked),
+                    if locked {
+                        "解锁所选对象"
+                    } else {
+                        "锁定所选对象"
+                    },
+                    locked,
+                    None,
+                )
+            },
+        );
+        if lock.inner.clicked() {
+            self.execute_action(ctx, Action::ToggleLock);
+        }
+        ui.separator();
+        if tool_button(
+            ui,
+            theme,
+            ToolbarIcon::Select,
+            "选择",
+            matches!(self.toolbar.active, Tool::Select),
+            Tool::Select.shortcut_text(&self.preferences.tool_keys),
+        )
+        .clicked()
+        {
+            self.toolbar.active = Tool::Select;
+        }
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(2.0);
+        // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
+        for group in ShapeGroup::ALL {
+            let kind = self.shape_variants.get(group);
+            let label = shape_label(kind);
+            let active = matches!(self.toolbar.active, Tool::Place(k) if k == kind);
+            let response = tool_button(
+                ui,
+                theme,
+                ToolbarIcon::Shape(kind),
+                label,
+                active,
+                Tool::Place(kind).shortcut_text(&self.preferences.tool_keys),
+            );
+            shape_variant_menu(
+                &response,
+                group,
+                &mut self.shape_variants,
+                &mut self.toolbar,
+            );
+        }
+    }
+
+    fn right_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
+        // 两翼同宽；右侧较少的工具靠外排布，给中间图标留出空间。
+        ui.add_space(42.0);
+        let connect_active = matches!(self.toolbar.active, Tool::Connect);
+        let connect = tool_button(
+            ui,
+            theme,
+            ToolbarIcon::Arrow(self.toolbar.arrow_head),
+            "箭头",
+            connect_active,
+            Tool::Connect.shortcut_text(&self.preferences.tool_keys),
+        );
+        if connect.clicked() {
+            self.toolbar.active = Tool::Connect;
+        }
+        if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar) {
+            let mut style = self.tool_styles.get(Tool::Connect);
+            style.arrow_head = head;
+            self.tool_styles.set(Tool::Connect, style);
+        }
+        if tool_button(
+            ui,
+            theme,
+            ToolbarIcon::Text,
+            "文字",
+            matches!(self.toolbar.active, Tool::Text),
+            Tool::Text.shortcut_text(&self.preferences.tool_keys),
+        )
+        .clicked()
+        {
+            self.toolbar.active = Tool::Text;
+        }
+        for (tool, icon, label) in [
+            (
+                self.pen_variant,
+                pen_icon(self.pen_variant),
+                self.pen_variant.pen_label(),
+            ),
+            (Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
+        ] {
+            let response = tool_button(
+                ui,
+                theme,
+                icon,
+                label,
+                self.toolbar.active == tool,
+                tool.shortcut_text(&self.preferences.tool_keys),
+            );
+            let variant = if matches!(tool, Tool::Pen | Tool::SmartPen) {
+                pen_variant_menu(&response, self.pen_variant)
+            } else {
+                None
+            };
+            if let Some(chosen) = variant.or_else(|| response.clicked().then_some(tool)) {
+                self.execute_action(ctx, Action::Tool(chosen));
+            }
+        }
     }
 
     /// 左上角菜单按钮。
@@ -1052,6 +1140,74 @@ fn pen_icon(tool: Tool) -> ToolbarIcon {
 /// 选中态和悬停态都没法表现。这里直接画圆角背景再画符号。
 /// 尺寸以逻辑像素给出，系统缩放（125%、150%）由 egui 自动折算，
 /// 因此高 DPI 屏上按钮会同步变大。
+fn toolbar_wing(
+    ctx: &egui::Context,
+    screen: Rect,
+    center: egui::Pos2,
+    progress: f32,
+    left: bool,
+    tools_enabled: bool,
+    add_tools: impl FnOnce(&mut egui::Ui),
+) -> Rect {
+    const WIDTH: f32 = 224.0;
+    const HEIGHT: f32 = TOOL_BUTTON_SIZE + 10.0;
+    let sign = if left { -1.0 } else { 1.0 };
+    // 每个链节的末段减速，左右同速向中心进出。
+    let step = progress * 10.0;
+    let within_step = step.fract();
+    let travel = (step.floor() + within_step * within_step * (3.0 - 2.0 * within_step)) / 10.0;
+    let edge = center.x + sign * egui::lerp(15.0..=TOOLBAR_HUB_RADIUS + 2.0, travel);
+    let outer = edge + sign * WIDTH * travel;
+    let y = center.y - HEIGHT / 2.0;
+    let x = if left { outer } else { outer - WIDTH };
+    let clip = if left {
+        screen.with_max_x(edge)
+    } else {
+        screen.with_min_x(edge)
+    };
+    let interactive = travel == 1.0;
+    let label = if left {
+        "top_tools_left"
+    } else {
+        "top_tools_right"
+    };
+    let area = egui::Area::new(egui::Id::new(label))
+        .fixed_pos(egui::pos2(x, y))
+        .default_size(Vec2::new(WIDTH, HEIGHT))
+        .constrain(false)
+        .fade_in(false)
+        .interactable(interactive)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(clip);
+            crate::ui_style::Card::new()
+                .width(WIDTH - 10.0)
+                .padding(4)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.add_enabled_ui(tools_enabled && interactive, add_tools);
+                    });
+                });
+            if !interactive {
+                // 链条沿着浮层底边回收，主按钮在运动结束后恢复响应。
+                let rail =
+                    crate::ui_style::color(Theme::light().palette.brand).gamma_multiply(0.45);
+                let rail_y = y + HEIGHT - 3.0;
+                let interval = 12.0;
+                let phase = (1.0 - travel) * WIDTH % interval;
+                for tooth in 0..(WIDTH / interval) as usize {
+                    let x = outer - sign * (interval * tooth as f32 + phase);
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(egui::pos2(x, rail_y), Vec2::new(7.0, 3.0)),
+                        CornerRadius::same(1),
+                        rail,
+                    );
+                }
+            }
+        });
+    area.response.rect.intersect(clip)
+}
+
 fn tool_button(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -1225,35 +1381,47 @@ impl LineToIoApp {
             self.hide_web_preview();
             return;
         }
-        let request = self.canvas.webpage_preview(&self.session, ctx);
-        let active = self.canvas.webpage.active;
-        let event = match self.web_host.as_mut() {
-            Some(host) => host.update(frame, request),
-            None if request.is_some() => {
-                crate::WebPreviewEvent::Failed("当前平台无法嵌入网页".into())
-            }
-            None => return,
+        use crate::webpage::CardStatus;
+
+        self.canvas.webpage.cards.retain(|id, _| {
+            self.session
+                .doc()
+                .elements()
+                .get(*id)
+                .is_some_and(|element| {
+                    matches!(element.kind, lineto_doc::ElementKind::Webpage { .. })
+                })
+        });
+        let previews = self.canvas.webpage_previews(&self.session, ctx);
+        let events = match self.web_host.as_mut() {
+            Some(host) => host.update(frame, &previews),
+            None => previews
+                .iter()
+                .map(|preview| {
+                    (
+                        preview.id,
+                        crate::WebPreviewEvent::Failed("当前平台无法在卡片内显示网页".into()),
+                    )
+                })
+                .collect(),
         };
-        if let Some(id) = active {
-            match event {
+        for (id, event) in events {
+            let status = match event {
                 crate::WebPreviewEvent::Loading => {
-                    self.canvas.webpage.loading = true;
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    CardStatus::Loading
                 }
-                crate::WebPreviewEvent::Loaded | crate::WebPreviewEvent::Hidden => {
-                    if std::mem::take(&mut self.canvas.webpage.loading) {
-                        ctx.request_repaint();
-                    }
-                }
+                crate::WebPreviewEvent::Loaded => CardStatus::Loaded,
                 crate::WebPreviewEvent::Exit => {
-                    self.canvas.webpage.active = None;
+                    self.canvas.webpage.cards.remove(&id);
                     ctx.request_repaint();
+                    continue;
                 }
-                crate::WebPreviewEvent::Failed(error) => {
-                    self.canvas.webpage.active = None;
-                    self.canvas.webpage.error = Some((id, error));
-                    ctx.request_repaint();
-                }
+                crate::WebPreviewEvent::Failed(error) => CardStatus::Error(error),
+            };
+            if self.canvas.webpage.cards.get(&id) != Some(&status) {
+                self.canvas.webpage.cards.insert(id, status);
+                ctx.request_repaint();
             }
         }
     }
@@ -1713,9 +1881,30 @@ impl LineToIoApp {
             self.toolbar.active = Tool::Select;
             ctx.request_repaint();
         }
-        if let Some(url) = self.dialogs.take_webpage_url() {
-            self.toolbar.active = Tool::Select;
-            self.canvas.begin_webpage_placement(url);
+        if let Some(id) = self.canvas.webpage.edit.take()
+            && let Some(element) = self.session.doc().elements().get(id)
+            && let lineto_doc::ElementKind::Webpage { source, .. } = &element.kind
+        {
+            self.dialogs.edit_webpage(&ctx, id, source);
+            ctx.request_repaint();
+        }
+        if let Some((target, source)) = self.dialogs.take_webpage() {
+            if let Some(id) = target {
+                if matches!(
+                    self.session
+                        .execute(lineto_engine::Command::SetWebpageSource { id, source }),
+                    lineto_engine::CommandOutcome::Applied { .. }
+                ) {
+                    if self.canvas.webpage.cards.remove(&id).is_some_and(|status| {
+                        !matches!(status, crate::webpage::CardStatus::Error(_))
+                    }) {
+                        self.canvas.webpage.toggle(id);
+                    }
+                }
+            } else {
+                self.toolbar.active = Tool::Select;
+                self.canvas.begin_webpage_placement(source);
+            }
             ctx.request_repaint();
         }
         if let Some(url) = self.canvas.webpage.open_external.take()
