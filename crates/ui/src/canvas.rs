@@ -7,7 +7,7 @@ use lineto_doc::{
     Style,
 };
 use lineto_engine::{Command, CommandOutcome, HitTolerance, Session};
-use lineto_geom::{Point, Rect, Segment};
+use lineto_geom::{Point, Rect, Segment, Transform};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
@@ -329,15 +329,17 @@ impl CanvasView {
 
     /// 文档坐标 → 屏幕坐标（相对画布原点）。
     pub fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
-        (
-            (x - self.offset_x) * self.zoom,
-            (y - self.offset_y) * self.zoom,
-        )
+        // 大坐标下先减去视口原点，不能提前把平移量乘进矩阵。
+        let p = Transform::scale(self.zoom, self.zoom)
+            .apply(Point::new(x - self.offset_x, y - self.offset_y));
+        (p.x, p.y)
     }
 
     /// 屏幕坐标 → 文档坐标。
     pub fn to_doc(&self, x: f64, y: f64) -> (f64, f64) {
-        (x / self.zoom + self.offset_x, y / self.zoom + self.offset_y)
+        let p = Transform::translate(self.offset_x, self.offset_y)
+            .apply(Point::new(x / self.zoom, y / self.zoom));
+        (p.x, p.y)
     }
 
     pub(crate) fn viewport_center(&self) -> Point {

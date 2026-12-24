@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+mod path;
 mod point;
 mod polygon;
 mod recognition;
@@ -12,9 +13,10 @@ mod rect;
 mod segment;
 mod transform;
 
+pub use path::{Path, PathCommand, PathError};
 pub use point::{Point, Vec2};
 pub use polygon::polygon_contains;
 pub use recognition::{MAX_STROKE_POINTS, OutlineFit, OutlineKind, recognize_outline};
 pub use rect::Rect;
-pub use segment::Segment;
+pub use segment::{Segment, SegmentIntersection};
 pub use transform::Transform;

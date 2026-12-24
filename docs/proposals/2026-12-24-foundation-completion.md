@@ -1,6 +1,6 @@
 # 基础设施补齐草案 v1
 
-2026-12-24 · 草案已确认，B0 本机已验、托管 CI 待验 · 调查基线 `feat/font-picker@02f02b4`
+2026-12-24 · 草案已确认，B0 已验，B1 已实施 · 调查基线 `feat/font-picker@02f02b4`
 
 本草案接续[架构优化方案第二版](2026-12-23-architecture-optimization.md)。目标不是重写编辑器，而是一次确认全部底层缺口，分批交付，最后用同一份文档做全局验收。`ab7c77a` 已交付命令执行结果和原子批处理，`b0648ce` 已交付基础几何及无窗口点选、橡皮查询；两批保留。以前的测试记录属于对应提交，不当作本草案的验收结果。
 
@@ -142,7 +142,7 @@ python -I scripts/run-desktop.py
 
 - **执行基线：** `3e3ed95`（相较调查基线，仅新增构建/打包脚本）；样本提交 `172b5ce`。`crates/io/tests/fixtures/v1.lto` 至 `v8.lto` 均为合成样本，并非用户文件或历代程序实录。分别锁定绑定、固定锚点、命名字体、锁定笔迹、压力零值与颜色、图片共享、画框成员裁切和网页卡片元数据。`frozen_v1_to_v8_fixtures_preserve_semantics` 先用写死的预期验证关键字段，再比较重编解码的内容与层序。
 - **已有行为回归：** `cargo test --locked -p lineto-io -p lineto-engine` 通过 82 个测试；`cargo test --locked -p lineto-ui --lib -- frame_tool_keeps_members formal_scene_svg_excludes_interaction_layers webpage_card_placement` 通过 3 个模拟用例。原子事务、文件往返、画框裁切及正式输出不含交互叠加均作为后续比较点。这里没有验证真实窗口或网页加载。
-- **A16：** Windows 10 x64 / Rust 1.100.0 本机运行 `bash scripts/check-all.sh --full`，6 项均通过（339 个测试）；`cargo build --locked -p lineto` 通过。隔离的未登记文档用例触发门禁错误。工作流配置 Windows 门禁/构建及 Linux/macOS 编译与无窗口测试，尚无 GitHub 托管执行回执；不标记跨平台放行或已设分支保护。
+- **A16：** Windows 10 x64 / Rust 1.100.0 本机运行 `bash scripts/check-all.sh --full`，6 项均通过（339 个测试）；`cargo build --locked -p lineto` 通过。隔离的未登记文档用例触发门禁错误。托管 CI 在 `23aef46` 上通过 Windows 门禁/构建及 Linux/macOS 编译与无窗口测试；不代表原生桌面交互已验或已设分支保护。
 - **A17：** 用 `cargo run --locked --release -p lineto-ui --example foundation_baseline` 重跑。环境：Windows 10 x64、Rust 1.100.0、i5-13490F（10 核/16 线程）。固定矩形网格；每档 101 次点选、101 次形状吸附、200 次平移和撤销、预热后 9 次替换保存。命中逐次核对预期编号、撤销核对几何和保存点、磁盘重开逐项对照。CSV 含各操作 p50/p95 和保存字节数，排除编译、造图和结果比对耗时；尚未控制主机负载或磁盘缓存。
 
 | 图元数 | 点选 p95（ms） | 吸附 p95（ms） | 平移 p95（ms） | 撤销 p95（ms） | 替换保存 p95（ms） | 文件字节 |
@@ -152,3 +152,10 @@ python -I scripts/run-desktop.py
 | 50,000 | 0.222–0.836 | 1.055–3.401 | 0.134–0.301 | 0.011–0.023 | 116.60–290.16 | 20,966,367 |
 
 表中区间是两轮各自 p95 的最小/最大值，不是置信区间。两轮的样本计数、行为断言和文件字节一致，时延波动明显；这些数字只作起点，不是性能门槛。框选、不同内容构成、拖动帧、峰值内存和稳定配对门槛留待 B3/B5/B6/B7 接续完成。A18、A19 与 G1–G4 尚未验收。
+
+
+## 9. B1 · 路径与坐标基础
+
+- `geom/src/path.rs` 增加多轮廓及线段、二次/三次曲线、有界展平、保守边界和矩形中心线裁切。裁切结果不隐式封口，不把中心线裁切当作填充裁切。非有限输入或不能在预算内展平时不交付部分结果。
+- `geom/src/segment.rs` 区分相离、点交和共线重叠，原有单点求交的入口语义不变。`ui/src/canvas.rs` 接入已有 `Transform`，保留先减视口偏移后缩放的运算顺序。`doc` 的具体轮廓与解析椭圆保持不变。
+- A5 定向：`cargo test --locked -p lineto-geom -p lineto-ui --lib -- path::tests segment::tests wheel_pan_and_zoom switching_zoom_controls placement_uses_shape shape_drag_release frame_tool_keeps_members`，6 个几何用例和 7 个画布用例通过。真实窗口与导出坐标对照等端到端证据仍由 G1–G4 收口。
