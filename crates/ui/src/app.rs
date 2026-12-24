@@ -25,6 +25,8 @@ mod export_dialog;
 mod main_menu;
 #[path = "app/session_bridge.rs"]
 mod session_bridge;
+#[path = "app/top_toolbar.rs"]
+mod top_toolbar;
 #[path = "app/web_preview.rs"]
 mod web_preview;
 #[path = "workspace_dialogs.rs"]
@@ -37,8 +39,6 @@ use settings_editor::SettingsEditor;
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
-const TOOLBAR_WING_WIDTH: f32 = 224.0;
-const TOOLBAR_HUB_GAP: f32 = 8.0;
 
 #[cfg(test)]
 type TestSavePicker =
@@ -563,102 +563,6 @@ impl LineToIoApp {
         crate::ui_style::frame().inner_margin(egui::Margin::same(margin))
     }
 
-    /// 顶部居中工具栏。
-    fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
-        let theme = self.theme;
-        let progress = ctx.animate_bool_with_time(
-            egui::Id::new("top_tools_extension"),
-            self.toolbar_expanded,
-            0.24,
-        );
-        let tools_enabled =
-            self.pending_document_change.is_none() && !self.canvas.text_editor.is_open();
-        let width = TOOL_BUTTON_SIZE + 2.0 * (TOOLBAR_WING_WIDTH + TOOLBAR_HUB_GAP) * progress;
-        let area = egui::Area::new(egui::Id::new("top_tools"))
-            .fixed_pos(screen.center_top() + Vec2::new(0.0, theme.spacing.md))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fade_in(false)
-            .show(ctx, |ui| {
-                self.island_frame()
-                    .show(ui, |ui| {
-                        let (content, _) = ui.allocate_exact_size(
-                            Vec2::new(width, TOOL_BUTTON_SIZE),
-                            Sense::hover(),
-                        );
-                        let center = content.center();
-                        if progress > 0.0 {
-                            for left in [true, false] {
-                                let mut wing = toolbar_wing(ui, content, left, progress);
-                                if !tools_enabled || progress < 1.0 {
-                                    wing.disable();
-                                }
-                                if left {
-                                    self.left_toolbar_tools(&mut wing, ctx, &theme);
-                                } else {
-                                    self.right_toolbar_tools(&mut wing, ctx, &theme);
-                                }
-                            }
-                        }
-                        let button = self.toolbar_hub(ui, center);
-                        if button.clicked() {
-                            self.toolbar_expanded = !self.toolbar_expanded;
-                            egui::Popup::close_all(ctx);
-                            ctx.request_repaint();
-                        }
-                    })
-                    .response
-                    .rect
-            });
-        ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::new("top_tools_rect"), area.inner);
-        });
-    }
-
-    fn toolbar_hub(&mut self, ui: &mut egui::Ui, center: egui::Pos2) -> Response {
-        let rect = Rect::from_center_size(center, Vec2::splat(TOOL_BUTTON_SIZE));
-        let response = ui.interact(rect, ui.id().with("hub"), Sense::click());
-        let tip = if self.toolbar_expanded {
-            "收起工具栏"
-        } else {
-            "展开工具栏"
-        };
-        if response.hovered() || response.is_pointer_button_down_on() {
-            ui.painter().rect_filled(
-                rect,
-                self.theme.radius.md,
-                color32(self.theme.palette.surface_high),
-            );
-        }
-        if self.toolbar_logo.is_none()
-            && let Ok(icon) =
-                eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png"))
-        {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            );
-            self.toolbar_logo = Some(ui.ctx().load_texture(
-                "LineToIO",
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-        if let Some(logo) = &self.toolbar_logo {
-            ui.painter().image(
-                logo.id(),
-                Rect::from_center_size(center, Vec2::splat(32.0)),
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip)
-        });
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tip)
-    }
-
     fn left_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
         let locked = self.selection_is_locked();
         let lock = ui.add_enabled_ui(
@@ -681,7 +585,7 @@ impl LineToIoApp {
         if lock.inner.clicked() {
             self.execute_action(ctx, Action::ToggleLock);
         }
-        ui.separator();
+        ui.add(egui::Separator::default().spacing(top_toolbar::LOCK_SEPARATOR));
         if tool_button(
             ui,
             theme,
@@ -694,9 +598,7 @@ impl LineToIoApp {
         {
             self.toolbar.active = Tool::Select;
         }
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
+        ui.add(egui::Separator::default().spacing(top_toolbar::SHAPE_SEPARATOR));
         // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
         for group in ShapeGroup::ALL {
             let kind = self.shape_variants.get(group);
@@ -720,8 +622,6 @@ impl LineToIoApp {
     }
 
     fn right_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
-        // 两侧保持同宽，右侧工具与外框的留白和左侧一致。
-        ui.add_space(50.0);
         let connect_active = matches!(self.toolbar.active, Tool::Connect);
         let connect = tool_button(
             ui,
@@ -1137,36 +1037,6 @@ fn pen_icon(tool: Tool) -> ToolbarIcon {
     }
 }
 
-/// 两侧工具只负责内容与裁剪，外框统一由顶部工具栏绘制。
-fn toolbar_wing(ui: &mut egui::Ui, content: Rect, left: bool, progress: f32) -> egui::Ui {
-    let edge = content.center().x
-        + if left { -1.0 } else { 1.0 } * (TOOL_BUTTON_SIZE / 2.0 + TOOLBAR_HUB_GAP);
-    let x = if left {
-        edge - TOOLBAR_WING_WIDTH
-    } else {
-        edge
-    };
-    let rect = Rect::from_min_size(
-        egui::pos2(x, content.top()),
-        Vec2::new(TOOLBAR_WING_WIDTH, TOOL_BUTTON_SIZE),
-    );
-    let clip = if left {
-        content.with_max_x(edge)
-    } else {
-        content.with_min_x(edge)
-    };
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(if left { "left" } else { "right" })
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.set_clip_rect(clip.intersect(ui.clip_rect()));
-    child.set_opacity(progress);
-    child.spacing_mut().item_spacing.x = 2.0;
-    child
-}
-
 /// 固定 40 点点击区，图标与选中背景共用同一中心。
 fn tool_button(
     ui: &mut egui::Ui,
@@ -1566,15 +1436,13 @@ impl LineToIoApp {
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
 
-        self.top_toolbar(&ctx, screen);
+        let (tools, tools_hub) = self.top_toolbar(&ctx, screen);
         let menu = self.menu_button(&ctx, screen);
-        let tools = ctx
-            .data(|d| d.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
-            .unwrap_or(menu);
         let zoom = self.zoom_pill(&ctx, screen);
         let history = self.history_controls(&ctx, screen, zoom.right() + self.theme.spacing.sm);
         let mut controls = crate::ui_style::WorkspaceControls {
             tools,
+            tools_hub,
             menu,
             zoom,
             history,
@@ -1661,7 +1529,7 @@ impl LineToIoApp {
             check_layout(
                 &ctx,
                 &[
-                    (Region::Toolbar, tools),
+                    (Region::Toolbar, tools.union(tools_hub)),
                     (Region::Toolbar, menu),
                     (Region::BottomControls, zoom),
                     (Region::BottomControls, history),

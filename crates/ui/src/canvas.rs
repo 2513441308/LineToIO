@@ -448,13 +448,7 @@ impl CanvasView {
         if let Some(frame) = session.doc().elements().clip_of(id) {
             clip = clip.intersect(self.screen_rect(viewport.min, frame));
         }
-        for control in [
-            self.controls.tools,
-            self.controls.menu,
-            self.controls.history,
-            self.controls.zoom,
-            self.controls.panel,
-        ] {
+        for control in self.controls.rects() {
             clip = subtract_clip_rect(clip, control);
         }
         // 原生网页视图在画布上方，需按层级裁掉位于网页卡之上的对象区域，

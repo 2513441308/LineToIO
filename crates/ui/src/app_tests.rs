@@ -961,7 +961,9 @@ fn toolbar_groups_shapes_into_three_vector_slots() {
                 screen_rect: Some(screen),
                 ..Default::default()
             },
-            |_| app.top_toolbar(&ctx, screen),
+            |_| {
+                app.top_toolbar(&ctx, screen);
+            },
         )
         .drop_without_applying_deltas();
     }
@@ -970,7 +972,9 @@ fn toolbar_groups_shapes_into_three_vector_slots() {
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |_| app.top_toolbar(&ctx, screen),
+        |_| {
+            app.top_toolbar(&ctx, screen);
+        },
     );
     out.textures_delta.clear();
     assert!(
@@ -1231,71 +1235,6 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
     assert_eq!(app.session.doc().elements().get(id).cloned(), original);
 }
 #[test]
-fn toolbar_hub_keeps_one_frame_when_retracting_and_reopening() {
-    let ctx = egui::Context::default();
-    let mut app = LineToIoApp::new();
-    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-    let mut time = 0.0;
-    let mut frame = |app: &mut LineToIoApp, events| {
-        time += 1.0 / 60.0;
-        let out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |_| app.top_toolbar(&ctx, screen),
-        );
-        if time > 0.04 {
-            let frames = painted_shapes(&out)
-                .into_iter()
-                .filter(|s| {
-                    matches!(s,
-                egui::Shape::Rect(r) if r.stroke.width == 1.0 && r.fill == Color32::WHITE
-                    && r.rect.height() >= 48.0 && r.rect.height() <= 50.0)
-                })
-                .count();
-            assert_eq!(frames, 1, "展开、动画和收起都只绘制一个连续外框");
-        }
-        out.drop_without_applying_deltas();
-        ctx.data(|data| data.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
-            .unwrap_or(Rect::NOTHING)
-    };
-    let mut expanded = Rect::NOTHING;
-    (0..3).for_each(|_| expanded = frame(&mut app, vec![]));
-    assert!(expanded.width() > 400.0 && screen.contains_rect(expanded));
-    let center = expanded.center();
-    let click = |pressed| {
-        vec![
-            egui::Event::PointerMoved(center),
-            egui::Event::PointerButton {
-                pos: center,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]
-    };
-    frame(&mut app, click(true));
-    frame(&mut app, click(false));
-    assert!(!app.toolbar_expanded);
-    let moving = (0..12).fold(expanded, |_, _| frame(&mut app, vec![]));
-    assert!(moving.width() < expanded.width() && moving.width() > 50.0);
-    let mut collapsed = moving;
-    (0..30).for_each(|_| collapsed = frame(&mut app, vec![]));
-    assert_eq!(collapsed.size(), egui::Vec2::splat(50.0));
-    assert_eq!(collapsed.center(), center);
-    assert!(!collapsed.contains(egui::pos2(expanded.left() + 25.0, center.y)));
-    frame(&mut app, click(true));
-    frame(&mut app, click(false));
-    assert!(app.toolbar_expanded);
-    let mut reopened = collapsed;
-    (0..35).for_each(|_| reopened = frame(&mut app, vec![]));
-    assert_eq!(reopened, expanded);
-}
-
-#[test]
 fn toolbar_has_no_more_button_and_keeps_uniform_icon_sizes() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
@@ -1306,7 +1245,9 @@ fn toolbar_has_no_more_button_and_keeps_uniform_icon_sizes() {
                 screen_rect: Some(screen),
                 ..Default::default()
             },
-            |_| app.top_toolbar(&ctx, screen),
+            |_| {
+                app.top_toolbar(&ctx, screen);
+            },
         )
         .drop_without_applying_deltas();
     }
@@ -1315,7 +1256,9 @@ fn toolbar_has_no_more_button_and_keeps_uniform_icon_sizes() {
             screen_rect: Some(screen),
             ..Default::default()
         },
-        |_| app.top_toolbar(&ctx, screen),
+        |_| {
+            app.top_toolbar(&ctx, screen);
+        },
     );
     out.textures_delta.clear();
     assert!(
@@ -2331,7 +2274,7 @@ fn ink_tools_draw_erase_and_protect_locked_strokes() -> Result<(), Box<dyn std::
         "{labels:?}"
     );
     assert!(app.canvas.controls.menu.right() < bounds.left() && bounds.right() < 640.0);
-    assert!((bounds.center().x - 320.0).abs() < 1.0);
+    assert!((app.canvas.controls.tools_hub.center().x - 320.0).abs() < 1.0);
     for label in ["P", "E"] {
         let mark = output
             .shapes
