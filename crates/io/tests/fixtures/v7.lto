@@ -1,0 +1,38 @@
+{
+  "version": 7,
+  "elements": [
+    {
+      "id": 1,
+      "z": 0,
+      "kind": {
+        "frame": {
+          "bounds": {
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 56,
+            "max_y": 96
+          },
+          "members": [
+            2
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "z": 1,
+      "kind": {
+        "shape": {
+          "kind": "rect",
+          "bounds": {
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 80,
+            "max_y": 64
+          },
+          "text": "旧图"
+        }
+      }
+    }
+  ]
+}

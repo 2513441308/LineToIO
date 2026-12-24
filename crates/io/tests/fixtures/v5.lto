@@ -1,0 +1,39 @@
+{
+  "version": 5,
+  "elements": [
+    {
+      "id": 1,
+      "z": 0,
+      "style": {
+        "brush": {
+          "kind": "highlighter",
+          "fill": "none",
+          "pressure": 0,
+          "smoothing": 80
+        },
+        "stroke": [
+          12,
+          34,
+          56,
+          127
+        ]
+      },
+      "kind": {
+        "stroke": [
+          [
+            0,
+            0
+          ],
+          [
+            15,
+            7
+          ],
+          [
+            30,
+            0
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "version": 6,
+  "elements": [
+    {
+      "id": 1,
+      "z": 0,
+      "kind": {
+        "image": {
+          "bounds": {
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 64,
+            "max_y": 64
+          },
+          "resource": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "z": 1,
+      "kind": {
+        "image": {
+          "bounds": {
+            "min_x": 80,
+            "min_y": 0,
+            "max_x": 144,
+            "max_y": 64
+          },
+          "resource": 0
+        }
+      }
+    }
+  ],
+  "images": [
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQ10puAAACJQEl8G8ztAAAAABJRU5ErkJggg=="
+  ]
+}

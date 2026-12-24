@@ -120,6 +120,100 @@ fn save_then_open_restores_the_same_document() {
 }
 
 #[test]
+fn frozen_v1_to_v8_fixtures_preserve_semantics() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{BrushKind, ElementId, FontFamily};
+    use lineto_geom::Point;
+    use std::sync::Arc;
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for version in 1..=8 {
+        let path = fixtures.join(format!("v{version}.lto"));
+        let doc = lineto_io::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let store = doc.elements();
+        let first = store.get(ElementId(1)).ok_or("missing fixture element 1")?;
+        let expected_ids: &[u64] = if matches!(version, 1 | 2 | 6 | 7) {
+            &[1, 2]
+        } else {
+            &[1]
+        };
+        assert_eq!(
+            store.iter().map(|item| item.id.0).collect::<Vec<_>>(),
+            expected_ids
+        );
+        match version {
+            1 | 2 => {
+                assert!(matches!(&first.kind, ElementKind::Shape { text, .. } if text == "旧图"));
+                assert!(!first.locked);
+                let arrow = store.get(ElementId(2)).ok_or("missing fixture arrow")?;
+                let expected_start = if version == 1 {
+                    ArrowEndpoint::Bound(first.id)
+                } else {
+                    ArrowEndpoint::Fixed {
+                        target: first.id,
+                        direction: Point::new(1.0, 0.0),
+                    }
+                };
+                assert!(matches!(arrow.kind, ElementKind::Arrow { start, end, .. }
+                    if start == expected_start && end == ArrowEndpoint::Free(Point::new(140.0, 32.0))));
+            }
+            3 => assert_eq!(
+                first.style.font_family,
+                FontFamily::Installed("Fixture Sans".into())
+            ),
+            4 | 5 => {
+                assert!(matches!(&first.kind, ElementKind::Stroke { points }
+                    if points == &[Point::ORIGIN, Point::new(15.0, 7.0), Point::new(30.0, 0.0)]));
+                assert_eq!(first.locked, version == 4);
+                if version == 5 {
+                    assert_eq!(first.style.brush.kind, BrushKind::Highlighter);
+                    assert_eq!(first.style.brush.smoothing, 80);
+                    assert_eq!(first.style.brush.pressure, 0);
+                    assert_eq!(first.style.stroke, [12, 34, 56, 127]);
+                }
+            }
+            6 => {
+                let second = store.get(ElementId(2)).ok_or("missing fixture image")?;
+                let (ElementKind::Image { data: a, .. }, ElementKind::Image { data: b, .. }) =
+                    (&first.kind, &second.kind)
+                else {
+                    return Err("expected two images".into());
+                };
+                assert_eq!(a.size(), [1, 1]);
+                assert_eq!(a.rgba(), [23, 42, 99, 128]);
+                assert!(Arc::ptr_eq(a, b), "equal image resource must be shared");
+            }
+            7 => {
+                let member = store
+                    .get(ElementId(2))
+                    .ok_or("missing fixture frame member")?;
+                assert_eq!(
+                    store.frame_of(member.id),
+                    Some((first.id, Rect::new(0.0, 0.0, 56.0, 96.0)))
+                );
+                assert_eq!(
+                    store.visible_bounds(member),
+                    Some(Rect::new(0.0, 0.0, 56.0, 64.0))
+                );
+            }
+            8 => assert!(matches!(&first.kind, ElementKind::Webpage { url, bounds }
+                if url == "https://example.invalid/diagram" && *bounds == Rect::new(0.0, 0.0, 240.0, 160.0))),
+            _ => unreachable!(),
+        }
+        let encoded = lineto_io::json::to_string(&doc)?;
+        assert!(
+            encoded.starts_with(&format!("{{\n  \"version\": {version},")),
+            "v{version} version selection changed"
+        );
+        let reopened = lineto_io::json::from_str(&encoded)?;
+        assert!(
+            store.iter().eq(reopened.elements().iter()),
+            "v{version} round trip changed content or order"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn opening_a_missing_file_reports_an_error() {
     let path = std::env::temp_dir().join("lineto-does-not-exist-xyz.lto");
     let result = lineto_io::open(&path);

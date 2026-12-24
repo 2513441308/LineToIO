@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "elements": [
+    {
+      "id": 1,
+      "z": 0,
+      "style": {
+        "font_family": {
+          "name": "Fixture Sans"
+        }
+      },
+      "kind": {
+        "shape": {
+          "kind": "rect",
+          "bounds": {
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 80,
+            "max_y": 64
+          },
+          "text": "旧图"
+        }
+      }
+    }
+  ]
+}

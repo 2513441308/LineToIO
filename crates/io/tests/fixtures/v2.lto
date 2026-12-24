@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "elements": [
+    {
+      "id": 1,
+      "z": 0,
+      "kind": {
+        "shape": {
+          "kind": "rect",
+          "bounds": {
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 80,
+            "max_y": 64
+          },
+          "text": "旧图"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "z": 1,
+      "kind": {
+        "arrow": {
+          "start": {
+            "bound": 1,
+            "direction": {
+              "x": 1,
+              "y": 0
+            }
+          },
+          "end": {
+            "free": {
+              "x": 140,
+              "y": 32
+            }
+          }
+        }
+      }
+    }
+  ]
+}
