@@ -1,4 +1,4 @@
-"""显式验收清单自动提交；默认只跑受影响包测试，每两次成功提交推送当前功能分支。仅使用标准库。"""
+"""显式验收清单自动提交；默认只跑受影响包测试，默认每两次成功提交推送当前功能分支；lineto.local-only 可在当前仓库关闭推送。仅使用标准库。"""
 import argparse
 import hashlib
 import json
@@ -82,13 +82,20 @@ class Automation:
             return receipt
         return {}
 
+    def local_only(self):
+        return self.git('config', '--local', '--type=bool', '--default=false',
+                        '--get', 'lineto.local-only').strip() == 'true'
+
     def after_commit(self):
         if not self.state.exists():
             raise RuntimeError('先运行 auto-version.py init，不能推测历史计数起点')
         head = self.git('rev-parse', 'HEAD').strip()
         count = self.pending()
-        state = json.loads(self.state.read_text(encoding='utf-8'))
         report = {'branch': self.branch, 'head': head, 'pending': count, 'status': 'unverified'}
+        if self.local_only():
+            self.save(self.receipt, dict(report, status='local-only'))
+            print(f'自动同步：仅本地提交，累计 {count} 次；未访问远端')
+            return
         if count < 2:
             previous = self.sync_receipt(head)
             if previous.get('status') == 'verified' and count == 0:
@@ -97,6 +104,7 @@ class Automation:
             print(f'自动同步：当前累计 {count}/2 次提交，暂不推送')
             return
         self.save(self.receipt, report)
+        state = json.loads(self.state.read_text(encoding='utf-8'))
         actual = self.push_url()
         if actual != state['remote']:
             raise RuntimeError('origin 推送地址已变化，暂停自动推送；计数未清零')
@@ -185,10 +193,15 @@ class Automation:
         message = ready['message'].rstrip()
         if co_author := ready.get('co_author'):
             message += '\n\nCo-Authored-By: ' + co_author
+        local_only = self.local_only()
         print(self.git('commit', '-m', message))
         self.ready.unlink()
         # Git 不传播 post-commit 的失败状态，必须独立核对尚待推送的数量。
-        if self.pending() >= 2:
+        if local_only:
+            head = self.git('rev-parse', 'HEAD').strip()
+            if self.sync_receipt(head).get('status') != 'local-only':
+                raise RuntimeError('本地提交已成功，但缺少仅本地回执；请检查 post-commit 钩子')
+        elif self.pending() >= 2:
             raise RuntimeError('本地提交已成功，但推送未确认；计数保留，执行 after-commit 重试')
 
 
