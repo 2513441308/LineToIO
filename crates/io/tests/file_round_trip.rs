@@ -10,7 +10,7 @@ fn legacy_save_refuses_document_settings_without_replacing_existing_file()
     let path =
         std::env::temp_dir().join(format!("lineto-settings-guard-{}.lto", std::process::id()));
     let mut doc = Document::new();
-    lineto_io::save(&path, &doc)?;
+    lineto_io::save_legacy(&path, &doc)?;
     let prior = std::fs::read(&path)?;
     let settings = DocumentSettings {
         background: Some([0, 0, 0, 0]),
@@ -18,7 +18,7 @@ fn legacy_save_refuses_document_settings_without_replacing_existing_file()
     };
     assert!(doc.set_settings(settings).is_ok());
     assert!(matches!(
-        lineto_io::save(&path, &doc),
+        lineto_io::save_legacy(&path, &doc),
         Err(lineto_io::json::Error::UnsupportedDocumentSettings)
     ));
     assert_eq!(std::fs::read(&path)?, prior);
@@ -43,11 +43,11 @@ fn legacy_save_rejects_layer_and_container_state_without_overwriting_file()
             .iter()
             .all(|e| doc.elements().element_layer(e.id) == LayerId::DEFAULT)
     );
-    lineto_io::save(&path, &doc)?;
+    lineto_io::save_legacy(&path, &doc)?;
     let prior = std::fs::read(&path)?;
     let layer = doc.elements_mut().create_layer("无法用 v1 表达".into())?;
     assert!(matches!(
-        lineto_io::save(&path, &doc),
+        lineto_io::save_legacy(&path, &doc),
         Err(lineto_io::json::Error::UnsupportedDocumentStructure)
     ));
     assert_eq!(std::fs::read(&path)?, prior);
@@ -66,7 +66,7 @@ fn legacy_save_rejects_layer_and_container_state_without_overwriting_file()
         .ok_or("fixture has one element")?;
     doc.elements_mut().set_container(child, Some(parent))?;
     assert!(matches!(
-        lineto_io::save(&path, &doc),
+        lineto_io::save_legacy(&path, &doc),
         Err(lineto_io::json::Error::UnsupportedDocumentStructure)
     ));
     assert_eq!(std::fs::read(&path)?, prior);
@@ -436,4 +436,94 @@ fn settings_reject_invalid_types_ranges_and_shape_sizes() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn portable_container_keeps_binary_images_settings_and_stable_relations()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{
+        DocumentGrid, DocumentLayer, DocumentSettings, ElementId, LayerId, ParentRelation,
+    };
+    use lineto_geom::Point;
+    use std::{fs, sync::Arc};
+
+    let dir = std::env::temp_dir().join(format!("lineto-portable-{}", std::process::id()));
+    let moved = dir.join("moved");
+    fs::create_dir_all(&moved)?;
+    let original = dir.join("scene.lto");
+    let copy = moved.join("standalone.lto");
+    let mut doc = lineto_io::json::from_str(include_str!("fixtures/v6.lto"))?;
+    let a = ElementId(1);
+    let b = ElementId(2);
+    let layer = LayerId((1 << 53) + 7);
+    let settings = DocumentSettings {
+        page: Some(Rect::new(-1.0, 2.0, 480.0, 320.0)),
+        background: Some([10, 20, 30, 0]),
+        grid: Some(DocumentGrid {
+            origin: Point::new(3.0, -4.0),
+            spacing: 17.5,
+        }),
+    };
+    doc.set_settings(settings).map_err(|_| "fixture settings")?;
+    let mut layers = doc.elements().layers().to_vec();
+    layers.insert(
+        0,
+        DocumentLayer {
+            id: layer,
+            name: "隐藏图层".into(),
+            visible: false,
+            locked: true,
+        },
+    );
+    doc.elements_mut().restore_persisted_structure(
+        layers.clone(),
+        &[(a, layer), (b, layer)],
+        &[(b, a)],
+    )?;
+    lineto_io::save(&original, &doc)?;
+    let bytes = fs::read(&original)?;
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    assert!(!bytes.windows(11).any(|p| p == b"data:image/"));
+    let png_sig = b"\x89PNG\r\n\x1a\n";
+    assert_eq!(
+        bytes
+            .windows(png_sig.len())
+            .filter(|p| p == png_sig)
+            .count(),
+        1
+    );
+    lineto_io::save(&copy, &doc)?;
+    assert_eq!(fs::read(&copy)?, bytes);
+    fs::remove_file(copy)?;
+    let copy = moved.join("standalone.lto");
+    fs::rename(&original, &copy)?;
+    let reopened = lineto_io::open(&copy)?;
+    assert_eq!(reopened.settings(), settings);
+    assert_eq!(reopened.elements().layers(), layers);
+    assert_eq!(reopened.elements().element_layer(b), layer);
+    assert_eq!(
+        reopened.elements().parent_of(b),
+        Some(ParentRelation::Container(a))
+    );
+    assert!(doc.elements().iter().eq(reopened.elements().iter()));
+    let image = |id| match reopened.elements().get(id).map(|e| &e.kind) {
+        Some(ElementKind::Image { data, .. }) => Ok(data),
+        _ => Err("image missing"),
+    };
+    assert!(Arc::ptr_eq(image(a)?, image(b)?));
+    // Corrupt only the resource payload; the manifest and entry table are still readable.
+    let mut broken = bytes;
+    let offset = broken
+        .windows(png_sig.len())
+        .position(|p| p == png_sig)
+        .ok_or("PNG missing")?;
+    broken[offset + 12] ^= 1;
+    fs::write(&original, broken)?;
+    assert!(lineto_io::open(&original).is_err());
+    assert_eq!(lineto_io::open(&copy)?.settings(), settings);
+    fs::remove_file(original)?;
+    fs::remove_file(copy)?;
+    fs::remove_dir(moved)?;
+    fs::remove_dir(dir)?;
+    Ok(())
 }

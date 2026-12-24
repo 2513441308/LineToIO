@@ -22,6 +22,11 @@ pub(crate) fn from_source(
     source: &str,
     remaining_pixels: usize,
 ) -> Result<Arc<RasterImage>, String> {
+    let (format, bytes) = encoded_parts(source)?;
+    decode(&bytes, Some(format), remaining_pixels)
+}
+
+pub(crate) fn encoded_parts(source: &str) -> Result<(ImageFormat, Vec<u8>), String> {
     if source.len() > 32 + MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return Err("图像文件超过 16 MiB".into());
     }
@@ -36,10 +41,10 @@ pub(crate) fn from_source(
     let bytes = STANDARD
         .decode(payload)
         .map_err(|_| "图像数据无效".to_owned())?;
-    decode(&bytes, Some(format), remaining_pixels)
+    Ok((format, bytes))
 }
 
-fn decode(
+pub(crate) fn decode(
     bytes: &[u8],
     expected: Option<ImageFormat>,
     remaining_pixels: usize,

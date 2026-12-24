@@ -18,6 +18,46 @@ pub(super) fn parse(text: &str) -> Result<Value, Error> {
     Ok(value)
 }
 
+/// The writer emits valid syntax with a fixed nesting depth. Count its values without
+/// building a second tree, so it cannot replace a file with one our parser rejects.
+pub(super) fn check_generated(text: &str) -> Result<(), Error> {
+    if text.len() > crate::MAX_DOCUMENT_BYTES {
+        return Err(invalid("文档超过文件大小上限"));
+    }
+    let mut bytes = text.bytes().peekable();
+    let mut remaining = MAX_VALUES;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' | b']' | b'}' | b',' | b':' => continue,
+            b'{' | b'[' => {}
+            b'"' => {
+                while let Some(next) = bytes.next() {
+                    if next == b'"' {
+                        break;
+                    }
+                    if next == b'\\' {
+                        bytes.next();
+                    }
+                }
+                while bytes.next_if(u8::is_ascii_whitespace).is_some() {}
+                if bytes.next_if_eq(&b':').is_some() {
+                    continue;
+                }
+            }
+            _ => {
+                while bytes
+                    .next_if(|c| !c.is_ascii_whitespace() && !matches!(c, b']' | b'}' | b','))
+                    .is_some()
+                {}
+            }
+        }
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| invalid("超过 JSON 值数量上限"))?;
+    }
+    Ok(())
+}
+
 fn is_json_number(text: &str) -> bool {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let integer = unsigned.split(['.', 'e', 'E']).next().unwrap_or_default();

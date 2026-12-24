@@ -17,6 +17,8 @@ toml = "1.1"
 base64 = "0.22.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
+zip = { version = "=9.1.3", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 # 打开/保存文件对话框。Windows 上只拉 windows-sys，不进入 ui crate，
 # 保持"只有 ui 认识 egui"的分层约束。

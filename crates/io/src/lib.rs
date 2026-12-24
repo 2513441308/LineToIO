@@ -9,14 +9,16 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 pub use lineto_doc::Document;
 
-/// 当前文件格式版本。读入时拒绝更高版本并提示升级程序。
+mod container;
+
+/// Highest supported legacy JSON version. The portable container has its own version.
 pub const FORMAT_VERSION: u32 = 9;
 pub mod export;
 pub mod raster;
@@ -57,29 +59,11 @@ pub fn open(path: &Path) -> Result<Document, json::Error> {
 }
 
 fn open_logged(path: &Path) -> Result<Document, json::Error> {
-    let text = match File::open(path).and_then(|file| read_utf8(file, MAX_DOCUMENT_BYTES)) {
-        Ok(text) => text,
-        Err(error) => {
-            let kind = match error.kind() {
-                io::ErrorKind::NotFound => "not_found",
-                io::ErrorKind::PermissionDenied => "permission_denied",
-                io::ErrorKind::InvalidData => "invalid_data",
-                _ => "read_failed",
-            };
-            tracing::event!(
-                target: "io",
-                tracing::Level::WARN,
-                event = "document.read_result",
-                stage = "read",
-                result = "failed",
-                reason = kind
-            );
-            return Err(json::Error::Invalid(format!(
-                "无法读取 {}：{error}",
-                path.display()
-            )));
-        }
-    };
+    let (mut file, portable) = open_source(path).map_err(|error| read_error(path, error))?;
+    if portable {
+        return container::read(&mut file);
+    }
+    let text = read_utf8(file, MAX_DOCUMENT_BYTES).map_err(|error| read_error(path, error))?;
     match json::decode(&text) {
         Ok(doc) => Ok(doc),
         Err(failure) => {
@@ -94,6 +78,30 @@ fn open_logged(path: &Path) -> Result<Document, json::Error> {
             Err(failure.error)
         }
     }
+}
+
+fn open_source(path: &Path) -> io::Result<(File, bool)> {
+    let mut file = File::open(path)?;
+    let mut signature = [0; 4];
+    let result = file.read_exact(&mut signature);
+    let portable = match result {
+        Ok(()) => signature == container::MAGIC,
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error),
+    };
+    file.rewind()?;
+    Ok((file, portable))
+}
+
+fn read_error(path: &Path, error: io::Error) -> json::Error {
+    let kind = match error.kind() {
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::InvalidData => "invalid_data",
+        _ => "read_failed",
+    };
+    tracing::event!(target: "io", tracing::Level::WARN, event = "document.read_result", stage = "read", result = "failed", reason = kind);
+    json::Error::Invalid(format!("无法读取 {}：{error}", path.display()))
 }
 
 fn log_open_result(result: &Result<Document, json::Error>, elapsed: std::time::Duration) {
@@ -122,22 +130,14 @@ fn log_open_result(result: &Result<Document, json::Error>, elapsed: std::time::D
 /// 日志只记录阶段和固定类别，不记录路径、文件名或原始错误串。
 pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
     let started = std::time::Instant::now();
-    let text = match json::to_string(doc) {
-        Ok(text) => text,
-        Err(error) => {
-            tracing::event!(
-                target: "io",
-                tracing::Level::ERROR,
-                event = "document.encode_result",
-                stage = "encode",
-                result = "failed",
-                reason = "encode_failed"
-            );
-            return Err(error);
-        }
-    };
-    let result = write_atomic(path, text.as_bytes())
-        .map_err(|e| json::Error::Invalid(format!("无法保存到 {}：{e}", path.display())));
+    let result = match json::to_string(doc) {
+        Ok(text) => write_atomic(path, text.as_bytes()).map_err(json::Error::from),
+        Err(
+            json::Error::UnsupportedDocumentSettings | json::Error::UnsupportedDocumentStructure,
+        ) => write_atomic_with(path, |file| container::write(file, doc)),
+        Err(error) => Err(error),
+    }
+    .map_err(|error| json::Error::Invalid(format!("无法保存到 {}：{error}", path.display())));
     let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     match &result {
         Ok(()) => tracing::event!(
@@ -159,12 +159,24 @@ pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
     result
 }
 
+pub fn save_legacy(path: &Path, doc: &Document) -> Result<(), json::Error> {
+    let text = json::to_string(doc)?;
+    write_atomic(path, text.as_bytes())
+        .map_err(|error| json::Error::Invalid(format!("无法保存到 {}：{error}", path.display())))
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let (tmp, mut file) = create_save_file(path)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    // Windows 下先关闭临时文件的句柄，再替换目标。
+    write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+fn write_atomic_with<E: From<io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), E>,
+) -> Result<(), E> {
+    let (tmp, mut file) = create_save_file(path).map_err(E::from)?;
+    let written = write(&mut file).and_then(|()| file.sync_all().map_err(E::from));
     drop(file);
-    let saved = written.and_then(|()| std::fs::rename(&tmp, path));
+    let saved = written.and_then(|()| std::fs::rename(&tmp, path).map_err(E::from));
     if saved.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
