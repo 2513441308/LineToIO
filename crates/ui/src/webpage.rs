@@ -31,11 +31,22 @@ pub trait WebPreviewHost {
 
 #[derive(Debug, Default)]
 pub(crate) struct WebpageState {
-    pub placement: Option<WebpageSource>,
+    pub placement: bool,
+    pub placement_drag: Option<lineto_engine::PlacementGesture>,
     pub cards: HashMap<ElementId, CardStatus>,
-    pub edit: Option<ElementId>,
     pub open_external: Option<String>,
     pub viewport: Option<Rect>,
+}
+
+// A blank card uses the existing static HTML format so it can be saved and reopened.
+const EMPTY_HTML: &str = "<!-- lineto:empty-webpage -->";
+
+pub(crate) fn empty_source() -> WebpageSource {
+    WebpageSource::Html(EMPTY_HTML.into())
+}
+
+pub(crate) fn is_empty(source: &WebpageSource) -> bool {
+    matches!(source, WebpageSource::Html(html) if html.as_ref() == EMPTY_HTML)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,15 +132,6 @@ pub(crate) fn browser_label(button: Rect) -> &'static str {
     } else {
         "浏览器"
     }
-}
-
-pub(crate) fn settings_button(rect: Rect) -> Rect {
-    let height = 24.0 * header_height(rect) / HEADER_HEIGHT;
-    let width = rect.width().min(54.0) - 4.0;
-    Rect::from_min_size(
-        egui::pos2(rect.right() - width - 4.0, rect.top() + height * 0.15),
-        Vec2::new(width.max(0.0), height),
-    )
 }
 
 pub(crate) fn body(rect: Rect) -> Rect {

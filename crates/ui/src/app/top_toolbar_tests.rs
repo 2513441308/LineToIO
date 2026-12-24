@@ -52,11 +52,14 @@ fn toolbar_hub_stays_round_and_centered_when_retracting_and_reopening() {
                 assert_eq!(rails, 1);
             }
         }
+        let gear = painted_shapes(&out).iter().any(|shape| {
+            matches!(shape, egui::Shape::Circle(r) if r.radius == 31.0 && r.stroke.width == 1.5)
+        });
         out.drop_without_applying_deltas();
-        bounds
+        (bounds, gear)
     };
     let mut expanded = Rect::NOTHING;
-    (0..3).for_each(|_| expanded = frame(&mut app, vec![]));
+    (0..3).for_each(|_| expanded = frame(&mut app, vec![]).0);
     assert!(expanded.width() > 400.0 && screen.contains_rect(expanded));
     let center = egui::pos2(screen.center().x, expanded.center().y);
     let out = ctx.run_ui(
@@ -93,10 +96,12 @@ fn toolbar_hub_stays_round_and_centered_when_retracting_and_reopening() {
     frame(&mut app, click(true));
     frame(&mut app, click(false));
     assert!(!app.toolbar_expanded);
-    let moving = (0..6).fold(expanded, |_, _| frame(&mut app, vec![]));
+    let (moving, gear) = (0..6).fold((expanded, false), |_, _| frame(&mut app, vec![]));
     assert!(moving.width() < expanded.width() && moving.width() > 80.0);
+    assert!(gear, "收起时应画出转动的齿轮");
     let mut collapsed = moving;
-    (0..30).for_each(|_| collapsed = frame(&mut app, vec![]));
+    (0..30).for_each(|_| collapsed = frame(&mut app, vec![]).0);
+    assert!(!frame(&mut app, vec![]).1);
     assert_eq!(collapsed.size(), egui::Vec2::splat(80.0));
     assert_eq!(collapsed.center(), center);
     assert!(!collapsed.contains(egui::pos2(expanded.left() + 25.0, center.y)));
@@ -104,7 +109,11 @@ fn toolbar_hub_stays_round_and_centered_when_retracting_and_reopening() {
     frame(&mut app, click(false));
     assert!(app.toolbar_expanded);
     let mut reopened = collapsed;
-    (0..35).for_each(|_| reopened = frame(&mut app, vec![]));
+    assert!(
+        (0..6).any(|_| frame(&mut app, vec![]).1),
+        "展开时应画出齿轮"
+    );
+    (0..35).for_each(|_| reopened = frame(&mut app, vec![]).0);
     assert_eq!(reopened, expanded);
 }
 

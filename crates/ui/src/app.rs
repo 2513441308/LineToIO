@@ -106,6 +106,7 @@ pub struct LineToIoApp {
     dialogs: WorkspaceDialogs,
     theme: Theme,
     style_editor: crate::style_editor::StyleEditor,
+    webpage_properties: crate::style_editor::webpage_properties::WebpageProperties,
     fonts_installed: bool,
     font_choices: fonts::FontChoices,
     font_loader: Option<fonts::FontLoader>,
@@ -179,6 +180,7 @@ impl LineToIoApp {
             dialogs: WorkspaceDialogs::default(),
             theme,
             style_editor: Default::default(),
+            webpage_properties: Default::default(),
             fonts_installed: false,
             font_choices: fonts::FontChoices {
                 bundled: vec![lineto_doc::FontFamily::Sans],
@@ -659,7 +661,13 @@ impl LineToIoApp {
             Action::Open => self.open(ctx),
             Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
             Action::ImportMermaid => self.dialogs.open(ctx, Dialog::ImportMermaid, return_focus),
-            Action::EmbedWebpage => self.dialogs.open(ctx, Dialog::EmbedWebpage, return_focus),
+            Action::EmbedWebpage => {
+                self.toolbar.active = Tool::Select;
+                self.canvas.begin_webpage_placement();
+                egui::Popup::close_all(ctx);
+                self.notify(ctx.input(|i| i.time), "在画布上拖出网页卡片");
+                ctx.request_repaint();
+            }
             Action::InsertImage =>
             {
                 #[cfg(windows)]
@@ -1379,8 +1387,7 @@ impl LineToIoApp {
         {
             self.canvas.text_editor.apply_style_to_selection(selection);
         }
-        let panel = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("object_properties_rect")));
-        controls.panel = panel.unwrap_or(Rect::NOTHING);
+        controls.panel = self.show_webpage_properties(&ctx, panel_space);
         self.canvas.controls = controls;
         self.canvas.overlay_input_blocked = picker_open
             || self.style_editor.panel_captures_pointer
@@ -1512,14 +1519,7 @@ impl LineToIoApp {
             self.toolbar.active = Tool::Select;
             ctx.request_repaint();
         }
-        if let Some(id) = self.canvas.webpage.edit.take()
-            && let Some(element) = self.session.doc().elements().get(id)
-            && let lineto_doc::ElementKind::Webpage { source, .. } = &element.kind
-        {
-            self.dialogs.edit_webpage(&ctx, id, source);
-            ctx.request_repaint();
-        }
-        self.apply_webpage_dialog(&ctx);
+        self.open_webpage_external(&ctx);
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);
             ctx.request_repaint();

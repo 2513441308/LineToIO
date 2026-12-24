@@ -8,6 +8,7 @@ impl LineToIoApp {
 
     pub(super) fn update_web_preview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let blocked = self.dialogs.is_open()
+            || self.canvas.webpage.placement
             || self.pending_document_change.is_some()
             || egui::Popup::is_any_open(ctx)
             || self.canvas.text_editor.is_open();
@@ -23,7 +24,8 @@ impl LineToIoApp {
                 .elements()
                 .get(*id)
                 .is_some_and(|element| {
-                    matches!(element.kind, lineto_doc::ElementKind::Webpage { .. })
+                    matches!(&element.kind, lineto_doc::ElementKind::Webpage { source, .. }
+                        if !crate::webpage::is_empty(source))
                 })
         });
         let previews = self.canvas.webpage_previews(&self.session, ctx);
@@ -66,26 +68,70 @@ impl LineToIoApp {
         }
     }
 
-    pub(super) fn apply_webpage_dialog(&mut self, ctx: &egui::Context) {
-        if let Some((target, source)) = self.dialogs.take_webpage() {
-            if let Some(id) = target {
-                if matches!(
-                    self.session
-                        .execute(lineto_engine::Command::SetWebpageSource { id, source }),
-                    lineto_engine::CommandOutcome::Applied { .. }
-                ) {
-                    if self.canvas.webpage.cards.remove(&id).is_some_and(|status| {
-                        !matches!(status, crate::webpage::CardStatus::Error(_))
-                    }) {
-                        self.canvas.webpage.toggle(id);
+    pub(super) fn show_webpage_properties(&mut self, ctx: &egui::Context, space: Rect) -> Rect {
+        use crate::style_editor::webpage_properties::Change;
+        let rect_id = egui::Id::new("object_properties_rect");
+        let selected = match self.session.selection().ids() {
+            [id] if self.toolbar.active == Tool::Select
+                && !self.canvas.webpage.placement
+                && !self.canvas.text_editor.is_open() =>
+            {
+                self.session.doc().elements().get(*id)
+            }
+            _ => None,
+        };
+        let Some(element) = selected
+            .filter(|element| matches!(element.kind, lineto_doc::ElementKind::Webpage { .. }))
+        else {
+            self.webpage_properties.clear();
+            return ctx
+                .data(|d| d.get_temp::<Rect>(rect_id))
+                .unwrap_or(Rect::NOTHING);
+        };
+        let id = element.id;
+        let lineto_doc::ElementKind::Webpage { source, .. } = &element.kind else {
+            return Rect::NOTHING;
+        };
+        let (rect, captured, change) = self.webpage_properties.show(
+            ctx,
+            space,
+            (self.session.document_generation(), id),
+            source,
+            self.canvas.webpage.is_open(id),
+            self.session.doc().elements().is_locked(id),
+        );
+        self.style_editor.panel_captures_pointer = captured;
+        if let Some(rect) = rect {
+            ctx.data_mut(|d| d.insert_temp(rect_id, rect));
+        }
+        if let Some(change) = change {
+            match change {
+                Change::Apply(source) => {
+                    if matches!(
+                        self.session
+                            .execute(lineto_engine::Command::SetWebpageSource { id, source }),
+                        lineto_engine::CommandOutcome::Applied { .. }
+                    ) {
+                        // The host reloads when the source changes. Keep the power state.
+                        if self.canvas.webpage.is_open(id) {
+                            self.canvas
+                                .webpage
+                                .cards
+                                .insert(id, crate::webpage::CardStatus::Loading);
+                        } else {
+                            self.canvas.webpage.cards.remove(&id);
+                        }
                     }
                 }
-            } else {
-                self.toolbar.active = Tool::Select;
-                self.canvas.begin_webpage_placement(source);
+                Change::Toggle => self.canvas.webpage.toggle(id),
+                Change::OpenExternal(url) => self.canvas.webpage.open_external = Some(url),
             }
             ctx.request_repaint();
         }
+        rect.unwrap_or(Rect::NOTHING)
+    }
+
+    pub(super) fn open_webpage_external(&mut self, ctx: &egui::Context) {
         if let Some(url) = self.canvas.webpage.open_external.take()
             && let Some(url) = lineto_doc::webpage_url(&url)
         {

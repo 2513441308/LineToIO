@@ -8,6 +8,7 @@ const HUB_DIAMETER: f32 = 80.0;
 const HUB_GAP: f32 = 4.0;
 const TOOL_GAP: f32 = 1.0;
 const SCROLL_SPEED: f32 = 28.0;
+const EXTENSION_TIME: f32 = 0.42;
 
 #[derive(Clone, Copy)]
 enum ToolSlot {
@@ -65,7 +66,7 @@ impl LineToIoApp {
         let progress = ctx.animate_bool_with_time(
             egui::Id::new("top_tools_extension"),
             self.toolbar_expanded,
-            0.24,
+            EXTENSION_TIME,
         );
         let style = self.island_frame();
         let margin = style.total_margin();
@@ -122,7 +123,7 @@ impl LineToIoApp {
                         tools_enabled,
                     );
                 }
-                if self.toolbar_hub(ui, hub).clicked() {
+                if self.toolbar_hub(ui, hub, progress).clicked() {
                     self.toolbar_expanded = !self.toolbar_expanded;
                     egui::Popup::close_all(ctx);
                     ctx.request_repaint();
@@ -185,6 +186,9 @@ impl LineToIoApp {
             self.toolbar.active == tool,
             tool.shortcut_text(&self.preferences.tool_keys),
         );
+        if self.canvas.webpage.placement && response.clicked() {
+            self.canvas.cancel_drag_drafts();
+        }
         match slot {
             ToolSlot::Shape(group) => {
                 shape_variant_menu(
@@ -221,7 +225,7 @@ impl LineToIoApp {
         }
     }
 
-    fn toolbar_hub(&mut self, ui: &mut egui::Ui, rect: Rect) -> Response {
+    fn toolbar_hub(&mut self, ui: &mut egui::Ui, rect: Rect, progress: f32) -> Response {
         let response = ui.interact(rect, ui.id().with("hub"), Sense::click());
         let tip = if self.toolbar_expanded {
             "收起工具栏"
@@ -235,6 +239,24 @@ impl LineToIoApp {
         style.corner_radius = CornerRadius::same((HUB_DIAMETER / 2.0) as u8);
         ui.painter()
             .add(style.paint(rect.shrink(style.total_margin().left)));
+        let center = rect.center();
+        let angle = std::f32::consts::TAU * progress;
+        let strength = chain_opacity(progress);
+        if strength > 0.0 {
+            let stroke = egui::Stroke::new(
+                1.5,
+                color32(self.theme.palette.brand).gamma_multiply(strength * 0.55),
+            );
+            ui.painter().circle_stroke(center, 31.0, stroke);
+            for tooth in 0..12 {
+                let direction =
+                    egui::Vec2::angled(angle + tooth as f32 * std::f32::consts::TAU / 12.0);
+                ui.painter().line_segment(
+                    [center + 31.0 * direction, center + 35.0 * direction],
+                    stroke,
+                );
+            }
+        }
         if self.toolbar_logo.is_none()
             && let Ok(icon) =
                 eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/icon.png"))
@@ -250,12 +272,16 @@ impl LineToIoApp {
             ));
         }
         if let Some(logo) = &self.toolbar_logo {
-            ui.painter().image(
-                logo.id(),
-                Rect::from_center_size(rect.center(), Vec2::splat(TOOL_BUTTON_SIZE)),
+            let mut mesh = egui::Mesh::with_texture(logo.id());
+            mesh.add_rect_with_uv(
+                Rect::from_center_size(center, Vec2::splat(TOOL_BUTTON_SIZE)),
                 Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
+            if strength > 0.0 {
+                mesh.rotate(egui::emath::Rot2::from_angle(angle), center);
+            }
+            ui.painter().add(mesh);
         }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip)
@@ -323,6 +349,12 @@ impl<'a> ToolWing<'a> {
         } else {
             &origins[..1]
         };
+        let strength = chain_opacity(progress);
+        let chain_stroke = egui::Stroke::new(
+            1.5,
+            color32(app.theme.palette.brand).gamma_multiply(strength * 0.55),
+        );
+        let chain = ui.painter().with_clip_rect(clip);
         for (copy, &origin) in copies.iter().enumerate() {
             let mut x = origin;
             for (index, &slot) in self.slots.iter().enumerate() {
@@ -334,6 +366,21 @@ impl<'a> ToolWing<'a> {
                 if !rect.intersect(clip).is_positive() {
                     continue;
                 }
+                if strength > 0.0 && !matches!(slot, ToolSlot::Separator(_)) {
+                    chain.rect_stroke(
+                        rect.shrink2(vec2(2.5, 4.0)),
+                        CornerRadius::same(12),
+                        chain_stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    chain.line_segment(
+                        [
+                            rect.right_center() - vec2(3.0, 0.0),
+                            rect.right_center() + vec2(3.0, 0.0),
+                        ],
+                        chain_stroke,
+                    );
+                }
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .id_salt((id, copy, index))
@@ -341,7 +388,7 @@ impl<'a> ToolWing<'a> {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 child.set_clip_rect(clip);
-                child.set_opacity(progress);
+                child.set_opacity(progress.sqrt());
                 if !enabled || progress < 1.0 {
                     child.disable();
                 }
@@ -349,6 +396,10 @@ impl<'a> ToolWing<'a> {
             }
         }
     }
+}
+
+fn chain_opacity(progress: f32) -> f32 {
+    (4.0 * progress * (1.0 - progress)).sqrt()
 }
 
 #[derive(Clone, Copy, Default)]
