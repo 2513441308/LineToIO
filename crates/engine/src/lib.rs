@@ -12,13 +12,24 @@ mod changes;
 mod command;
 mod history;
 mod hit;
+mod marquee;
 pub mod mermaid;
+mod query_index;
+mod resize;
 mod session;
+mod shape_drag;
 mod snap;
 
 pub use changes::{ChangeSet, SessionId};
 pub use command::Command;
 pub use history::History;
-pub use hit::{HitTolerance, hit_test, strokes_in_sweep};
+pub use hit::{
+    HitTolerance, ShapeHitMode, elements_in_marquee, hit_test, hit_test_with_shape_mode,
+    strokes_in_sweep,
+};
+pub use marquee::MarqueeGesture;
+pub use query_index::QueryIndex;
+pub use resize::ResizeGesture;
 pub use session::{CommandOutcome, Selection, Session};
+pub use shape_drag::ShapeDragGesture;
 pub use snap::snap_shape_at;

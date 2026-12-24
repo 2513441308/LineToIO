@@ -1,4 +1,5 @@
 use super::*;
+use lineto_doc::ShapeKind;
 
 fn add_shape(session: &mut Session, kind: ShapeKind, x: f64) -> ElementId {
     session.execute(Command::AddShape {
@@ -1110,6 +1111,50 @@ fn resize_gesture_previews_then_commits_once_or_cancels() {
             Some(Rect::new(100.0, 100.0, 445.0, 204.0))
         );
     }
+}
+
+#[test]
+fn resize_release_does_not_commit_after_target_changes() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let shape = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let start = egui::pos2(240.0, 164.0);
+    let end = egui::pos2(340.0, 194.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.resizing.is_some());
+    session.execute(Command::SetText {
+        id: shape,
+        text: "modified while dragging".into(),
+    });
+    let version = session.doc_version();
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert!(view.resizing.is_none());
+    assert_eq!(
+        shape_bounds(&session, shape),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(session.doc_version(), version);
 }
 
 #[test]
@@ -2939,14 +2984,12 @@ fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
     assert_eq!(v.hit_test(&s, 172.0, 277.0), arrow);
     assert!(v.hit_test(&s, 250.0, 277.0).is_none());
     s.selection_mut().set(vec![a]);
-    v.resizing = Some(resize::ResizeDraft {
-        id: a,
-        preserve_ratio: false,
-        original: Rect::new(100.0, 100.0, 244.0, 204.0),
-        bounds: Rect::new(100.0, 100.0, 244.0, 300.0),
-        handle: (0, 1),
-        start: (172.0, 204.0),
-    });
+    let end = Point::new(172.0, 300.0);
+    v.resizing = ResizeGesture::begin(&s, a, (0, 1), Point::new(172.0, 204.0));
+    assert!(v.resizing.is_some());
+    if let Some(draft) = v.resizing.as_mut() {
+        draft.update(end);
+    }
     let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
         v.draw_elements(ui.painter(), Pos2::ZERO, &s, None)
     });
@@ -2957,7 +3000,9 @@ fn vertical_connection_display_hit_and_resize_preview_share_geometry() {
         s.doc().elements().get(a).map(|e| e.bounds().max_y),
         Some(204.0)
     );
-    v.finish_resize(&mut s);
+    if let Some(draft) = v.resizing.take() {
+        draft.finish(&mut s, end);
+    }
     assert_eq!(v.hit_test(&s, 172.0, 325.0), arrow);
     s.execute(Command::Delete { ids: vec![a] });
     assert!(s.doc().elements().iter().all(|e| !e.is_arrow()));
@@ -3292,7 +3337,11 @@ fn circle_creation_and_eight_resize_handles_stay_square_while_ellipse_stretches(
                 Tool::Select,
                 vec![egui::Event::PointerMoved(to)],
             );
-            let resized = v.resizing.as_ref().ok_or("拖动手柄应生成拉伸预览")?.bounds;
+            let resized = v
+                .resizing
+                .as_ref()
+                .ok_or("拖动手柄应生成拉伸预览")?
+                .preview_bounds();
             if circle {
                 let side = if h == 0 { 160.0 } else { 200.0 };
                 assert_eq!((resized.width(), resized.height()), (side, side));
@@ -3314,6 +3363,105 @@ fn circle_creation_and_eight_resize_handles_stay_square_while_ellipse_stretches(
         }
     }
     Ok(())
+}
+
+#[test]
+fn reverse_marquee_drag_matches_headless_selection_without_editing_document() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let first = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let second = add_shape(&mut session, ShapeKind::Rect, 260.0);
+    add_shape(&mut session, ShapeKind::Rect, 500.0);
+    let before = session.doc_version();
+    let start = egui::pos2(280.0, 190.0);
+    let end = egui::pos2(80.0, 80.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert_eq!(session.selection().ids(), &[first, second]);
+    let headless =
+        lineto_engine::elements_in_marquee(session.doc(), Rect::new(80.0, 80.0, 280.0, 190.0));
+    assert_eq!(session.selection().ids(), headless);
+    assert_eq!(session.doc_version(), before);
+}
+
+#[test]
+fn interrupted_marquee_never_commits_on_a_later_release() {
+    for interruption in ["escape", "pointer_gone", "modal", "replacement"] {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut session = Session::new();
+        add_shape(&mut session, ShapeKind::Rect, 100.0);
+        let start = egui::pos2(260.0, 190.0);
+        let end = egui::pos2(85.0, 80.0);
+        frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        assert!(view.marquee.is_some());
+        let events = match interruption {
+            "escape" => vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            "pointer_gone" => vec![egui::Event::PointerGone],
+            "modal" => {
+                view.overlay_input_blocked = true;
+                Vec::new()
+            }
+            _ => {
+                session.load(session.doc().clone());
+                Vec::new()
+            }
+        };
+        let before = session.doc_version();
+        frame(&ctx, &mut view, &mut session, Tool::Select, events);
+        assert!(view.marquee.is_none(), "{interruption}");
+        view.overlay_input_blocked = false;
+        frame(
+            &ctx,
+            &mut view,
+            &mut session,
+            Tool::Select,
+            vec![button(end, false)],
+        );
+        assert!(session.selection().ids().is_empty(), "{interruption}");
+        assert_eq!(session.doc_version(), before, "{interruption}");
+    }
 }
 
 #[test]
@@ -3713,16 +3861,10 @@ fn arrow_endpoints(session: &Session, id: ElementId) -> (ArrowEndpoint, ArrowEnd
     ))
 }
 
-fn shape_draft(view: &CanvasView) -> shape_drag::ShapeDragDraft {
-    assert!(view.shape_drag.is_some(), "应存在形状拖动草稿");
-    view.shape_drag.unwrap_or_else(|| {
-        shape_drag::ShapeDragDraft::new(
-            ElementId(0),
-            Rect::default(),
-            lineto_geom::Point::new(0.0, 0.0),
-            1.0,
-        )
-    })
+fn shape_draft(view: &CanvasView) -> &ShapeDragGesture {
+    view.shape_drag
+        .as_ref()
+        .unwrap_or_else(|| unreachable!("应存在形状拖动草稿"))
 }
 
 fn add_shape_bounds(session: &mut Session, bounds: Rect) -> ElementId {
@@ -3794,10 +3936,13 @@ fn shape_drag_creates_draft_previews_and_keeps_document_and_redo_unchanged() {
         vec![egui::Event::PointerMoved(moved)],
     );
     let draft = shape_draft(&view);
-    assert_eq!(draft.shape_id, id);
-    assert_eq!(draft.original_bounds, Rect::new(100.0, 100.0, 240.0, 164.0));
-    assert_eq!(draft.press_doc, lineto_geom::Point::new(170.0, 132.0));
-    assert_eq!(draft.current_doc, lineto_geom::Point::new(320.0, 132.0));
+    assert_eq!(draft.shape_id(), id);
+    assert_eq!(
+        draft.original_bounds(),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(draft.press(), lineto_geom::Point::new(170.0, 132.0));
+    assert_eq!(draft.current(), lineto_geom::Point::new(320.0, 132.0));
     assert_eq!(draft.snap_threshold(), 14.0);
     assert_eq!(
         draft.preview_bounds(),
@@ -3946,6 +4091,50 @@ fn shape_drag_release_commits_once_with_snap_and_undo_redo_restores_both() {
         (ArrowEndpoint::Bound(b), ArrowEndpoint::Bound(a)),
         "一次 Redo 应同时恢复移动与绑定"
     );
+}
+
+#[test]
+fn shape_drag_release_does_not_commit_after_target_changes() {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let shape = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let start = egui::pos2(170.0, 132.0);
+    let end = egui::pos2(320.0, 132.0);
+    frame(&ctx, &mut view, &mut session, Tool::Select, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    assert!(view.shape_drag.is_some());
+    session.execute(Command::SetText {
+        id: shape,
+        text: "modified while dragging".into(),
+    });
+    let version = session.doc_version();
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Select,
+        vec![button(end, false)],
+    );
+    assert!(view.shape_drag.is_none());
+    assert_eq!(
+        shape_bounds(&session, shape),
+        Rect::new(100.0, 100.0, 240.0, 164.0)
+    );
+    assert_eq!(session.doc_version(), version);
 }
 
 #[test]

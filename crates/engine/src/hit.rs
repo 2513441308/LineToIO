@@ -2,7 +2,7 @@
 //!
 //! 阈值按屏幕像素定义，由调用方按当前缩放换算成文档单位，保证交互范围不随缩放变化。
 
-use lineto_doc::{Document, ElementId, ElementKind, Style};
+use lineto_doc::{Document, Element, ElementId, ElementKind, ElementStore, Style};
 use lineto_geom::{Point, Rect, Segment};
 
 /// 一组屏幕像素阈值换算到文档单位后的命中范围。
@@ -57,17 +57,54 @@ fn stroke_hit(points: &[Point], sweep: Segment, tolerance: f64, style: &Style) -
     hit
 }
 
-/// 按绘制顺序从顶层向下查找被点中的元素。
-///
-/// 被画框裁切到可见区域之外的元素不参与命中。无法确定箭头路线时跳过它。
+/// Geometry used for point hits on shapes. Text, images and webpage cards
+/// remain rectangular; arrows, strokes and frames keep their own hit rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ShapeHitMode {
+    #[default]
+    Bounds,
+    /// Test the analytic outline interior plus an exterior margin in document units.
+    /// Frame clipping still applies to the pointer itself.
+    Outline { margin: f64 },
+}
+
+/// Desktop-compatible, topmost hit test. Shapes use their bounding boxes.
 pub fn hit_test(doc: &Document, point: Point, tolerance: &HitTolerance) -> Option<ElementId> {
+    hit_test_with_shape_mode(doc, point, tolerance, ShapeHitMode::Bounds)
+}
+
+/// Topmost hit at a document point, with explicit shape geometry.
+pub fn hit_test_with_shape_mode(
+    doc: &Document,
+    point: Point,
+    tolerance: &HitTolerance,
+    shapes: ShapeHitMode,
+) -> Option<ElementId> {
     let elements = doc.elements();
     let clips = elements.frame_clips();
-    for element in elements.iter_rev() {
-        if clips
-            .get(&element.id)
-            .is_some_and(|clip| !clip.contains(point))
-        {
+    hit_candidates(
+        elements,
+        elements.iter_rev(),
+        |id| clips.get(&id).copied(),
+        point,
+        tolerance,
+        shapes,
+    )
+}
+
+pub(crate) fn hit_candidates<'a>(
+    elements: &ElementStore,
+    candidates: impl IntoIterator<Item = &'a Element>,
+    clip_of: impl Fn(ElementId) -> Option<Rect>,
+    point: Point,
+    tolerance: &HitTolerance,
+    shapes: ShapeHitMode,
+) -> Option<ElementId> {
+    if matches!(shapes, ShapeHitMode::Outline { margin } if !margin.is_finite() || margin < 0.0) {
+        return None;
+    }
+    for element in candidates {
+        if clip_of(element.id).is_some_and(|clip| !clip.contains(point)) {
             continue;
         }
         match &element.kind {
@@ -97,8 +134,22 @@ pub fn hit_test(doc: &Document, point: Point, tolerance: &HitTolerance) -> Optio
                     return Some(element.id);
                 }
             }
-            ElementKind::Shape { bounds, .. }
-            | ElementKind::Text { bounds, .. }
+            ElementKind::Shape { kind, bounds, .. } => {
+                let hit = match shapes {
+                    ShapeHitMode::Bounds => bounds.contains(point),
+                    ShapeHitMode::Outline { margin } => lineto_doc::outline_proximity(
+                        *kind,
+                        *bounds,
+                        f64::from(element.style.corner_radius),
+                        point,
+                    )
+                    .is_some_and(|proximity| proximity.distance <= margin),
+                };
+                if hit {
+                    return Some(element.id);
+                }
+            }
+            ElementKind::Text { bounds, .. }
             | ElementKind::Webpage { bounds, .. }
             | ElementKind::Image { bounds, .. } => {
                 if bounds.contains(point) {
@@ -120,6 +171,44 @@ pub fn hit_test(doc: &Document, point: Point, tolerance: &HitTolerance) -> Optio
     None
 }
 
+/// Marquee selection with the desktop's existing bounds policy: frames must be
+/// contained, other visible bounds must touch or intersect the rectangle.
+/// Locked objects remain selectable. Results are in bottom-to-top draw order.
+pub fn elements_in_marquee(doc: &Document, area: Rect) -> Vec<ElementId> {
+    let elements = doc.elements();
+    let clips = elements.frame_clips();
+    marquee_candidates(
+        elements,
+        elements.iter(),
+        |id| clips.get(&id).copied(),
+        area,
+    )
+}
+
+pub(crate) fn marquee_candidates<'a>(
+    elements: &ElementStore,
+    candidates: impl IntoIterator<Item = &'a Element>,
+    clip_of: impl Fn(ElementId) -> Option<Rect>,
+    area: Rect,
+) -> Vec<ElementId> {
+    candidates
+        .into_iter()
+        .filter_map(|element| {
+            let bounds = elements.content_bounds(element)?;
+            let bounds = match clip_of(element.id) {
+                Some(clip) => bounds.intersection(clip)?,
+                None => bounds,
+            };
+            let hit = if matches!(element.kind, ElementKind::Frame { .. }) {
+                area.contains_rect(bounds)
+            } else {
+                area.intersects(bounds)
+            };
+            hit.then_some(element.id)
+        })
+        .collect()
+}
+
 /// 扫过一段线段的未锁定笔迹编号，按绘制顺序返回；已命中的编号由调用方去重。
 pub fn strokes_in_sweep(
     doc: &Document,
@@ -127,8 +216,17 @@ pub fn strokes_in_sweep(
     tolerance: f64,
     already_hit: impl Fn(ElementId) -> bool,
 ) -> Vec<ElementId> {
-    doc.elements()
-        .iter()
+    sweep_candidates(doc.elements().iter(), sweep, tolerance, already_hit)
+}
+
+pub(crate) fn sweep_candidates<'a>(
+    candidates: impl IntoIterator<Item = &'a Element>,
+    sweep: Segment,
+    tolerance: f64,
+    already_hit: impl Fn(ElementId) -> bool,
+) -> Vec<ElementId> {
+    candidates
+        .into_iter()
         .filter(|element| !element.locked && !already_hit(element.id))
         .filter_map(|element| {
             let ElementKind::Stroke { points } = &element.kind else {
@@ -196,6 +294,51 @@ mod tests {
     }
 
     #[test]
+    fn outline_hits_skip_empty_shape_corners_without_changing_default_hits() {
+        let mut doc = Document::new();
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let lower = add_shape(&mut doc, bounds);
+        let upper = add_shape(&mut doc, bounds);
+        if let Some(lineto_doc::Element {
+            kind: ElementKind::Shape { kind, .. },
+            ..
+        }) = doc.elements_mut().get_mut(upper)
+        {
+            *kind = ShapeKind::Diamond;
+        }
+        let tolerance = HitTolerance::default();
+        let exact = ShapeHitMode::Outline { margin: 0.0 };
+        let corner = Point::new(5.0, 5.0);
+        assert_eq!(hit_test(&doc, corner, &tolerance), Some(upper));
+        assert_eq!(
+            hit_test_with_shape_mode(&doc, corner, &tolerance, exact),
+            Some(lower)
+        );
+        assert_eq!(
+            hit_test_with_shape_mode(&doc, Point::new(25.0, 25.0), &tolerance, exact),
+            Some(upper)
+        );
+        assert_eq!(
+            hit_test_with_shape_mode(
+                &doc,
+                Point::new(24.0, 24.0),
+                &tolerance,
+                ShapeHitMode::Outline { margin: 1.5 }
+            ),
+            Some(upper)
+        );
+        assert_eq!(
+            hit_test_with_shape_mode(
+                &doc,
+                corner,
+                &tolerance,
+                ShapeHitMode::Outline { margin: f64::NAN }
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn hit_test_respects_frame_clip_and_title() {
         let mut doc = Document::new();
         let shape = add_shape(&mut doc, Rect::new(30.0, 20.0, 140.0, 80.0));
@@ -222,6 +365,46 @@ mod tests {
             Some(frame)
         );
         assert_eq!(hit_test(&doc, Point::new(50.0, -12.0), &tolerance), None);
+    }
+
+    #[test]
+    fn marquee_requires_frame_containment_and_uses_clipped_bounds_in_draw_order() {
+        let mut doc = Document::new();
+        let lower = add_shape(&mut doc, Rect::new(30.0, 20.0, 140.0, 80.0));
+        let upper = add_shape(&mut doc, Rect::new(90.0, 30.0, 150.0, 70.0));
+        doc.elements_mut()
+            .get_mut(upper)
+            .expect("upper object")
+            .locked = true;
+        let frame = doc.alloc_id();
+        doc.add(lineto_doc::Element {
+            id: frame,
+            name: String::new(),
+            kind: ElementKind::Frame {
+                bounds: Rect::new(0.0, 0.0, 100.0, 100.0),
+                members: vec![lower],
+            },
+            style: Style::default(),
+            locked: false,
+            z: 0,
+        });
+        assert_eq!(
+            elements_in_marquee(&doc, Rect::new(100.0, 35.0, 101.0, 60.0)),
+            vec![lower, upper]
+        );
+        assert_eq!(
+            elements_in_marquee(&doc, Rect::new(101.0, 35.0, 110.0, 60.0)),
+            vec![upper]
+        );
+        assert_eq!(
+            elements_in_marquee(&doc, Rect::new(0.0, 0.0, 100.0, 100.0)),
+            vec![lower, upper, frame]
+        );
+        doc.elements_mut().move_to(upper, 0);
+        assert_eq!(
+            elements_in_marquee(&doc, Rect::new(0.0, 0.0, 100.0, 100.0)),
+            vec![upper, lower, frame]
+        );
     }
 
     #[test]

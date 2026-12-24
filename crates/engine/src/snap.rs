@@ -72,18 +72,35 @@ fn shape_candidates(doc: &Document) -> impl Iterator<Item = ShapeCandidate> + '_
     doc.elements()
         .iter()
         .enumerate()
-        .filter_map(|(order, element)| {
-            let ElementKind::Shape { kind, bounds, .. } = element.kind else {
-                return None;
-            };
-            Some(ShapeCandidate {
-                id: element.id,
-                order,
-                kind,
-                bounds,
-                corner_radius: f64::from(element.style.corner_radius),
-            })
-        })
+        .filter_map(|(order, element)| shape_candidate(order, element))
+}
+
+fn shape_candidate(order: usize, element: &lineto_doc::Element) -> Option<ShapeCandidate> {
+    let ElementKind::Shape { kind, bounds, .. } = element.kind else {
+        return None;
+    };
+    Some(ShapeCandidate {
+        id: element.id,
+        order,
+        kind,
+        bounds,
+        corner_radius: f64::from(element.style.corner_radius),
+    })
+}
+
+pub(crate) fn snap_in_candidates<'a>(
+    candidates: impl IntoIterator<Item = (usize, &'a lineto_doc::Element)>,
+    point: Point,
+    threshold: f64,
+) -> Option<ElementId> {
+    best_candidate(
+        candidates
+            .into_iter()
+            .filter_map(|(slot, e)| shape_candidate(slot, e)),
+        point,
+        threshold,
+    )
+    .map(|hit| hit.id)
 }
 
 /// 根据移动后的最终矩形规划反向吸附。返回 `None` 表示参数或移动目标无效。

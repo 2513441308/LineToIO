@@ -3,7 +3,10 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lineto_doc::{Document, Element, ElementId, ElementKind, ShapeKind, Style};
-use lineto_engine::{Command, CommandOutcome, HitTolerance, Session, hit_test, snap_shape_at};
+use lineto_engine::{
+    Command, CommandOutcome, HitTolerance, QueryIndex, Session, ShapeHitMode, elements_in_marquee,
+    hit_test, snap_shape_at,
+};
 use lineto_geom::{Point, Rect};
 
 const SIZES: [usize; 3] = [1_000, 10_000, 50_000];
@@ -52,6 +55,84 @@ fn report(size: usize, op: &str, mut samples: Vec<Duration>, bytes: Option<u64>)
         us(50),
         us(95)
     );
+}
+
+fn run_index_comparison(size: usize, session: &Session) -> Result<(), &'static str> {
+    let tolerance = HitTolerance::default();
+    let mut builds = Vec::new();
+    for _ in 0..9 {
+        let now = Instant::now();
+        let index = QueryIndex::build(black_box(session))
+            .ok_or("rectangle fixture exceeds index budget")?;
+        builds.push(now.elapsed());
+        black_box(index);
+    }
+    report(size, "index_build", builds, None);
+    let index = QueryIndex::build(session).ok_or("index unavailable")?;
+    let mut hit_full = Vec::new();
+    let mut hit_indexed = Vec::new();
+    let mut snap_full = Vec::new();
+    let mut snap_indexed = Vec::new();
+    let mut marquee_full = Vec::new();
+    let mut marquee_indexed = Vec::new();
+    for sample in 0..QUERY_COUNT {
+        let i = sample * 499 % size;
+        let at = origin(i);
+        let center = Point::new(at.x + 40.0, at.y + 30.0);
+        let area = Rect::new(at.x - 105.0, at.y - 105.0, at.x + 105.0, at.y + 105.0);
+        let expected = Some(ElementId(i as u64 + 1));
+        let mut pair = |indexed| {
+            let now = Instant::now();
+            let hit = if indexed {
+                index.hit_test(session, black_box(center), &tolerance, ShapeHitMode::Bounds)
+            } else {
+                hit_test(black_box(session.doc()), black_box(center), &tolerance)
+            };
+            let hit_time = now.elapsed();
+            let now = Instant::now();
+            let snap = if indexed {
+                index.snap_shape_at(session, black_box(center), HIT_TOLERANCE)
+            } else {
+                snap_shape_at(black_box(session.doc()), black_box(center), HIT_TOLERANCE)
+            };
+            let snap_time = now.elapsed();
+            let now = Instant::now();
+            let marquee = if indexed {
+                index.elements_in_marquee(session, black_box(area))
+            } else {
+                elements_in_marquee(black_box(session.doc()), black_box(area))
+            };
+            let marquee_time = now.elapsed();
+            assert_eq!(hit, expected);
+            assert_eq!(snap, expected);
+            assert!(marquee.contains(&ElementId(i as u64 + 1)));
+            if indexed {
+                hit_indexed.push(hit_time);
+                snap_indexed.push(snap_time);
+                marquee_indexed.push(marquee_time);
+            } else {
+                hit_full.push(hit_time);
+                snap_full.push(snap_time);
+                marquee_full.push(marquee_time);
+            }
+            marquee
+        };
+        let first = sample % 2 == 0;
+        let a = pair(first);
+        let b = pair(!first);
+        assert_eq!(a, b);
+    }
+    for (label, samples) in [
+        ("hit_full", hit_full),
+        ("hit_indexed", hit_indexed),
+        ("snap_full", snap_full),
+        ("snap_indexed", snap_indexed),
+        ("marquee_full", marquee_full),
+        ("marquee_indexed", marquee_indexed),
+    ] {
+        report(size, label, samples, None);
+    }
+    Ok(())
 }
 
 fn run(size: usize, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -145,6 +226,15 @@ fn run(size: usize, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("run the baseline with cargo run --release".into());
+    }
+    if std::env::args_os().any(|arg| arg == "--query-index") {
+        println!("elements,operation,samples,p50_us,p95_us,file_bytes");
+        for size in SIZES {
+            let mut session = Session::new();
+            session.load(fixture(size));
+            run_index_comparison(size, &session)?;
+        }
+        return Ok(());
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp");
     std::fs::create_dir_all(&root)?;

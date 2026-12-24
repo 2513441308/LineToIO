@@ -3,10 +3,11 @@
 use egui::{Color32, Pos2, Rect as ERect, Sense, Stroke, StrokeKind, Vec2};
 
 use lineto_doc::{
-    ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, ShapeKind, StrokeStyle,
-    Style,
+    ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, StrokeStyle, Style,
 };
-use lineto_engine::{Command, CommandOutcome, HitTolerance, Session};
+use lineto_engine::{
+    Command, CommandOutcome, HitTolerance, MarqueeGesture, ResizeGesture, Session, ShapeDragGesture,
+};
 use lineto_geom::{Point, Rect, Segment, Transform};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
@@ -43,8 +44,6 @@ mod arrow_edit;
 mod placement;
 #[path = "resize.rs"]
 mod resize;
-#[path = "shape_drag.rs"]
-mod shape_drag;
 #[path = "smart_pen.rs"]
 mod smart_pen;
 #[path = "text_editor.rs"]
@@ -114,10 +113,10 @@ pub struct CanvasView {
     connect_op: Option<u64>,
     arrow_edit: Option<arrow_edit::EndpointDraft>,
     arrow_body: Option<arrow_edit::BodyDraft>,
-    resizing: Option<resize::ResizeDraft>,
+    resizing: Option<ResizeGesture>,
     document_generation: u64,
     placement: Option<placement::Placement>,
-    frame_creation: Option<Marquee>,
+    frame_creation: Option<FrameCreation>,
     pub(crate) rename_frame_requested: bool,
     image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
     pub(crate) webpage: crate::webpage::WebpageState,
@@ -136,11 +135,11 @@ pub struct CanvasView {
     pub(crate) blank_clicked: bool,
     pub(crate) confirm_tool_style_on_blank: bool,
     /// 普通形状拖动草稿：只改本地状态，释放时一次提交。
-    shape_drag: Option<shape_drag::ShapeDragDraft>,
+    shape_drag: Option<ShapeDragGesture>,
     /// 正在拖动文字元素时，鼠标上一帧的文档坐标。
     dragging: Option<(ElementId, f64, f64)>,
     /// 框选：选择工具在空白处拖动时拉出的文档坐标矩形。
-    marquee: Option<Marquee>,
+    marquee: Option<MarqueeGesture>,
     /// 中键或空格+左键按下中，整块画布平移。
     panning: bool,
     /// 本帧的点击来自平移手势的收尾，应忽略。
@@ -165,18 +164,18 @@ struct LoggedRender {
     op: Option<u64>,
 }
 
-/// 一次框选。`start` 是按下时的文档坐标，`current` 跟随指针。
-#[derive(Clone, Copy, Debug)]
-struct Marquee {
+#[derive(Debug)]
+struct FrameCreation {
     start: (f64, f64),
     current: (f64, f64),
 }
 
-impl Marquee {
+impl FrameCreation {
     fn rect(&self) -> Rect {
-        let (x0, y0) = self.start;
-        let (x1, y1) = self.current;
-        Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+        Rect::from_points(
+            Point::new(self.start.0, self.start.1),
+            Point::new(self.current.0, self.current.1),
+        )
     }
 }
 
@@ -682,6 +681,20 @@ impl CanvasView {
             self.suppress_click = true;
             self.last_pointer = None;
         }
+        if self
+            .shape_drag
+            .as_ref()
+            .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .resizing
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
+        {
+            // Discard these drafts without finalizing another gesture in Session.
+            self.cancel_drag_drafts_with("stale_gesture");
+            self.cancel_placement_until_release = ui.input(|i| i.pointer.primary_down());
+            self.suppress_click = true;
+        }
         let viewport = ui.available_rect_before_wrap();
         self.webpage.viewport = Some(viewport);
         self.blank_clicked = false;
@@ -956,17 +969,14 @@ impl CanvasView {
                 let (start_x, start_y) = self.to_doc(f64::from(press.x), f64::from(press.y));
                 match toolbar.active {
                     Tool::Select => {
-                        if let Some((id, preserve_ratio, bounds, handle)) =
-                            self.resize_hit(session, origin, origin + press)
+                        if let Some((id, handle)) = self.resize_hit(session, origin, origin + press)
                         {
-                            self.resizing = Some(resize::ResizeDraft {
+                            self.resizing = ResizeGesture::begin(
+                                session,
                                 id,
-                                preserve_ratio,
-                                original: bounds,
-                                bounds,
                                 handle,
-                                start: (start_x, start_y),
-                            });
+                                Point::new(start_x, start_y),
+                            );
                         } else if let Some(mut draft) =
                             self.arrow_endpoint_hit(session, origin, origin + press)
                         {
@@ -985,16 +995,19 @@ impl CanvasView {
                                     session.selection_mut().set(vec![id]);
                                 }
                                 Some(id) => {
-                                    if let Some(element) =
-                                        session.doc().elements().get(id).filter(|e| e.is_shape())
+                                    if session
+                                        .doc()
+                                        .elements()
+                                        .get(id)
+                                        .is_some_and(|e| e.is_shape())
                                     {
                                         self.dragging = None;
-                                        self.shape_drag = Some(shape_drag::ShapeDragDraft::new(
+                                        self.shape_drag = ShapeDragGesture::begin(
+                                            session,
                                             id,
-                                            element.bounds(),
                                             Point::new(start_x, start_y),
                                             self.preferences.snap_radius / self.zoom,
-                                        ));
+                                        );
                                     } else if let Some(mut draft) = arrow_edit::BodyDraft::new(
                                         session.doc().elements(),
                                         id,
@@ -1023,10 +1036,10 @@ impl CanvasView {
                                 }
                                 None => {
                                     // 空白处拖动改为框选；平移仍可用中键或空格+左键。
-                                    self.marquee = Some(Marquee {
-                                        start: (start_x, start_y),
-                                        current: (start_x, start_y),
-                                    });
+                                    self.marquee = MarqueeGesture::begin(
+                                        session,
+                                        Point::new(start_x, start_y),
+                                    );
                                     session.selection_mut().clear();
                                 }
                             }
@@ -1056,7 +1069,7 @@ impl CanvasView {
                         }
                     }
                     Tool::Frame => {
-                        self.frame_creation = Some(Marquee {
+                        self.frame_creation = Some(FrameCreation {
                             start: (start_x, start_y),
                             current: (doc_x, doc_y),
                         });
@@ -1086,10 +1099,10 @@ impl CanvasView {
                     self.placement_moved = true;
                     repaint = true;
                 } else if let Some(draft) = &mut self.resizing {
-                    draft.update(doc_x, doc_y);
+                    draft.update(Point::new(doc_x, doc_y));
                     repaint = true;
                 } else if let Some(marquee) = &mut self.marquee {
-                    marquee.current = (doc_x, doc_y);
+                    marquee.update(Point::new(doc_x, doc_y));
                     repaint = true;
                 } else if let Some(frame) = &mut self.frame_creation {
                     frame.current = (doc_x, doc_y);
@@ -1097,7 +1110,7 @@ impl CanvasView {
                 } else if matches!(toolbar.active, Tool::Select)
                     && let Some(draft) = &mut self.shape_drag
                 {
-                    draft.update(doc_x, doc_y);
+                    draft.update(Point::new(doc_x, doc_y));
                     repaint = true;
                 } else if matches!(toolbar.active, Tool::Select)
                     && let Some((id, last_x, last_y)) = self.dragging
@@ -1138,36 +1151,12 @@ impl CanvasView {
             if !primary_down && let Some(pos) = primary_release {
                 let (x, y) = self.to_doc(f64::from(pos.x - origin.x), f64::from(pos.y - origin.y));
                 self.finish_arrow_drag(session, toolbar.active, Point::new(x, y));
-                if let Some(draft) = &mut self.resizing {
-                    draft.update(x, y);
+                if let Some(draft) = self.resizing.take() {
+                    draft.finish(session, Point::new(x, y));
                 }
-                self.finish_resize(session);
                 let (doc_x, doc_y) = (x, y);
-                if let Some(draft) = &mut self.shape_drag {
-                    draft.update(doc_x, doc_y);
-                }
                 if let Some(draft) = self.shape_drag.take() {
-                    let (dx, dy) = draft.delta();
-                    if dx != 0.0 || dy != 0.0 {
-                        let snap_threshold = draft.snap_threshold();
-                        commit_gesture(
-                            session,
-                            if snap_threshold > 0.0 {
-                                Command::TranslateShapeAndSnap {
-                                    shape_id: draft.shape_id,
-                                    dx,
-                                    dy,
-                                    snap_threshold,
-                                }
-                            } else {
-                                Command::Translate {
-                                    ids: vec![draft.shape_id],
-                                    dx,
-                                    dy,
-                                }
-                            },
-                        );
-                    }
+                    draft.finish(session, Point::new(doc_x, doc_y));
                 }
                 if !self.placement_moved {
                     self.placement = None;
@@ -1225,28 +1214,7 @@ impl CanvasView {
                     }
                 }
                 if let Some(marquee) = self.marquee.take() {
-                    // 框选结束：选中与框相交的全部元素。
-                    let area = marquee.rect();
-                    let hits: Vec<ElementId> = session
-                        .doc()
-                        .elements()
-                        .iter()
-                        .filter(|e| {
-                            session
-                                .doc()
-                                .elements()
-                                .visible_bounds(e)
-                                .is_some_and(|bounds| {
-                                    if matches!(e.kind, ElementKind::Frame { .. }) {
-                                        area.contains_rect(bounds)
-                                    } else {
-                                        area.intersects(bounds)
-                                    }
-                                })
-                        })
-                        .map(|e| e.id)
-                        .collect();
-                    session.selection_mut().set(hits);
+                    marquee.finish(session);
                 }
                 session.end_translation();
             } else if pointer_gone {
@@ -1718,32 +1686,14 @@ impl CanvasView {
         }
     }
 
-    fn finish_resize(&mut self, session: &mut Session) {
-        if let Some(draft) = self.resizing.take()
-            && session
-                .doc()
-                .elements()
-                .get(draft.id)
-                .is_some_and(|e| e.bounds() == draft.original)
-        {
-            commit_gesture(
-                session,
-                Command::Resize {
-                    id: draft.id,
-                    bounds: draft.bounds,
-                },
-            );
-        }
-    }
-
     fn resize_hit(
         &self,
         session: &Session,
         origin: Pos2,
         pointer: Pos2,
-    ) -> Option<(ElementId, bool, Rect, (i8, i8))> {
+    ) -> Option<(ElementId, (i8, i8))> {
         let id = *session.selection().ids().first()?;
-        let element = session.doc().elements().get(id).filter(|e| !e.locked)?;
+        let bounds = ResizeGesture::target_bounds(session, id)?;
         if session
             .doc()
             .elements()
@@ -1752,28 +1702,20 @@ impl CanvasView {
         {
             return None;
         }
-        let (bounds, preserve_ratio) = match element.kind {
-            ElementKind::Shape { kind, bounds, .. } => (bounds, kind == ShapeKind::Circle),
-            ElementKind::Image { bounds, .. } => (bounds, true),
-            ElementKind::Frame { bounds, .. } => (bounds, false),
-            ElementKind::Webpage { bounds, .. } => (bounds, false),
-            _ => return None,
-        };
-        resize::hit(self.screen_rect(origin, bounds), pointer)
-            .map(|h| (id, preserve_ratio, bounds, h))
+        resize::hit(self.screen_rect(origin, bounds), pointer).map(|h| (id, h))
     }
 
     /// 正在编辑的形状当前可见 bounds：形状拖动预览优先于缩放草稿与正式文档。
     fn edited_shape_bounds(&self, id: ElementId, original: Rect) -> Rect {
         if let Some(draft) = &self.shape_drag
-            && draft.shape_id == id
+            && draft.shape_id() == id
         {
             return draft.preview_bounds();
         }
         self.resizing
             .as_ref()
-            .filter(|draft| draft.id == id)
-            .map_or(original, |draft| draft.bounds)
+            .filter(|draft| draft.id() == id)
+            .map_or(original, ResizeGesture::preview_bounds)
     }
 
     fn draw_resize_handles(
@@ -1783,27 +1725,15 @@ impl CanvasView {
         session: &Session,
         hover: Option<Pos2>,
     ) {
-        let Some(e) = session
-            .selection()
-            .ids()
-            .first()
-            .and_then(|id| session.doc().elements().get(*id))
-            .filter(|e| {
-                !e.locked
-                    && (e.is_shape()
-                        || matches!(
-                            e.kind,
-                            ElementKind::Image { .. }
-                                | ElementKind::Frame { .. }
-                                | ElementKind::Webpage { .. }
-                        ))
-            })
-        else {
+        let Some(&id) = session.selection().ids().first() else {
             return;
         };
-        let bounds = self.edited_shape_bounds(e.id, e.bounds());
+        let Some(original) = ResizeGesture::target_bounds(session, id) else {
+            return;
+        };
+        let bounds = self.edited_shape_bounds(id, original);
         let clipped;
-        let painter = if let Some((_, clip)) = session.doc().elements().frame_of(e.id) {
+        let painter = if let Some((_, clip)) = session.doc().elements().frame_of(id) {
             clipped = painter.with_clip_rect(self.screen_rect(origin, clip));
             &clipped
         } else {
@@ -1819,11 +1749,16 @@ impl CanvasView {
             painter.rect_filled(r, 1.0, color32(self.theme.palette.background));
             painter.rect_stroke(r, 1.0, Stroke::new(1.0, color), StrokeKind::Inside);
         }
-        if let Some(h) = self.resizing.as_ref().map(|d| d.handle).or_else(|| {
-            hover
-                .filter(|&p| painter.clip_rect().contains(p))
-                .and_then(|p| resize::hit(rect, p))
-        }) {
+        if let Some(h) = self
+            .resizing
+            .as_ref()
+            .map(ResizeGesture::handle)
+            .or_else(|| {
+                hover
+                    .filter(|&p| painter.clip_rect().contains(p))
+                    .and_then(|p| resize::hit(rect, p))
+            })
+        {
             painter.ctx().set_cursor_icon(resize::cursor(h));
         }
     }
@@ -1995,19 +1930,19 @@ impl CanvasView {
                 e.style = style.clone();
             }
             if let Some(draft) = &self.shape_drag
-                && let Some(e) = preview.elements_mut().get_mut(draft.shape_id)
+                && let Some(e) = preview.elements_mut().get_mut(draft.shape_id())
                 && let ElementKind::Shape { bounds, .. } = &mut e.kind
             {
                 *bounds = draft.preview_bounds();
             }
             if let Some(draft) = &self.resizing
-                && let Some(e) = preview.elements_mut().get_mut(draft.id)
+                && let Some(e) = preview.elements_mut().get_mut(draft.id())
                 && let ElementKind::Shape { bounds, .. }
                 | ElementKind::Image { bounds, .. }
                 | ElementKind::Webpage { bounds, .. }
                 | ElementKind::Frame { bounds, .. } = &mut e.kind
             {
-                *bounds = draft.bounds;
+                *bounds = draft.preview_bounds();
             }
             if let Some((id, style)) = self.text_editor.preview()
                 && let Some(e) = preview.elements_mut().get_mut(id)
