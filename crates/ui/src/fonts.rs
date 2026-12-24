@@ -480,7 +480,14 @@ pub(crate) struct FontLoader {
     missing_assets: Option<String>,
     pub warning: Option<String>,
     pub loaded_bytes: usize,
+    export_epoch: u64,
 }
+
+#[path = "fonts/export.rs"]
+mod export;
+#[path = "fonts/register.rs"]
+mod register;
+pub(crate) use export::ExportFace;
 
 const FONT_DIRECTORY: &str = include_str!("../../../assets/font-directory.txt");
 
@@ -518,6 +525,7 @@ impl FontLoader {
             missing_assets: None,
             warning: None,
             loaded_bytes: 0,
+            export_epoch: 0,
         };
         let bundle = catalog::bundled(root);
         if bundle.len() != catalog::BUNDLE.len()
@@ -631,6 +639,7 @@ impl FontLoader {
             })
             .collect();
         self.aliases = Arc::new(aliases);
+        self.export_epoch = self.export_epoch.wrapping_add(1);
         ctx.data_mut(|d| d.insert_temp(aliases_id(), self.aliases.clone()));
     }
 
@@ -785,36 +794,6 @@ impl FontLoader {
                 .definitions
                 .font_data
                 .contains_key(&face_key(fallback(&task.family), task.bold))
-    }
-
-    fn register(&mut self, key: String, data: egui::FontData) {
-        self.loaded_bytes += data.font.len();
-        self.definitions
-            .font_data
-            .insert(key.clone(), Arc::new(data));
-        let mut chain = self.definitions.families[&egui::FontFamily::Proportional].clone();
-        if !chain.contains(&key) {
-            chain.insert(0, key.clone());
-        }
-        // For Latin bold faces, use the bundled bold for any missing CJK glyphs once ready.
-        let cjk_bold = face_key(BASE, true);
-        if key.starts_with("lineto:bold:")
-            && key != cjk_bold
-            && self.definitions.font_data.contains_key(&cjk_bold)
-        {
-            chain.insert(1, cjk_bold.clone());
-        }
-        if key == cjk_bold {
-            for (family, chain) in &mut self.definitions.families {
-                if matches!(family, egui::FontFamily::Name(name) if name.starts_with("lineto:bold:"))
-                {
-                    chain.insert(1, key.clone());
-                }
-            }
-        }
-        self.definitions
-            .families
-            .insert(egui::FontFamily::Name(key.into()), chain);
     }
 
     fn pump(&mut self, ctx: &egui::Context) {

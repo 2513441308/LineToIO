@@ -2,6 +2,7 @@
 use egui::{Color32, Mesh, Painter, Pos2, Vec2};
 use lineto_doc::{BrushFill, BrushKind, Style};
 use lineto_geom::Point;
+use lineto_render::BrushTrace;
 
 pub(crate) const MIN_ERASER_RADIUS: f32 = 3.0;
 pub(crate) const MAX_ERASER_RADIUS: f32 = 48.0;
@@ -11,10 +12,6 @@ pub(crate) const LASER_LIFETIME: f64 = 0.85;
 pub(crate) fn color(rgba: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
 }
-
-pub(crate) use lineto_doc::stroke_closed as closed;
-
-pub(crate) use lineto_render::stroke_samples as samples;
 
 // 每个横截面按透明边、实色内侧、实色内侧、透明边排列，拼成连续的抗锯齿笔带。
 fn section(mesh: &mut Mesh, center: Pos2, normal: Vec2, radius: f32, pixel: f32, color: Color32) {
@@ -42,7 +39,25 @@ pub(crate) fn paint(
     zoom: f32,
     opacity: f32,
 ) {
-    paint_at(painter, points, screen, style, zoom, opacity, 0.0);
+    paint_trace(
+        painter,
+        &BrushTrace::new(points, style),
+        screen,
+        style,
+        zoom,
+        opacity,
+    );
+}
+
+pub(crate) fn paint_trace(
+    painter: &Painter,
+    trace: &BrushTrace,
+    screen: impl Fn(&Point) -> Pos2,
+    style: &Style,
+    zoom: f32,
+    opacity: f32,
+) {
+    paint_at(painter, trace, screen, style, zoom, opacity, 0.0);
 }
 
 pub(crate) fn paint_laser_trail(
@@ -53,12 +68,20 @@ pub(crate) fn paint_laser_trail(
     zoom: f32,
     progress: f32,
 ) {
-    paint_at(painter, points, screen, style, zoom, 1.0, progress);
+    paint_at(
+        painter,
+        &BrushTrace::new(points, style),
+        screen,
+        style,
+        zoom,
+        1.0,
+        progress,
+    );
 }
 
 fn paint_at(
     painter: &Painter,
-    points: &[Point],
+    trace: &BrushTrace,
     screen: impl Fn(&Point) -> Pos2,
     style: &Style,
     zoom: f32,
@@ -68,28 +91,28 @@ fn paint_at(
     let width = (style.stroke_width * zoom).clamp(0.5, 512.0);
     let ink = color(style.stroke).gamma_multiply(opacity);
     let pixel = painter.pixels_per_point().recip();
-    let mut path = Vec::with_capacity(points.len());
+    let mut path = Vec::with_capacity(trace.samples().len());
     let mut distance = 0.0;
     let mut previous: Option<Pos2> = None;
-    samples(points, style.brush, |point, pressure| {
+    for &(point, pressure) in trace.samples() {
         let pos = screen(&point);
         if !pos.is_finite() {
-            return;
+            continue;
         }
         if let Some(last) = previous {
             let step = last.distance(pos);
             if step < pixel * 0.1 {
-                return;
+                continue;
             }
             let total = distance + step;
             if !total.is_finite() {
-                return;
+                continue;
             }
             distance = total;
         }
         path.push((pos, pressure, distance));
         previous = Some(pos);
-    });
+    }
     if path.len() < 2 {
         if let Some(pos) = previous {
             let ink = if style.brush.kind == BrushKind::Laser {
@@ -101,7 +124,7 @@ fn paint_at(
         }
         return;
     }
-    if closed(points, style) {
+    if trace.is_closed() {
         paint_fill(
             painter,
             path.iter().map(|p| p.0),

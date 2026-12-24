@@ -9,6 +9,8 @@ rust-version.workspace = true
 [dependencies]
 tracing.workspace = true
 lineto-doc.workspace = true
+lineto-render = { workspace = true, features = ["export"] }
+png = "=0.18.1"
 lineto-geom.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "1.1"

@@ -17,7 +17,7 @@ lineto-doc.workspace = true
 lineto-engine.workspace = true
 lineto-geom.workspace = true
 lineto-io.workspace = true
-lineto-render.workspace = true
+lineto-render = { workspace = true, features = ["export"] }
 lineto-theme.workspace = true
 # 唯一允许依赖 egui 的 crate。
 eframe.workspace = true

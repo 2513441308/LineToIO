@@ -1,6 +1,8 @@
 //! 工具栏、创建预览和正式图形共用轮廓，避免字体字符替代真实形状。
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
-use lineto_doc::{ArrowHead, ShapeKind, ShapeOutline};
+use lineto_doc::{ArrowHead, ShapeKind};
+use lineto_geom::Rect as GeometryRect;
+use lineto_render::{ShapeGeometry, shape_geometry};
 
 pub(crate) fn paint(
     painter: &Painter,
@@ -10,51 +12,55 @@ pub(crate) fn paint(
     fill: Color32,
     stroke: Stroke,
 ) {
-    match kind.outline() {
-        ShapeOutline::Ellipse => {
-            painter.add(Shape::ellipse_filled(
-                rect.center(),
-                rect.size() / 2.0,
+    let bounds = GeometryRect::new(
+        rect.min.x.into(),
+        rect.min.y.into(),
+        rect.max.x.into(),
+        rect.max.y.into(),
+    );
+    paint_geometry(
+        painter,
+        &shape_geometry(kind, bounds, radius.into()),
+        |p| Pos2::new(p.x as f32, p.y as f32),
+        1.0,
+        fill,
+        stroke,
+    );
+}
+
+pub(crate) fn paint_geometry(
+    painter: &Painter,
+    geometry: &ShapeGeometry,
+    map: impl Fn(lineto_geom::Point) -> Pos2,
+    scale: f32,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    use lineto_geom::Point;
+    match geometry {
+        ShapeGeometry::Ellipse { center, rx, ry } => {
+            let center = map(*center);
+            let radius = Vec2::new(*rx as f32 * scale, *ry as f32 * scale);
+            painter.add(Shape::ellipse_filled(center, radius, fill));
+            painter.add(Shape::ellipse_stroke(center, radius, stroke));
+        }
+        ShapeGeometry::Polygon(points) => {
+            painter.add(Shape::convex_polygon(
+                points.iter().copied().map(map).collect(),
                 fill,
-            ));
-            painter.add(Shape::ellipse_stroke(
-                rect.center(),
-                rect.size() / 2.0,
                 stroke,
             ));
         }
-        ShapeOutline::Polygon(polygon) => paint_polygon(painter, polygon, rect, fill, stroke),
-        ShapeOutline::Rect | ShapeOutline::RoundedRect | ShapeOutline::Terminator => {
-            let radius = match kind.outline() {
-                ShapeOutline::Rect => 0.0,
-                ShapeOutline::Terminator => rect.width().min(rect.height()) / 2.0,
-                _ => radius.min(rect.width() / 2.0).min(rect.height() / 2.0),
-            };
+        ShapeGeometry::Rectangle { bounds, radius } => {
+            let rect = Rect::from_min_max(
+                map(Point::new(bounds.min_x, bounds.min_y)),
+                map(Point::new(bounds.max_x, bounds.max_y)),
+            );
+            let radius = *radius as f32 * scale;
             painter.rect_filled(rect, radius, fill);
             painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
     }
-}
-
-fn paint_polygon(
-    painter: &Painter,
-    polygon: &lineto_doc::PolygonOutline,
-    rect: Rect,
-    fill: Color32,
-    stroke: Stroke,
-) {
-    let vertices = polygon
-        .vertices
-        .iter()
-        .map(|p| {
-            let coord = |v: f64, lo: f32, hi: f32| egui::lerp(lo..=hi, (v as f32 + 1.0) * 0.5);
-            Pos2::new(
-                coord(p.x, rect.left(), rect.right()),
-                coord(p.y, rect.top(), rect.bottom()),
-            )
-        })
-        .collect();
-    painter.add(Shape::convex_polygon(vertices, fill, stroke));
 }
 
 /// 工具栏、菜单与命令查找共用的形状图标光学校正尺寸。

@@ -2,22 +2,23 @@
 use super::workspace_dialogs::Action;
 use crate::{ui_icons::Icon, ui_style};
 
-fn root_entries() -> [(Icon, &'static str, Option<&'static str>); 12] {
-    [
-        (Icon::File, "新建画布", Action::New.shortcut_text()),
-        (Icon::Open, "打开…", Action::Open.shortcut_text()),
-        (Icon::Save, "保存", Action::Save.shortcut_text()),
-        (Icon::Save, "另存为…", Action::SaveAs.shortcut_text()),
-        (Icon::Image, "插入图像…", None),
-        (Icon::Frame, "画框工具", None),
-        (Icon::Flowchart, "导入 Mermaid…", None),
-        (Icon::Webpage, "嵌入网页…", None),
-        (Icon::Search, "命令查找", Action::Commands.shortcut_text()),
-        (Icon::View, "视图", Some("›")),
-        (Icon::Help, "操作说明", None),
-        (Icon::Settings, "设置", None),
-    ]
-}
+const FILES: &[(Action, Icon, &str)] = &[
+    (Action::New, Icon::File, "新建画布"),
+    (Action::Open, Icon::Open, "打开…"),
+    (Action::Save, Icon::Save, "保存"),
+    (Action::SaveAs, Icon::Save, "另存为…"),
+    #[cfg(windows)]
+    (Action::Export, Icon::Image, "导出图像…"),
+    (Action::InsertImage, Icon::Image, "插入图像…"),
+    (
+        Action::Tool(crate::toolbar::Tool::Frame),
+        Icon::Frame,
+        "画框工具",
+    ),
+    (Action::ImportMermaid, Icon::Flowchart, "导入 Mermaid…"),
+    (Action::EmbedWebpage, Icon::Webpage, "嵌入网页…"),
+];
+
 const VIEW: [(Icon, &str, Option<&str>); 3] = [
     (Icon::ZoomIn, "放大", None),
     (Icon::ZoomOut, "缩小", None),
@@ -51,8 +52,12 @@ fn content_width(ctx: &egui::Context, entries: &[(Icon, &str, Option<&str>)]) ->
 }
 fn rows(ui: &mut egui::Ui, width: f32, below: f32, show: impl FnOnce(&mut egui::Ui)) {
     ui.set_width(width);
+    let max_height = below.max(ui_style::CONTROL_HEIGHT);
+    // Popup areas start with a default height. Expand the available rect to the actual
+    // remaining viewport height before ScrollArea clamps to its parent.
+    ui.set_max_height(max_height);
     egui::ScrollArea::vertical()
-        .max_height(below.max(ui_style::CONTROL_HEIGHT))
+        .max_height(max_height)
         .show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -64,7 +69,15 @@ pub(super) struct MainMenu;
 impl MainMenu {
     pub fn show(&mut self, response: &egui::Response, editing: bool) -> Option<Action> {
         let mut action = None;
-        let root = root_entries();
+        let search = (Icon::Search, "命令查找", Action::Commands.shortcut_text());
+        let view = (Icon::View, "视图", Some("›"));
+        let help = (Icon::Help, "操作说明", None);
+        let settings = (Icon::Settings, "设置", None);
+        let root: Vec<_> = FILES
+            .iter()
+            .map(|(action, icon, label)| (*icon, *label, action.shortcut_text()))
+            .chain([search, view, help, settings])
+            .collect();
         let screen = response.ctx.content_rect();
         let menu_frame = ui_style::menu_frame();
         let gap = lineto_theme::Theme::light().spacing.md;
@@ -78,24 +91,14 @@ impl MainMenu {
             .show(|ui| {
                 rows(ui, content_width(ui.ctx(), &root), remaining, |ui| {
                     // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
-                    for (entry, value) in root[..8].iter().copied().zip([
-                        Action::New,
-                        Action::Open,
-                        Action::Save,
-                        Action::SaveAs,
-                        Action::InsertImage,
-                        Action::Tool(crate::toolbar::Tool::Frame),
-                        Action::ImportMermaid,
-                        Action::EmbedWebpage,
-                    ]) {
+                    for &(value, icon, label) in FILES {
                         let enabled = !editing && (value != Action::InsertImage || cfg!(windows));
-                        if ui_style::main_menu_item(ui, entry.0, entry.1, entry.2, enabled)
+                        if ui_style::main_menu_item(ui, icon, label, value.shortcut_text(), enabled)
                             .clicked()
                         {
                             action = Some(value);
                         }
                     }
-                    let [.., search, view, help, settings] = root;
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(4.0);

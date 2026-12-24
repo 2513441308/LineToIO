@@ -1,0 +1,348 @@
+use super::*;
+
+#[test]
+fn scene_cache_matches_full_walk_across_edits_history_and_document_identity() -> Result<(), String>
+{
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Diamond, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 475.0);
+    let spare = add_shape(&mut session, ShapeKind::Ellipse, 700.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(a),
+        end: ArrowEndpoint::Bound(b),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    let mut cache = ScreenSceneCache::default();
+    let compare = |cache: &mut ScreenSceneCache, session: &Session| {
+        let mode = cache.refresh(session);
+        assert_eq!(cache.scene, Scene::from_document(session.doc()), "{mode:?}");
+        mode
+    };
+    assert_eq!(compare(&mut cache, &session), SceneUpdate::Full);
+    let route = |scene: &Scene| {
+        scene
+            .ids()
+            .iter()
+            .zip(&scene.display().items)
+            .find_map(|(&id, item)| match item {
+                DisplayItem::Arrow(a) if id == arrow => Some(a.route.clone()),
+                _ => None,
+            })
+    };
+    let old_route = route(&cache.scene).ok_or("missing route")?;
+    session.selection_mut().set(vec![a, b]);
+    assert_eq!(compare(&mut cache, &session), SceneUpdate::Hit);
+    session.execute(Command::Translate {
+        ids: vec![a],
+        dx: 30.0,
+        dy: 16.0,
+    });
+    assert_eq!(
+        compare(&mut cache, &session),
+        SceneUpdate::Incremental { compiled: 2 }
+    );
+    assert_ne!(route(&cache.scene), Some(old_route));
+    session.undo();
+    assert_eq!(
+        compare(&mut cache, &session),
+        SceneUpdate::Incremental { compiled: 2 }
+    );
+    session.redo();
+    assert_eq!(
+        compare(&mut cache, &session),
+        SceneUpdate::Incremental { compiled: 2 }
+    );
+    session.undo();
+    compare(&mut cache, &session);
+    session.execute(Command::AddFrame {
+        bounds: Rect::new(90.0, 80.0, 625.0, 178.0),
+    });
+    let frame = session.selection().ids()[0];
+    compare(&mut cache, &session);
+    assert!(!session.history().can_redo());
+    let clip = |scene: &Scene| {
+        scene
+            .ids()
+            .iter()
+            .position(|&id| id == a)
+            .and_then(|i| scene.display().clips[i])
+    };
+    let before = clip(&cache.scene).ok_or("missing frame clip")?;
+    session.execute(Command::Translate {
+        ids: vec![frame],
+        dx: 10.0,
+        dy: 10.0,
+    });
+    compare(&mut cache, &session);
+    assert_ne!(clip(&cache.scene), Some(before));
+    session.execute(Command::CreateDocumentLayer {
+        name: "覆盖层".into(),
+    });
+    let layer = session
+        .last_change()
+        .ok_or("missing layer receipt")?
+        .layers_changed[0];
+    compare(&mut cache, &session);
+    session.execute(Command::MoveToDocumentLayer {
+        ids: vec![spare],
+        layer,
+    });
+    compare(&mut cache, &session);
+    session.execute(Command::ReorderDocumentLayer { id: layer, to: 0 });
+    compare(&mut cache, &session);
+    assert_eq!(cache.scene.ids().first(), Some(&spare));
+    let mut state = session
+        .doc()
+        .elements()
+        .layer(layer)
+        .ok_or("missing layer")?
+        .clone();
+    state.visible = false;
+    session.execute(Command::UpdateDocumentLayer(state));
+    compare(&mut cache, &session);
+    assert!(!cache.scene.ids().contains(&spare));
+
+    session.execute(Command::SetText {
+        id: a,
+        text: "one unseen revision".into(),
+    });
+    session.execute(Command::SetText {
+        id: b,
+        text: "another revision".into(),
+    });
+    assert_eq!(compare(&mut cache, &session), SceneUpdate::Full);
+    session.load(Document::new());
+    assert_eq!(compare(&mut cache, &session), SceneUpdate::Full);
+    let other = Session::new();
+    assert_eq!(compare(&mut cache, &other), SceneUpdate::Full);
+    Ok(())
+}
+
+#[test]
+fn formal_scene_svg_excludes_interaction_layers() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{FontWeight, RasterImage, StrokeStyle, TextRun, TextStyle, WebpageSource};
+
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let id = add_shape(&mut session, ShapeKind::Diamond, 100.);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(id),
+        end: ArrowEndpoint::Free(Point::new(360., 132.)),
+        style: Style {
+            stroke_style: StrokeStyle::Dashed,
+            ..Style::default()
+        },
+    });
+    let arrow = session.selection().ids()[0];
+    let runs = vec![TextRun {
+        start: 0,
+        end: 2,
+        style: TextStyle {
+            font_weight: Some(FontWeight::Bold),
+            ..Default::default()
+        },
+    }];
+    session.execute(Command::AddText {
+        bounds: Rect::new(360., 100., 540., 164.),
+        text: "中文 & <SVG>\n第二行".into(),
+        text_runs: runs.clone(),
+        style: Style::default(),
+    });
+    let text = session.selection().ids()[0];
+    let ink = Style {
+        stroke: [16, 80, 192, 128],
+        fill: [32, 96, 128, 80],
+        stroke_width: 4.,
+        ..Style::default()
+    };
+    let points = vec![
+        Point::new(120., 200.),
+        Point::new(170., 190.),
+        Point::new(230., 210.),
+    ];
+    let stroke_ids = add_brushes(&mut session, &points, &ink)?;
+    // A real two-pixel PNG: one half-transparent colored pixel and one transparent pixel.
+    let rgba = [192, 48, 16, 128, 0, 0, 0, 0];
+    let data = RasterImage::new(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGM4YCDQwMDAwAAACjkBgY3ZqkAAAAAASUVORK5CYII=".into(),
+        2, 1, rgba.to_vec(),
+    ).ok_or("invalid PNG fixture")?;
+    let image_bounds = Rect::new(120., 250., 220., 300.);
+    session.execute(Command::AddImage {
+        bounds: image_bounds,
+        data: std::sync::Arc::new(data),
+    });
+    let image = session.selection().ids()[0];
+    session.execute(Command::AddWebpage {
+        bounds: Rect::new(280., 240., 520., 355.),
+        source: WebpageSource::Html(
+            "<script src='https://example.invalid/should-not-export.js'></script>".into(),
+        ),
+    });
+    let webpage = session.selection().ids()[0];
+    session.execute(Command::AddFrame {
+        bounds: Rect::new(80., 80., 680., 370.),
+    });
+    let frame = session.selection().ids()[0];
+    let cropped = Rect::new(80., 80., 680., 278.);
+    session.execute(Command::Resize {
+        id: frame,
+        bounds: cropped,
+    });
+    session.execute(Command::MoveLayer { id: frame, to: 0 });
+    session.selection_mut().set(vec![]);
+    let scene = Scene::from_document(session.doc());
+    assert_eq!(
+        scene.ids(),
+        &[
+            frame,
+            id,
+            arrow,
+            text,
+            stroke_ids[0],
+            stroke_ids[1],
+            stroke_ids[2],
+            stroke_ids[3],
+            image,
+            webpage
+        ]
+    );
+    assert_eq!(
+        scene.display().clips,
+        [vec![None], vec![Some(cropped); 9]].concat()
+    );
+    assert!(
+        matches!(&scene.display().items[3], DisplayItem::Text { text_runs, .. } if *text_runs == runs)
+    );
+    assert!(
+        matches!(&scene.display().items[8], DisplayItem::Image { data, .. } if data.rgba() == rgba)
+    );
+    for (index, is_closed) in [false, true, false, true].into_iter().enumerate() {
+        assert!(
+            matches!(&scene.geometry()[4 + index], SceneGeometry::Brush(trace)
+            if trace.is_closed() == is_closed && trace.samples().len() >= 3)
+        );
+    }
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(raw_input(vec![]), |ui| {
+        view.draw_elements(ui.painter(), Pos2::ZERO, &session, None);
+    });
+    assert_eq!(view.scene_cache.scene, scene);
+    let image_rect = view.screen_rect(Pos2::ZERO, image_bounds);
+    let clip_rect = view.screen_rect(Pos2::ZERO, cropped);
+    let image_paint = output
+        .shapes
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Mesh(mesh)
+                if mesh.texture_id != egui::TextureId::default()
+                    && mesh.calc_bounds() == image_rect =>
+            {
+                Some((item.clip_rect, mesh.texture_id))
+            }
+            _ => None,
+        })
+        .ok_or("image was not painted")?;
+    assert_eq!(image_paint.0, clip_rect);
+    let texture = output
+        .textures_delta
+        .set
+        .get(&image_paint.1)
+        .and_then(|deltas| deltas.first())
+        .ok_or("missing image texture")?;
+    let egui::ImageData::Color(pixels) = &texture.image;
+    assert_eq!(pixels.size, [2, 1]);
+    assert_eq!(
+        pixels.pixels,
+        [brush::color([192, 48, 16, 128]), Color32::TRANSPARENT]
+    );
+    output.drop_without_applying_deltas();
+    let svg = scene.svg_sample()?;
+    assert!(svg.contains("中文 &amp; &lt;SVG&gt;"));
+    assert!(svg.contains("240,132 360,132"));
+    assert!(svg.contains("第二行"));
+    assert!(svg.contains(r#"stroke-dasharray="8 5""#));
+    assert!(svg.contains(r#"stroke-opacity="0.5019608""#));
+    assert_eq!(svg.matches("<g class=").count(), 7);
+    assert_eq!(svg.matches("<clipPath ").count(), 9);
+    assert!(svg.contains(r#"<rect x="80" y="80" width="600" height="198"/>"#));
+    assert!(svg.contains("静态 HTML"));
+    assert!(!svg.contains("<script") && !svg.contains("example.invalid"));
+    session.selection_mut().set(vec![id]);
+    view.style_preview = Some((
+        id,
+        Style {
+            fill: [255, 0, 0, 255],
+            ..Style::default()
+        },
+    ));
+    view.ink = PenGesture::begin(&session, points[0], ink.clone()).map(InkGesture::Pen);
+    let mut laser = ink;
+    laser.brush.kind = BrushKind::Laser;
+    view.laser.push_back(LaserTrail {
+        points,
+        style: laser,
+        released_at: 0.,
+    });
+    let (preview, active) = view.screen_display(&session, None);
+    assert!(active);
+    assert!(
+        matches!(&preview.items[1],DisplayItem::Shape(s) if s.selected && s.style.fill==[255,0,0,255])
+    );
+    assert_eq!(
+        svg,
+        lineto_render::Scene::from_document(session.doc()).svg_sample()?
+    );
+    let path = std::env::temp_dir().join(format!("scene-{}.lto", std::process::id()));
+    lineto_io::save(&path, session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(&path)?;
+    let restored = lineto_render::Scene::from_document(&reopened);
+    assert_eq!(restored, scene);
+    assert_eq!(restored.svg_sample()?, svg);
+    if std::env::var_os("LINETO_WRITE_SVG_SAMPLE").is_some() {
+        std::fs::write(std::env::temp_dir().join("architecture-stage5.svg"), svg)?;
+    }
+    Ok(())
+}
+
+fn add_brushes(
+    session: &mut Session,
+    points: &[Point],
+    ink: &Style,
+) -> Result<Vec<ElementId>, Box<dyn std::error::Error>> {
+    use lineto_doc::BrushFill;
+    let mut stroke_ids = Vec::new();
+    for (i, (kind, fill)) in [
+        (BrushKind::Ballpoint, BrushFill::None),
+        (BrushKind::Fountain, BrushFill::Solid),
+        (BrushKind::Highlighter, BrushFill::None),
+        (BrushKind::Crayon, BrushFill::Hatch),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut stroke_points: Vec<_> = points
+            .iter()
+            .map(|p| Point::new(p.x + 140.0 * i as f64, p.y))
+            .collect();
+        if fill != BrushFill::None {
+            stroke_points.push(stroke_points[0]);
+        }
+        let mut style = ink.clone();
+        style.brush.kind = kind;
+        style.brush.fill = fill;
+        let CommandOutcome::Applied { changed } = session.execute(Command::AddStroke {
+            points: stroke_points,
+            style,
+        }) else {
+            return Err(format!("could not add {kind:?} stroke").into());
+        };
+        let [id] = changed.as_slice() else {
+            return Err("expected one new stroke".into());
+        };
+        stroke_ids.push(*id);
+    }
+    Ok(stroke_ids)
+}

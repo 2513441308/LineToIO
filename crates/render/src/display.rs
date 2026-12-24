@@ -1,9 +1,10 @@
 //! 显示列表：与渲染后端无关的绘制指令。
 //!
 //! 指令只描述"画什么"，不描述"怎么画"。egui 后端把指令翻译成 `Painter` 调用；
-//! 将来的 SVG / PNG 后端读同一份指令，保证导出与屏幕显示一致。
+//! 正式场景供多个后端消费；当前 SVG 验证样本并不保证与屏幕等效。
 
-use lineto_doc::{Document, ElementKind, StrokeStyle, Style, TextRun};
+use crate::{BrushTrace, ShapeGeometry, shape_geometry};
+use lineto_doc::{Document, Element, ElementId, ElementKind, StrokeStyle, Style, TextRun};
 use lineto_geom::{Point, Rect};
 
 /// 填充规则，透传给后端。
@@ -108,13 +109,92 @@ pub fn build(doc: &Document, selection: &[lineto_doc::ElementId]) -> Display {
     Scene::from_document(doc).with_selection(selection)
 }
 
-/// 正式绘制数据不持有任何视图状态。对象编号随有效指令收集，跳过无效连线也不会错位。
+/// Geometry resolved once per shape or stroke; text and image data remain in the display item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneGeometry {
+    None,
+    Shape(ShapeGeometry),
+    Brush(BrushTrace),
+}
+
+/// Selection-free formal drawing data. Parallel slices share the same draw order.
+#[derive(Debug, Default, PartialEq)]
 pub struct Scene {
     display: Display,
-    ids: Vec<lineto_doc::ElementId>,
+    ids: Vec<ElementId>,
+    geometry: Vec<SceneGeometry>,
 }
 
 impl Scene {
+    pub fn ids(&self) -> &[ElementId] {
+        &self.ids
+    }
+    pub fn geometry(&self) -> &[SceneGeometry] {
+        &self.geometry
+    }
+
+    /// Heap capacity owned by the scene (excludes shared images/HTML and allocator metadata).
+    pub fn owned_heap_bytes(&self) -> usize {
+        fn capacity<T>(values: &Vec<T>) -> usize {
+            values.capacity() * std::mem::size_of::<T>()
+        }
+        fn family(value: &lineto_doc::FontFamily) -> usize {
+            match value {
+                lineto_doc::FontFamily::Installed(name) => name.capacity(),
+                _ => 0,
+            }
+        }
+        fn text(text: &String, runs: &Vec<TextRun>, style: &Style) -> usize {
+            text.capacity()
+                + capacity(runs)
+                + family(&style.font_family)
+                + runs
+                    .iter()
+                    .filter_map(|r| r.style.font_family.as_ref())
+                    .map(family)
+                    .sum::<usize>()
+        }
+        capacity(&self.display.items)
+            + capacity(&self.display.clips)
+            + capacity(&self.ids)
+            + capacity(&self.geometry)
+            + self
+                .display
+                .items
+                .iter()
+                .map(|i| match i {
+                    DisplayItem::Shape(s) => text(&s.text, &s.text_runs, &s.style),
+                    DisplayItem::Text {
+                        text: content,
+                        text_runs,
+                        style,
+                        ..
+                    } => text(content, text_runs, style),
+                    DisplayItem::Arrow(a) => {
+                        capacity(&a.route) + a.label.capacity() + family(&a.style.font_family)
+                    }
+                    DisplayItem::Stroke { points, style, .. } => {
+                        capacity(points) + family(&style.font_family)
+                    }
+                    DisplayItem::Frame { name, .. } => name.capacity(),
+                    DisplayItem::Webpage {
+                        source: lineto_doc::WebpageSource::Url { url, .. },
+                        ..
+                    } => url.capacity(),
+                    DisplayItem::Webpage { .. } | DisplayItem::Image { .. } => 0,
+                })
+                .sum::<usize>()
+            + self
+                .geometry
+                .iter()
+                .map(|g| match g {
+                    SceneGeometry::Shape(ShapeGeometry::Polygon(points)) => capacity(points),
+                    SceneGeometry::Brush(trace) => trace.owned_heap_bytes(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+
     pub fn display(&self) -> &Display {
         &self.display
     }
@@ -147,99 +227,130 @@ impl Scene {
     }
 
     pub fn from_document(doc: &Document) -> Self {
-        let mut ids = Vec::with_capacity(doc.elements().len());
-        let mut items = Vec::with_capacity(doc.elements().len());
-        let clip_by_id = doc.elements().frame_clips();
-        let mut clips = Vec::with_capacity(doc.elements().len());
-        for element in doc.elements().visible_in_draw_order() {
-            let selected = false;
-            match &element.kind {
-                ElementKind::Webpage { bounds, source } => items.push(DisplayItem::Webpage {
-                    id: element.id,
-                    bounds: *bounds,
-                    source: source.clone(),
-                    selected,
-                }),
-                ElementKind::Frame { bounds, .. } => items.push(DisplayItem::Frame {
-                    bounds: *bounds,
-                    name: element.display_name().into(),
-                    selected,
-                }),
-                ElementKind::Image { bounds, data } => items.push(DisplayItem::Image {
-                    bounds: *bounds,
-                    data: data.clone(),
-                    selected,
-                }),
-                ElementKind::Stroke { points } => {
-                    items.push(DisplayItem::Stroke {
-                        id: element.id,
-                        points: points.clone(),
-                        bounds: element.bounds(),
-                        style: element.style.clone(),
-                        selected,
-                    });
-                }
-                ElementKind::Shape {
-                    kind,
-                    bounds,
-                    text,
-                    text_runs,
-                } => {
-                    items.push(DisplayItem::Shape(ShapeDisplay {
-                        bounds: *bounds,
-                        style: element.style.clone(),
-                        kind: *kind,
-                        text: text.clone(),
-                        text_runs: text_runs.clone(),
-                        selected,
-                        corner_radius: element.style.corner_radius,
-                    }));
-                }
-                ElementKind::Text {
-                    bounds,
-                    text,
-                    text_runs,
-                } => {
-                    items.push(DisplayItem::Text {
-                        bounds: *bounds,
-                        text: text.clone(),
-                        text_runs: text_runs.clone(),
-                        style: element.style.clone(),
-                        selected,
-                    });
-                }
-                ElementKind::Arrow { start, end, label } => {
-                    let Some(route) = doc.elements().arrow_route_for(element.id, *start, *end)
-                    else {
-                        continue;
-                    };
-                    let (Some(&start), Some(&end)) = (route.first(), route.last()) else {
-                        continue;
-                    };
-                    items.push(DisplayItem::Arrow(ArrowDisplay {
-                        start,
-                        end,
-                        route,
-                        style: element.style.clone(),
-                        selected,
-                        arrow_head: element.style.arrow_head,
-                        stroke_style: element.style.stroke_style,
-                        label: label.clone(),
-                    }));
-                }
-            }
-            ids.push(element.id);
-            clips.push(clip_by_id.get(&element.id).copied());
-        }
-        Self {
-            ids,
-            display: Display {
-                items,
-                clips,
-                bounds: doc.elements().bounds(),
-            },
-        }
+        let mut scene = Self::default();
+        scene.compose(doc, |_| None);
+        scene
     }
+
+    /// Reuse compiled entries from the preceding snapshot. The caller must establish
+    /// that `invalidated` describes the complete transition; unknown transitions must
+    /// use `from_document`. Order and clips always come from the new snapshot.
+    /// Returns the number of entries that went through compilation, including skipped entries.
+    pub fn update_from_document(&mut self, doc: &Document, invalidated: &[ElementId]) -> usize {
+        let mut previous: std::collections::HashMap<_, _> = self
+            .ids
+            .drain(..)
+            .zip(self.display.items.drain(..).zip(self.geometry.drain(..)))
+            .collect();
+        self.display.clips.clear();
+        for id in invalidated {
+            previous.remove(id);
+        }
+        self.compose(doc, |id| previous.remove(&id))
+    }
+
+    fn compose(
+        &mut self,
+        doc: &Document,
+        mut reuse: impl FnMut(ElementId) -> Option<(DisplayItem, SceneGeometry)>,
+    ) -> usize {
+        let clips = doc.elements().frame_clips();
+        let mut rebuilt = 0;
+        for element in doc.elements().visible_in_draw_order() {
+            let entry = reuse(element.id).or_else(|| {
+                rebuilt += 1;
+                compile_item(doc, element)
+            });
+            if let Some((item, geometry)) = entry {
+                self.ids.push(element.id);
+                self.display.items.push(item);
+                self.display.clips.push(clips.get(&element.id).copied());
+                self.geometry.push(geometry);
+            }
+        }
+        self.display.bounds = doc.elements().bounds();
+        rebuilt
+    }
+}
+
+fn compile_item(doc: &Document, element: &Element) -> Option<(DisplayItem, SceneGeometry)> {
+    let selected = false;
+    let item = match &element.kind {
+        ElementKind::Webpage { bounds, source } => DisplayItem::Webpage {
+            id: element.id,
+            bounds: *bounds,
+            source: source.clone(),
+            selected,
+        },
+        ElementKind::Frame { bounds, .. } => DisplayItem::Frame {
+            bounds: *bounds,
+            name: element.display_name().into(),
+            selected,
+        },
+        ElementKind::Image { bounds, data } => DisplayItem::Image {
+            bounds: *bounds,
+            data: data.clone(),
+            selected,
+        },
+        ElementKind::Stroke { points } => DisplayItem::Stroke {
+            id: element.id,
+            points: points.clone(),
+            bounds: element.bounds(),
+            style: element.style.clone(),
+            selected,
+        },
+        ElementKind::Shape {
+            kind,
+            bounds,
+            text,
+            text_runs,
+        } => DisplayItem::Shape(ShapeDisplay {
+            bounds: *bounds,
+            style: element.style.clone(),
+            kind: *kind,
+            text: text.clone(),
+            text_runs: text_runs.clone(),
+            selected,
+            corner_radius: element.style.corner_radius,
+        }),
+        ElementKind::Text {
+            bounds,
+            text,
+            text_runs,
+        } => DisplayItem::Text {
+            bounds: *bounds,
+            text: text.clone(),
+            text_runs: text_runs.clone(),
+            style: element.style.clone(),
+            selected,
+        },
+        ElementKind::Arrow { start, end, label } => {
+            let route = doc.elements().arrow_route_for(element.id, *start, *end)?;
+            let (start, end) = (*route.first()?, *route.last()?);
+            DisplayItem::Arrow(ArrowDisplay {
+                start,
+                end,
+                route,
+                style: element.style.clone(),
+                selected,
+                arrow_head: element.style.arrow_head,
+                stroke_style: element.style.stroke_style,
+                label: label.clone(),
+            })
+        }
+    };
+    let geometry = match &item {
+        DisplayItem::Shape(shape) => SceneGeometry::Shape(shape_geometry(
+            shape.kind,
+            shape.bounds,
+            shape.corner_radius.into(),
+        )),
+        DisplayItem::Stroke { points, style, .. } => {
+            SceneGeometry::Brush(BrushTrace::new(points, style))
+        }
+        _ => SceneGeometry::None,
+    };
+    Some((item, geometry))
 }
 
 #[cfg(test)]

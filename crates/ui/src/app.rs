@@ -19,8 +19,12 @@ use lineto_theme::Theme;
 use crate::canvas::CanvasView;
 use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar, shape_label};
 use crate::ui_icons::ToolbarIcon;
+#[path = "export_dialog.rs"]
+mod export_dialog;
 #[path = "main_menu.rs"]
 mod main_menu;
+#[path = "app/web_preview.rs"]
+mod web_preview;
 #[path = "workspace_dialogs.rs"]
 mod workspace_dialogs;
 use workspace_dialogs::{Action, Dialog, WorkspaceDialogs};
@@ -889,6 +893,13 @@ impl LineToIoApp {
             Action::Save => {
                 self.save(ctx, false);
             }
+            Action::Export => {
+                self.dialogs.open_export(
+                    ctx,
+                    &self.session,
+                    self.canvas.viewport_document_bounds(),
+                );
+            }
             Action::SaveAs => {
                 self.save(ctx, true);
             }
@@ -1335,7 +1346,7 @@ fn color32(rgba: [u8; 4]) -> Color32 {
 fn action_keeps_shape_drag(action: &Action) -> bool {
     matches!(
         action,
-        Action::ZoomIn | Action::ZoomOut | Action::ResetView | Action::Save
+        Action::ZoomIn | Action::ZoomOut | Action::ResetView | Action::Save | Action::Export
     )
 }
 
@@ -1368,70 +1379,6 @@ impl eframe::App for LineToIoApp {
 }
 
 impl LineToIoApp {
-    pub fn set_web_preview_host(&mut self, host: impl crate::WebPreviewHost + 'static) {
-        self.web_host = Some(Box::new(host));
-    }
-
-    fn update_web_preview(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let blocked = self.dialogs.is_open()
-            || self.pending_document_change.is_some()
-            || egui::Popup::is_any_open(ctx)
-            || self.canvas.text_editor.is_open();
-        if blocked {
-            self.hide_web_preview();
-            return;
-        }
-        use crate::webpage::CardStatus;
-
-        self.canvas.webpage.cards.retain(|id, _| {
-            self.session
-                .doc()
-                .elements()
-                .get(*id)
-                .is_some_and(|element| {
-                    matches!(element.kind, lineto_doc::ElementKind::Webpage { .. })
-                })
-        });
-        let previews = self.canvas.webpage_previews(&self.session, ctx);
-        let events = match self.web_host.as_mut() {
-            Some(host) => host.update(frame, &previews),
-            None => previews
-                .iter()
-                .map(|preview| {
-                    (
-                        preview.id,
-                        crate::WebPreviewEvent::Failed("当前平台无法在卡片内显示网页".into()),
-                    )
-                })
-                .collect(),
-        };
-        for (id, event) in events {
-            let status = match event {
-                crate::WebPreviewEvent::Loading => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    CardStatus::Loading
-                }
-                crate::WebPreviewEvent::Loaded => CardStatus::Loaded,
-                crate::WebPreviewEvent::Exit => {
-                    self.canvas.webpage.cards.remove(&id);
-                    ctx.request_repaint();
-                    continue;
-                }
-                crate::WebPreviewEvent::Failed(error) => CardStatus::Error(error),
-            };
-            if self.canvas.webpage.cards.get(&id) != Some(&status) {
-                self.canvas.webpage.cards.insert(id, status);
-                ctx.request_repaint();
-            }
-        }
-    }
-
-    fn hide_web_preview(&mut self) {
-        if let Some(host) = self.web_host.as_mut() {
-            host.hide();
-        }
-    }
-
     /// 实际窗口与输入回归共用完整工作区入口。
     fn show_contents(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1849,6 +1796,8 @@ impl LineToIoApp {
             ctx.request_repaint();
         }
 
+        self.dialogs
+            .tick_export(&ctx, &self.session, self.font_loader.as_mut());
         self.empty_hint(ui.painter(), screen);
         self.file_notice_bar(&ctx, screen);
         if let Some(action) = self.dialogs.show(
@@ -1860,6 +1809,12 @@ impl LineToIoApp {
             &self.shape_variants.tools(self.pen_variant),
         ) {
             self.execute_action(&ctx, action);
+        }
+        if self.dialogs.save_export(&ctx, |format| {
+            export_dialog::pick(format, self.file_path.as_deref())
+        }) {
+            self.notify(ctx.input(|i| i.time), "已导出图像副本");
+            ctx.request_repaint();
         }
         if let Some((id, name)) = self.dialogs.take_frame_rename() {
             self.session
@@ -1888,30 +1843,7 @@ impl LineToIoApp {
             self.dialogs.edit_webpage(&ctx, id, source);
             ctx.request_repaint();
         }
-        if let Some((target, source)) = self.dialogs.take_webpage() {
-            if let Some(id) = target {
-                if matches!(
-                    self.session
-                        .execute(lineto_engine::Command::SetWebpageSource { id, source }),
-                    lineto_engine::CommandOutcome::Applied { .. }
-                ) {
-                    if self.canvas.webpage.cards.remove(&id).is_some_and(|status| {
-                        !matches!(status, crate::webpage::CardStatus::Error(_))
-                    }) {
-                        self.canvas.webpage.toggle(id);
-                    }
-                }
-            } else {
-                self.toolbar.active = Tool::Select;
-                self.canvas.begin_webpage_placement(source);
-            }
-            ctx.request_repaint();
-        }
-        if let Some(url) = self.canvas.webpage.open_external.take()
-            && let Some(url) = lineto_doc::webpage_url(&url)
-        {
-            ctx.open_url(egui::OpenUrl::new_tab(url.as_str()));
-        }
+        self.apply_webpage_dialog(&ctx);
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);
             ctx.request_repaint();

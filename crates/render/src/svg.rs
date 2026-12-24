@@ -1,8 +1,8 @@
 //! 仅供架构验证。字体依赖查看器，复杂笔刷按中心线近似。
-use crate::{DisplayItem, Scene, stroke_samples};
-use lineto_doc::{
-    ArrowHead, FontWeight, ShapeOutline, StrokeStyle, Style, TextAlign, VerticalAlign,
+use crate::{
+    DisplayItem, Scene, SceneGeometry, ShapeGeometry, arrow_dash, arrow_head, arrow_stroke_width,
 };
+use lineto_doc::{ArrowHead, FontWeight, Style, TextAlign, VerticalAlign};
 use lineto_geom::{Point, Rect};
 use std::fmt::Write;
 
@@ -60,20 +60,9 @@ fn label(out: &mut String, b: Rect, text: &str, s: &Style) -> std::fmt::Result {
     Ok(())
 }
 fn head(out: &mut String, a: Point, b: Point, s: &Style) -> std::fmt::Result {
-    let len = a.distance(b);
-    if len < 1. {
+    let Some(pts) = arrow_head(a, b, arrow_stroke_width(s.stroke_width, 1.0), 1.0) else {
         return Ok(());
-    }
-    let size = (10. + 2.5 * f64::from(s.stroke_width.clamp(0.75, 12.)))
-        .clamp(5., 34.)
-        .min(len * 0.85);
-    let dx = (b.x - a.x) * size / len;
-    let dy = (b.y - a.y) * size / len;
-    let pts = [
-        b,
-        Point::new(b.x - dx - dy / 2., b.y - dy + dx / 2.),
-        Point::new(b.x - dx + dy / 2., b.y - dy - dx / 2.),
-    ];
+    };
     writeln!(
         out,
         r#"<polygon points="{}" {}/>"#,
@@ -176,41 +165,28 @@ impl Scene {
                 }
                 DisplayItem::Shape(v) => {
                     let b = v.bounds;
-                    let c = b.center();
-                    let (rx, ry) = (b.width() / 2., b.height() / 2.);
                     let paint = format!("{} {stroke}", color("fill", s.fill));
                     writeln!(out, r#"<g class="shape">"#)?;
-                    match v.kind.outline() {
-                        ShapeOutline::Polygon(poly) => {
-                            let pts: Vec<_> = poly
-                                .vertices
-                                .iter()
-                                .map(|p| Point::new(c.x + rx * p.x, c.y + ry * p.y))
-                                .collect();
-                            writeln!(out, r#"<polygon points="{}" {paint}/>"#, coords(&pts))?;
+                    let SceneGeometry::Shape(outline) = &self.geometry()[index] else {
+                        return Err(std::fmt::Error);
+                    };
+                    match outline {
+                        ShapeGeometry::Polygon(pts) => {
+                            writeln!(out, r#"<polygon points="{}" {paint}/>"#, coords(pts))?
                         }
-                        ShapeOutline::Ellipse => writeln!(
+                        ShapeGeometry::Ellipse { center, rx, ry } => writeln!(
                             out,
                             r#"<ellipse cx="{}" cy="{}" rx="{rx}" ry="{ry}" {paint}/>"#,
-                            c.x, c.y
+                            center.x, center.y
                         )?,
-                        outline => {
-                            let r = match outline {
-                                ShapeOutline::Terminator => rx.min(ry),
-                                ShapeOutline::RoundedRect => {
-                                    f64::from(v.corner_radius).clamp(0., rx.min(ry))
-                                }
-                                _ => 0.,
-                            };
-                            writeln!(
-                                out,
-                                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{r}" {paint}/>"#,
-                                b.min_x,
-                                b.min_y,
-                                b.width(),
-                                b.height()
-                            )?;
-                        }
+                        ShapeGeometry::Rectangle { bounds, radius } => writeln!(
+                            out,
+                            r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" {paint}/>"#,
+                            bounds.min_x,
+                            bounds.min_y,
+                            bounds.width(),
+                            bounds.height()
+                        )?,
                     }
                     label(&mut out, b, &v.text, s)?;
                 }
@@ -219,11 +195,9 @@ impl Scene {
                     label(&mut out, *bounds, text, s)?;
                 }
                 DisplayItem::Arrow(v) => {
-                    let dash = match v.stroke_style {
-                        StrokeStyle::Solid => "",
-                        StrokeStyle::Dashed => r#"stroke-dasharray="8 5""#,
-                        StrokeStyle::Dotted => r#"stroke-dasharray="1 4""#,
-                    };
+                    let dash = arrow_dash(v.stroke_style, 1.0).map_or_else(String::new, |p| {
+                        format!(r#"stroke-dasharray="{} {}""#, p.dash, p.gap)
+                    });
                     writeln!(
                         out,
                         r#"<g class="arrow"><polyline points="{}" fill="none" {stroke} {dash}/>"#,
@@ -240,9 +214,11 @@ impl Scene {
                         head(&mut out, *b, *a, s)?;
                     }
                 }
-                DisplayItem::Stroke { points, .. } => {
-                    let mut path = Vec::new();
-                    stroke_samples(points, s.brush, |p, _| path.push(p));
+                DisplayItem::Stroke { .. } => {
+                    let SceneGeometry::Brush(trace) = &self.geometry()[index] else {
+                        return Err(std::fmt::Error);
+                    };
+                    let path: Vec<_> = trace.samples().iter().map(|(point, _)| *point).collect();
                     writeln!(out, r#"<g class="stroke">"#)?;
                     if let [p] = path.as_slice() {
                         writeln!(

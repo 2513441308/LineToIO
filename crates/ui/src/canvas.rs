@@ -11,7 +11,12 @@ use lineto_engine::{
 };
 use lineto_geom::{Point, Rect, Transform};
 use lineto_log::{DocVersion, current_op, next_op};
-use lineto_render::DisplayItem;
+use lineto_render::Scene;
+#[cfg(test)]
+use lineto_render::{DisplayItem, SceneGeometry};
+
+#[path = "canvas/scene_paint.rs"]
+mod scene_paint;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -115,6 +120,7 @@ pub struct CanvasView {
     image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
     pub(crate) webpage: crate::webpage::WebpageState,
     image_textures: ImageTextures,
+    scene_cache: ScreenSceneCache,
     ink: Option<InkGesture>,
     smart_pen: Option<smart_pen::Draft>,
     pub(crate) smart_pen_styles: [Style; 3],
@@ -148,6 +154,44 @@ pub struct CanvasView {
     live_drag: Option<(u64, DocVersion)>,
     /// 上一帧观察到的文档版本，供取消路径判断实时平移是否已经写入修改。
     observed_version: DocVersion,
+}
+
+#[derive(Debug, Default)]
+struct ScreenSceneCache {
+    identity: Option<(lineto_engine::SessionId, DocVersion)>,
+    scene: Scene,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SceneUpdate {
+    Hit,
+    Incremental { compiled: usize },
+    Full,
+}
+
+impl ScreenSceneCache {
+    fn refresh(&mut self, session: &Session) -> SceneUpdate {
+        let key = (session.id(), session.doc_version());
+        if self.identity == Some(key) {
+            return SceneUpdate::Hit;
+        }
+        let update = if let Some(change) = session.last_change().filter(|change| {
+            !change.replaced
+                && change.session == key.0
+                && change.after == key.1
+                && self.identity == Some((change.session, change.before))
+        }) {
+            let compiled = self
+                .scene
+                .update_from_document(session.doc(), &change.invalidated);
+            SceneUpdate::Incremental { compiled }
+        } else {
+            self.scene = Scene::from_document(session.doc());
+            SceneUpdate::Full
+        };
+        self.identity = Some(key);
+        update
+    }
 }
 
 /// 用于判断绘制入队是否需要记录：同版本普通重绘不重复记。
@@ -234,6 +278,7 @@ impl CanvasView {
             image_placement: None,
             webpage: Default::default(),
             image_textures: Default::default(),
+            scene_cache: Default::default(),
             ink: None,
             smart_pen: None,
             smart_pen_styles: std::array::from_fn(|_| Style::default()),
@@ -280,6 +325,16 @@ impl CanvasView {
         (p.x, p.y)
     }
 
+    pub(crate) fn viewport_document_bounds(&self) -> Option<Rect> {
+        let (width, height) = self.viewport_size;
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let (x0, y0) = self.to_doc(0.0, 0.0);
+        let (x1, y1) = self.to_doc(width, height);
+        Some(Rect::new(x0, y0, x1, y1))
+    }
+
     pub(crate) fn viewport_center(&self) -> Point {
         let (x, y) = self.to_doc(self.viewport_size.0 * 0.5, self.viewport_size.1 * 0.5);
         Point::new(x, y)
@@ -299,7 +354,7 @@ impl CanvasView {
         view.zoom = zoom;
         view.offset_x = bounds.center().x - f64::from(rect.width()) / (2.0 * zoom);
         view.offset_y = bounds.center().y - f64::from(rect.height()) / (2.0 * zoom);
-        view.paint_display(&painter.with_clip_rect(rect), rect.min, display);
+        view.paint_display(&painter.with_clip_rect(rect), rect.min, display, None);
     }
 
     /// 平滑归位到 100%，保持当前可见视口中心的文档点不动。
@@ -1826,435 +1881,6 @@ impl CanvasView {
         }
     }
 
-    fn draw_elements(
-        &mut self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        session: &Session,
-        arrow_doc: Option<&Document>,
-    ) {
-        self.image_textures
-            .0
-            .retain(|_, (data, _)| data.strong_count() != 0);
-        let (display, preview) = self.screen_display(session, arrow_doc);
-        self.log_render(painter.ctx().cumulative_frame_nr(), session, preview);
-        self.paint_display(painter, origin, &display);
-    }
-
-    fn screen_display(
-        &self,
-        session: &Session,
-        arrow_doc: Option<&Document>,
-    ) -> (lineto_render::Display, bool) {
-        let other_preview = self.style_preview.is_some()
-            || self.resizing.is_some()
-            || self.shape_drag.is_some()
-            || self.text_editor.is_open();
-        let has_preview =
-            other_preview || self.ink.is_some() || arrow_doc.is_some() || self.arrow_edit.is_some();
-        let base_doc = arrow_doc.unwrap_or_else(|| session.doc());
-        let mut preview;
-        let doc = if other_preview {
-            preview = base_doc.clone();
-            if let Some((id, style)) = &self.style_preview
-                && let Some(e) = preview.elements_mut().get_mut(*id)
-            {
-                e.style = style.clone();
-            }
-            if let Some(draft) = &self.shape_drag
-                && let Some(e) = preview.elements_mut().get_mut(draft.shape_id())
-                && let ElementKind::Shape { bounds, .. } = &mut e.kind
-            {
-                *bounds = draft.preview_bounds();
-            }
-            if let Some(draft) = &self.resizing
-                && let Some(e) = preview.elements_mut().get_mut(draft.id())
-                && let ElementKind::Shape { bounds, .. }
-                | ElementKind::Image { bounds, .. }
-                | ElementKind::Webpage { bounds, .. }
-                | ElementKind::Frame { bounds, .. } = &mut e.kind
-            {
-                *bounds = draft.preview_bounds();
-            }
-            if let Some((id, style)) = self.text_editor.preview()
-                && let Some(e) = preview.elements_mut().get_mut(id)
-            {
-                e.style = style;
-                if let ElementKind::Shape { text, .. } | ElementKind::Text { text, .. } =
-                    &mut e.kind
-                {
-                    text.clear();
-                }
-            }
-            &preview
-        } else {
-            base_doc
-        };
-        (
-            lineto_render::build(doc, session.selection().ids()),
-            has_preview,
-        )
-    }
-
-    fn paint_display(
-        &mut self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        display: &lineto_render::Display,
-    ) {
-        let accent = color32(self.theme.palette.selection);
-
-        for (item, clip) in display.items.iter().zip(&display.clips) {
-            let clipped;
-            let painter = if let Some(clip) = clip {
-                clipped = painter.with_clip_rect(self.screen_rect(origin, *clip));
-                &clipped
-            } else {
-                painter
-            };
-            match item {
-                DisplayItem::Webpage {
-                    id,
-                    bounds,
-                    source,
-                    selected,
-                } => {
-                    self.paint_webpage(painter, origin, *bounds, source, Some(*id), *selected);
-                }
-                DisplayItem::Frame {
-                    bounds,
-                    name,
-                    selected,
-                } => {
-                    self.paint_frame(painter, origin, *bounds, name, *selected);
-                }
-                DisplayItem::Image {
-                    bounds,
-                    data,
-                    selected,
-                } => {
-                    self.paint_image(painter, origin, *bounds, data, Color32::WHITE);
-                    if *selected {
-                        painter.rect_stroke(
-                            self.screen_rect(origin, *bounds),
-                            0.0,
-                            Stroke::new(1.0, accent),
-                            StrokeKind::Outside,
-                        );
-                    }
-                }
-                DisplayItem::Stroke {
-                    id,
-                    points,
-                    bounds,
-                    style,
-                    selected,
-                } => {
-                    if *selected {
-                        painter.rect_stroke(
-                            self.screen_rect(origin, *bounds).expand(4.0),
-                            0.0,
-                            Stroke::new(1.0, accent),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    let opacity = if matches!(&self.ink, Some(InkGesture::Eraser { draft, .. }) if draft.contains(*id))
-                    {
-                        0.25
-                    } else {
-                        1.0
-                    };
-                    self.paint_stroke(painter, origin, points, style, opacity);
-                }
-                DisplayItem::Shape(shape) => {
-                    let rect = self.screen_rect(origin, shape.bounds);
-                    let fill = color32(shape.style.fill);
-                    let stroke_color = color32(shape.style.stroke);
-                    let stroke = Stroke::new(
-                        (shape.style.stroke_width * self.zoom as f32).max(1.0),
-                        stroke_color,
-                    );
-
-                    if shape.selected {
-                        painter.rect_stroke(
-                            rect.expand(4.0),
-                            0.0,
-                            Stroke::new(1.0, accent),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    crate::shape_paint::paint(
-                        painter,
-                        shape.kind,
-                        rect,
-                        shape.style.corner_radius * self.zoom as f32,
-                        fill,
-                        stroke,
-                    );
-
-                    text_editor::paint_runs(
-                        painter,
-                        rect,
-                        &shape.text,
-                        &shape.text_runs,
-                        &shape.style,
-                        self.zoom as f32,
-                    );
-                }
-
-                DisplayItem::Text {
-                    bounds,
-                    text,
-                    text_runs,
-                    style,
-                    selected,
-                    ..
-                } => {
-                    let rect = self.screen_rect(origin, *bounds);
-                    if *selected {
-                        painter.rect_stroke(
-                            rect.expand(4.0),
-                            0.0,
-                            Stroke::new(1.0, accent),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    text_editor::paint_runs(
-                        painter,
-                        rect,
-                        text,
-                        text_runs,
-                        style,
-                        self.zoom as f32,
-                    );
-                }
-
-                DisplayItem::Arrow(arrow) => {
-                    self.paint_arrow_route(
-                        painter,
-                        origin,
-                        &arrow.route,
-                        &arrow.style,
-                        arrow.selected.then_some(accent.gamma_multiply(0.25)),
-                    );
-                }
-            }
-        }
-    }
-
-    fn paint_webpage(
-        &self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        bounds: Rect,
-        source: &lineto_doc::WebpageSource,
-        id: Option<ElementId>,
-        selected: bool,
-    ) {
-        use crate::webpage::CardStatus;
-
-        let rect = self.screen_rect(origin, bounds);
-        let palette = self.theme.palette;
-        let foreground = color32(palette.on_surface);
-        let border = color32(if selected {
-            palette.selection
-        } else {
-            palette.border
-        });
-        painter.rect(
-            rect,
-            12.0,
-            color32(palette.island),
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-        let painter = painter.with_clip_rect(rect.shrink(1.0));
-        let font = crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size);
-        let settings = crate::webpage::settings_button(rect);
-        painter
-            .with_clip_rect(rect.with_max_x(settings.left() - 4.0))
-            .text(
-                rect.min + Vec2::new(10.0, 7.0),
-                egui::Align2::LEFT_TOP,
-                source.label(),
-                font.clone(),
-                foreground,
-            );
-
-        let body = crate::webpage::body(rect);
-        if !body.is_positive() {
-            return;
-        }
-        painter.rect(
-            body,
-            9.0,
-            Color32::from_rgb(30, 32, 39),
-            Stroke::new(1.0, Color32::from_rgb(55, 59, 70)),
-            StrokeKind::Inside,
-        );
-
-        let Some(id) = id else { return };
-        let active = self.webpage.is_open(id);
-        let has_url = matches!(source, lineto_doc::WebpageSource::Url { .. });
-        let (primary, browser) = crate::webpage::buttons(rect, has_url);
-        for (button, label) in [
-            (
-                Some(primary),
-                if active {
-                    "关闭卡片"
-                } else {
-                    "开启卡片"
-                },
-            ),
-            (Some(settings), "设置"),
-            (browser, browser.map_or("", crate::webpage::browser_label)),
-        ] {
-            if let Some(button) = button {
-                let hover = painter
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|p| button.contains(p));
-                painter.rect(
-                    button,
-                    6.0,
-                    color32(if hover {
-                        palette.surface_high
-                    } else {
-                        palette.surface_mid
-                    }),
-                    Stroke::new(1.0, color32(palette.border)),
-                    StrokeKind::Inside,
-                );
-                painter.with_clip_rect(button).text(
-                    button.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    font.clone(),
-                    foreground,
-                );
-            }
-        }
-        let progress = painter.ctx().animate_bool_with_time(
-            egui::Id::new(("webpage_power", id)),
-            active,
-            0.38,
-        );
-        let display = painter.with_clip_rect(body.shrink(1.0));
-        if progress > 0.0 && progress < 1.0 {
-            let width = (progress * 2.4).min(1.0) * body.width();
-            let height = ((progress - 0.37) / 0.63).max(0.0).powf(2.2) * body.height();
-            let glow = Color32::from_rgb(220, 235, 255).gamma_multiply((progress * 3.0).min(1.0));
-            display.rect_filled(
-                ERect::from_center_size(body.center(), Vec2::new(width, height.max(2.0))),
-                3.0,
-                glow,
-            );
-        }
-        let message = match self.webpage.cards.get(&id) {
-            Some(CardStatus::Loading) => Some("正在加载…"),
-            Some(CardStatus::Error(message)) => Some(message.as_str()),
-            _ => None,
-        };
-        if let Some(message) = message {
-            display.text(
-                body.center(),
-                egui::Align2::CENTER_CENTER,
-                message,
-                font,
-                Color32::from_rgb(231, 234, 244),
-            );
-        }
-    }
-
-    fn paint_frame(
-        &self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        bounds: Rect,
-        name: &str,
-        selected: bool,
-    ) {
-        let rect = self.screen_rect(origin, bounds);
-        let color = color32(if selected {
-            self.theme.palette.selection
-        } else {
-            self.theme.palette.on_surface
-        });
-        painter.rect_stroke(rect, 2.0, Stroke::new(1.0, color), StrokeKind::Inside);
-        let title = ERect::from_min_max(
-            Pos2::new(rect.min.x, rect.min.y - 22.0),
-            Pos2::new(rect.max.x, rect.min.y),
-        );
-        painter.with_clip_rect(title).text(
-            title.left_center() + Vec2::new(3.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            name,
-            crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size),
-            color,
-        );
-    }
-
-    fn paint_image(
-        &mut self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        bounds: Rect,
-        data: &std::sync::Arc<lineto_doc::RasterImage>,
-        tint: Color32,
-    ) {
-        let rect = self.screen_rect(origin, bounds);
-        if !painter.clip_rect().intersects(rect) {
-            return;
-        }
-        let key = std::sync::Arc::as_ptr(data) as usize;
-        let (_, texture) = self.image_textures.0.entry(key).or_insert_with(|| {
-            let [width, height] = data.size().map(|side| side as usize);
-            let limit = painter.ctx().input(|input| input.max_texture_side).max(1);
-            let shrink = width.max(height).div_ceil(limit).max(1);
-            let size = [width.div_ceil(shrink), height.div_ceil(shrink)];
-            let image = if shrink == 1 {
-                egui::ColorImage::from_rgba_unmultiplied(size, data.rgba())
-            } else {
-                let mut pixels = Vec::with_capacity(size[0] * size[1]);
-                for y in (0..height).step_by(shrink) {
-                    for x in (0..width).step_by(shrink) {
-                        let i = (y * width + x) * 4;
-                        let p = &data.rgba()[i..i + 4];
-                        pixels.push(Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]));
-                    }
-                }
-                egui::ColorImage::new(size, pixels)
-            };
-            (
-                std::sync::Arc::downgrade(data),
-                painter
-                    .ctx()
-                    .load_texture("canvas image", image, egui::TextureOptions::LINEAR),
-            )
-        });
-        painter.image(
-            texture.id(),
-            rect,
-            ERect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            tint,
-        );
-    }
-
-    fn paint_stroke(
-        &self,
-        painter: &egui::Painter,
-        origin: Pos2,
-        points: &[Point],
-        style: &Style,
-        opacity: f32,
-    ) {
-        let screen = |p: &Point| {
-            let (x, y) = self.to_screen(p.x, p.y);
-            origin + egui::vec2(x as f32, y as f32)
-        };
-        brush::paint(painter, points, screen, style, self.zoom as f32, opacity);
-    }
-
     fn draw_ink_cursor(&self, painter: &egui::Painter, pos: Pos2, tool: Tool) {
         let theme = self.theme.palette;
         let outline = Stroke::new(1.0, color32(theme.on_surface));
@@ -2310,10 +1936,7 @@ impl CanvasView {
             })
             .collect();
         let color = color32(style.stroke);
-        // 可见箭身线宽使用屏幕点。
-        const ARROW_STROKE_WIDTH: std::ops::RangeInclusive<f32> = 0.75..=12.0;
-        let width = (style.stroke_width * self.zoom as f32)
-            .clamp(*ARROW_STROKE_WIDTH.start(), *ARROW_STROKE_WIDTH.end());
+        let width = lineto_render::arrow_stroke_width(style.stroke_width, self.zoom as f32);
         if let Some(accent) = highlight {
             painter.add(egui::Shape::line(
                 points.clone(),
@@ -2348,29 +1971,18 @@ impl CanvasView {
         color: Color32,
         stroke_width: f32,
     ) {
-        let dir = end - start;
-        let len = dir.length();
-        if len < 1.0 {
-            return;
+        let point = |p: Pos2| Point::new(p.x.into(), p.y.into());
+        if let Some(pts) =
+            lineto_render::arrow_head(point(start), point(end), stroke_width, self.zoom as f32)
+        {
+            painter.add(egui::Shape::convex_polygon(
+                pts.into_iter()
+                    .map(|p| Pos2::new(p.x as f32, p.y as f32))
+                    .collect(),
+                color,
+                Stroke::NONE,
+            ));
         }
-        let unit = dir / len;
-        // 箭头头随线宽和缩放增长，但始终留出箭身；线越粗，头越明显。
-        const HEAD_LENGTH_AT_UNIT_ZOOM: f32 = 10.0;
-        const HEAD_LENGTH_PER_STROKE_WIDTH: f32 = 2.5;
-        const MAX_HEAD_SEGMENT_SHARE: f32 = 0.85;
-        let size = (HEAD_LENGTH_AT_UNIT_ZOOM * self.zoom as f32
-            + stroke_width * HEAD_LENGTH_PER_STROKE_WIDTH)
-            .clamp(5.0, 34.0)
-            .min(len * MAX_HEAD_SEGMENT_SHARE);
-        let normal = egui::vec2(-unit.y, unit.x);
-        let base = end - unit * size;
-        let left = base + normal * (size * 0.5);
-        let right = base - normal * (size * 0.5);
-        painter.add(egui::Shape::convex_polygon(
-            vec![end, left, right],
-            color,
-            Stroke::NONE,
-        ));
     }
 
     fn connection_preview(&self, session: &Session, x: f64, y: f64) -> Option<ConnectionPreview> {
@@ -2460,21 +2072,12 @@ fn draw_dashed_line(
     style: StrokeStyle,
     zoom: f32,
 ) {
-    // 线段和空隙用屏幕点，图案只在有限的缩放区间内伸缩。
-    const DASH_PATTERN: (f32, f32) = (8.0, 5.0);
-    const DOT_PATTERN: (f32, f32) = (1.0, 4.0);
-    let (dash, gap) = match style {
-        StrokeStyle::Solid => (f32::INFINITY, 0.0),
-        StrokeStyle::Dashed => DASH_PATTERN,
-        StrokeStyle::Dotted => DOT_PATTERN,
-    };
-    if dash.is_finite() {
-        let scale = zoom.clamp(0.5, 2.0);
+    if let Some(pattern) = lineto_render::arrow_dash(style, zoom) {
         painter.extend(egui::Shape::dashed_line(
             points,
             stroke,
-            dash * scale,
-            gap * scale,
+            pattern.dash,
+            pattern.gap,
         ));
     } else if let [a, b] = points {
         painter.line_segment([*a, *b], stroke);

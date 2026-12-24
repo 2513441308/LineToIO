@@ -6,14 +6,19 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "export")]
+pub mod export;
+
 mod display;
+mod geometry;
+pub use geometry::{ShapeGeometry, arrow_dash, arrow_head, arrow_stroke_width, shape_geometry};
 
 pub use display::{ArrowDisplay, DashPattern, Display, DisplayItem, FillRule, ShapeDisplay, build};
 
 mod stroke;
 mod svg;
-pub use display::Scene;
-pub use stroke::stroke_samples;
+pub use display::{Scene, SceneGeometry};
+pub use stroke::{BrushTrace, stroke_samples};
 
 mod text;
 pub use text::{ResolvedTextSpan, resolve_text_spans};

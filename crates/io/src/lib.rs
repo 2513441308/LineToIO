@@ -1,6 +1,6 @@
 //! 文件读写与导出。
 //!
-//! v0.1 已实现本地 JSON 保存/打开；PNG、SVG 导出尚未实现。
+//! 本地文档保存/打开，以及独立于编辑路径的 PNG、SVG 副本导出。
 //!
 //! 分层：本 crate 不认识 egui，对话框由调用方传入路径。`dialog` 模块只在
 //! Windows 上提供原生文件选择器，避免把 GUI 依赖带进数据层。
@@ -18,6 +18,7 @@ pub use lineto_doc::Document;
 
 /// 当前文件格式版本。读入时拒绝更高版本并提示升级程序。
 pub const FORMAT_VERSION: u32 = 9;
+pub mod export;
 pub mod raster;
 
 pub mod json;

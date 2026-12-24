@@ -53,3 +53,30 @@ pub fn pick_save(current: Option<&std::path::Path>) -> Option<PathBuf> {
         picked.with_extension(FILE_EXTENSION)
     })
 }
+
+/// Native picker for a copy; never changes the current document path.
+pub fn pick_export(
+    format: crate::export::Format,
+    current: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    let extension = format.extension();
+    let name = current
+        .and_then(std::path::Path::file_stem)
+        .and_then(|s| s.to_str())
+        .unwrap_or("未命名");
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("导出图像副本")
+        .set_file_name(format!("{name}.{extension}"))
+        .add_filter(extension.to_ascii_uppercase(), &[extension]);
+    if let Some(dir) = current.and_then(std::path::Path::parent) {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.save_file()?;
+    // Only append to a truly extensionless name. The application separately confirms
+    // replacing the exact resulting path, including names changed by extension completion.
+    Some(if picked.extension().is_none() {
+        picked.with_extension(extension)
+    } else {
+        picked
+    })
+}

@@ -5726,83 +5726,6 @@ fn non_drag_resize_and_selection_keep_their_existing_geometry() {
 }
 
 #[test]
-fn formal_scene_svg_excludes_interaction_layers() -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = Session::new();
-    let mut view = CanvasView::new();
-    let id = add_shape(&mut session, ShapeKind::Diamond, 100.);
-    session.execute(Command::AddArrow {
-        start: ArrowEndpoint::Bound(id),
-        end: ArrowEndpoint::Free(Point::new(360., 132.)),
-        style: Style::default(),
-    });
-    session.execute(Command::AddText {
-        bounds: Rect::new(360., 100., 540., 164.),
-        text: "中文 & <SVG>\n第二行".into(),
-        text_runs: vec![],
-        style: Style::default(),
-    });
-    let ink = Style {
-        stroke: [16, 80, 192, 128],
-        stroke_width: 4.,
-        ..Style::default()
-    };
-    let points = vec![
-        Point::new(120., 200.),
-        Point::new(170., 190.),
-        Point::new(230., 210.),
-    ];
-    session.execute(Command::AddStroke {
-        points: points.clone(),
-        style: ink.clone(),
-    });
-    session.selection_mut().set(vec![]);
-    let scene = lineto_render::Scene::from_document(session.doc());
-    assert_eq!(scene.display().items.len(), 4);
-    assert_eq!(scene.display(), &view.screen_display(&session, None).0);
-    let svg = scene.svg_sample()?;
-    assert!(svg.contains("中文 &amp; &lt;SVG&gt;"));
-    assert!(svg.contains("240,132 360,132"));
-    assert!(svg.contains("第二行"));
-    assert_eq!(svg.matches("<g class=").count(), 4);
-    session.selection_mut().set(vec![id]);
-    view.style_preview = Some((
-        id,
-        Style {
-            fill: [255, 0, 0, 255],
-            ..Style::default()
-        },
-    ));
-    view.ink = PenGesture::begin(&session, points[0], ink.clone()).map(InkGesture::Pen);
-    let mut laser = ink;
-    laser.brush.kind = BrushKind::Laser;
-    view.laser.push_back(LaserTrail {
-        points,
-        style: laser,
-        released_at: 0.,
-    });
-    let (preview, active) = view.screen_display(&session, None);
-    assert!(active);
-    assert!(
-        matches!(&preview.items[0],DisplayItem::Shape(s) if s.selected && s.style.fill==[255,0,0,255])
-    );
-    assert_eq!(
-        svg,
-        lineto_render::Scene::from_document(session.doc()).svg_sample()?
-    );
-    let path = std::env::temp_dir().join(format!("scene-{}.lto", std::process::id()));
-    lineto_io::save(&path, session.doc())?;
-    let reopened = lineto_io::open(&path)?;
-    std::fs::remove_file(&path)?;
-    let restored = lineto_render::Scene::from_document(&reopened);
-    assert_eq!(restored.display(), scene.display());
-    assert_eq!(restored.svg_sample()?, svg);
-    if std::env::var_os("LINETO_WRITE_SVG_SAMPLE").is_some() {
-        std::fs::write(std::env::temp_dir().join("architecture-stage5.svg"), svg)?;
-    }
-    Ok(())
-}
-
-#[test]
 fn invalid_ink_keeps_redo_and_formal_scene_empty() {
     let mut session = Session::new();
     add_shape(&mut session, ShapeKind::Rect, 100.);
@@ -5829,3 +5752,6 @@ fn invalid_ink_keeps_redo_and_formal_scene_empty() {
         );
     }
 }
+
+#[path = "canvas_scene_tests.rs"]
+mod formal_scene;

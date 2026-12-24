@@ -343,9 +343,112 @@ fn run(size: usize, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn scene_comparison(size: usize) -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_render::Scene;
+    let mut doc = fixture(size);
+    let ids: Vec<_> = doc.elements().iter().map(|element| element.id).collect();
+    let image = std::sync::Arc::new(
+        lineto_doc::RasterImage::new("fixture".into(), 1, 1, vec![40, 64, 92, 144])
+            .ok_or("image fixture")?,
+    );
+    for i in 1..size {
+        let at = origin(i);
+        let kind = match i % 7 {
+            1 => ElementKind::Stroke {
+                points: (0..96)
+                    .map(|p| Point::new(at.x + p as f64 * 0.78, at.y + 24.0 + f64::from(p % 9)))
+                    .collect(),
+            },
+            2 => ElementKind::Arrow {
+                start: ArrowEndpoint::Bound(ids[0]),
+                end: ArrowEndpoint::Free(Point::new(at.x + 12.0, at.y + 7.0)),
+                label: String::new(),
+            },
+            3 => ElementKind::Text {
+                bounds: Rect::new(at.x, at.y, at.x + 80.0, at.y + 60.0),
+                text: "审批意见：检查与确认".into(),
+                text_runs: Vec::new(),
+            },
+            4 => ElementKind::Image {
+                bounds: Rect::new(at.x, at.y, at.x + 60.0, at.y + 60.0),
+                data: image.clone(),
+            },
+            _ => continue,
+        };
+        // Keep only one arrow bound to the edited source; the others exercise route compilation.
+        let kind = if i != 2
+            && let ElementKind::Arrow { end, label, .. } = kind
+        {
+            ElementKind::Arrow {
+                start: ArrowEndpoint::Free(at),
+                end,
+                label,
+            }
+        } else {
+            kind
+        };
+        if let Some(element) = doc.elements_mut().get_mut(ids[i]) {
+            element.kind = kind;
+        }
+    }
+    let mut session = Session::new();
+    session.load(doc);
+    let mut cached = Scene::from_document(session.doc());
+    let mut full = Vec::new();
+    let mut incremental = Vec::new();
+    for i in 0..25 {
+        if !matches!(
+            session.execute(Command::Translate {
+                ids: vec![ids[0]],
+                dx: if i % 2 == 0 { 1.0 } else { -1.0 },
+                dy: 0.0
+            }),
+            CommandOutcome::Applied { .. }
+        ) {
+            return Err("local edit rejected".into());
+        }
+        let change = session.last_change().ok_or("no change receipt")?;
+        let measure_full = || {
+            let now = Instant::now();
+            let scene = black_box(Scene::from_document(session.doc()));
+            (scene, now.elapsed())
+        };
+        let mut measure_update = || {
+            let now = Instant::now();
+            let compiled = cached.update_from_document(session.doc(), &change.invalidated);
+            (compiled, now.elapsed())
+        };
+        let ((scene, all), (compiled, delta)) = if i % 2 == 0 {
+            (measure_full(), measure_update())
+        } else {
+            let short = measure_update();
+            (measure_full(), short)
+        };
+        assert_eq!(compiled, 2);
+        assert_eq!(cached, scene);
+        full.push(all);
+        incremental.push(delta);
+    }
+    report(size, "scene_full_compile", full, None);
+    report(
+        size,
+        "scene_incremental_compile_2",
+        incremental,
+        Some(cached.owned_heap_bytes() as u64),
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("run the baseline with cargo run --release".into());
+    }
+    if std::env::args_os().any(|arg| arg == "--scene") {
+        println!("elements,operation,samples,p50_us,p95_us,scene_owned_heap_bytes");
+        for size in SIZES {
+            scene_comparison(size)?;
+        }
+        return Ok(());
     }
     if std::env::args_os().any(|arg| arg == "--query-index") {
         println!("elements,operation,samples,p50_us,p95_us,file_bytes");
