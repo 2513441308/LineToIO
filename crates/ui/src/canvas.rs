@@ -6,14 +6,17 @@ use lineto_doc::{
     ArrowEndpoint, ArrowHead, BrushKind, Document, ElementId, ElementKind, StrokeStyle, Style,
 };
 use lineto_engine::{
-    ArrowEditGesture, ArrowEditTarget, ArrowEndpointMode, Command, CommandOutcome, HitTolerance,
-    MarqueeGesture, ResizeGesture, Session, ShapeDragGesture,
+    ArrowEditGesture, ArrowEditTarget, Command, CommandOutcome, ConnectionGesture,
+    ConnectionPreview, HitTolerance, MarqueeGesture, ResizeGesture, Session, ShapeDragGesture,
 };
-use lineto_geom::{Point, Rect, Segment, Transform};
+use lineto_geom::{Point, Rect, Transform};
 use lineto_log::{DocVersion, current_op, next_op};
 use lineto_render::DisplayItem;
 use lineto_theme::Theme;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use lineto_engine::{EraserGesture, PenGesture};
+use placement::{PlacementGesture, PlacementKind};
 
 use crate::brush;
 
@@ -59,12 +62,6 @@ const WHEEL_ZOOM_RATE: f64 = 0.0032;
 /// 缩放动画的时间常数（秒）。指数平滑，越小越跟手。
 const ZOOM_TAU: f64 = 0.06;
 
-struct ConnectionPreview {
-    end: ArrowEndpoint,
-    route: Vec<Point>,
-    shared_doc: Option<Document>,
-}
-
 #[derive(Default)]
 struct ImageTextures(
     std::collections::HashMap<
@@ -106,17 +103,14 @@ pub struct CanvasView {
     pub(crate) shape_sizes: lineto_io::settings::ShapeSizes,
     pub(crate) text_size: [f64; 2],
     pub(crate) style_preview: Option<(ElementId, Style)>,
-    /// 正在拖拽连线的起点形状。
-    connecting_from: Option<ArrowEndpoint>,
-    /// 复用既有箭头起点时，需要在提交新箭头时一并固定的旧箭头起点。
-    connect_shared_update: Option<(ElementId, ArrowEndpoint)>,
+    connection: Option<ConnectionGesture>,
     /// 当前连线手势的操作编号，随草稿跨帧保留。
     connect_op: Option<u64>,
     arrow_edit: Option<arrow_edit::ArrowEdit>,
     resizing: Option<ResizeGesture>,
     document_generation: u64,
-    placement: Option<placement::Placement>,
-    frame_creation: Option<FrameCreation>,
+    placement: Option<PlacementGesture>,
+    frame_creation: Option<PlacementGesture>,
     pub(crate) rename_frame_requested: bool,
     image_placement: Option<std::sync::Arc<lineto_doc::RasterImage>>,
     pub(crate) webpage: crate::webpage::WebpageState,
@@ -165,31 +159,9 @@ struct LoggedRender {
 }
 
 #[derive(Debug)]
-struct FrameCreation {
-    start: (f64, f64),
-    current: (f64, f64),
-}
-
-impl FrameCreation {
-    fn rect(&self) -> Rect {
-        Rect::from_points(
-            Point::new(self.start.0, self.start.1),
-            Point::new(self.current.0, self.current.1),
-        )
-    }
-}
-
-#[derive(Debug)]
 enum InkGesture {
-    Pen {
-        points: Vec<Point>,
-        style: Style,
-    },
-    Eraser {
-        last: Point,
-        hits: HashSet<ElementId>,
-        radius: f32,
-    },
+    Pen(PenGesture),
+    Eraser { draft: EraserGesture, radius: f32 },
 }
 
 #[derive(Debug)]
@@ -202,55 +174,24 @@ struct LaserTrail {
 impl InkGesture {
     fn tool(&self) -> Tool {
         match self {
-            Self::Pen { .. } => Tool::Pen,
+            Self::Pen(_) => Tool::Pen,
             Self::Eraser { .. } => Tool::Eraser,
+        }
+    }
+
+    fn is_current(&self, session: &Session) -> bool {
+        match self {
+            Self::Pen(draft) => draft.is_current(session),
+            Self::Eraser { draft, .. } => draft.is_current(session),
         }
     }
 
     fn update(&mut self, point: Point, session: &Session, zoom: f64) {
         match self {
-            Self::Pen { points, .. } => {
-                if points.last() != Some(&point) {
-                    if points.len() >= lineto_doc::MAX_STROKE_POINTS {
-                        let mut index = 0;
-                        points.retain(|_| {
-                            index += 1;
-                            index % 2 == 1
-                        });
-                    }
-                    points.push(point);
-                }
+            Self::Pen(draft) => draft.update(point),
+            Self::Eraser { draft, radius } => {
+                draft.update(session, point, f64::from(*radius) / zoom)
             }
-            Self::Eraser { last, hits, radius } => {
-                let sweep = Segment::new(*last, point);
-                *last = point;
-                let new_hits = lineto_engine::strokes_in_sweep(
-                    session.doc(),
-                    sweep,
-                    f64::from(*radius) / zoom,
-                    |id| hits.contains(&id),
-                );
-                hits.extend(new_hits);
-            }
-        }
-    }
-
-    fn finish(self, session: &mut Session) {
-        match self {
-            Self::Pen { points, style } => {
-                commit_gesture(session, Command::AddStroke { points, style });
-            }
-            Self::Eraser { hits, .. } if !hits.is_empty() => {
-                let ids = session
-                    .doc()
-                    .elements()
-                    .iter()
-                    .filter(|e| hits.contains(&e.id))
-                    .map(|e| e.id)
-                    .collect();
-                commit_gesture(session, Command::Delete { ids });
-            }
-            Self::Eraser { .. } => {}
         }
     }
 }
@@ -282,8 +223,7 @@ impl CanvasView {
             shape_sizes: Default::default(),
             text_size: lineto_io::settings::TextPreset::default().size,
             style_preview: None,
-            connecting_from: None,
-            connect_shared_update: None,
+            connection: None,
             connect_op: None,
             arrow_edit: None,
             resizing: None,
@@ -522,8 +462,7 @@ impl CanvasView {
                 doc = self.observed_version.packed()
             );
         }
-        self.connecting_from = None;
-        self.connect_shared_update = None;
+        self.connection = None;
         self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
@@ -657,7 +596,7 @@ impl CanvasView {
             shape_count = doc.iter().filter(|e| e.is_shape()).count() as u64,
             arrow_count = doc.iter().filter(|e| e.is_arrow()).count() as u64,
             has_selection = has_selection,
-            connecting = self.connecting_from.is_some(),
+            connecting = self.connection.is_some(),
             body_drag = self.arrow_edit.as_ref().is_some_and(|edit| edit.draft.target() == ArrowEditTarget::Body),
             endpoint_drag = self.arrow_edit.as_ref().is_some_and(|edit| edit.draft.target() != ArrowEditTarget::Body)
         );
@@ -689,6 +628,26 @@ impl CanvasView {
                 .arrow_edit
                 .as_ref()
                 .is_some_and(|edit| !edit.draft.is_current(session))
+            || self
+                .placement
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .frame_creation
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .ink
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .connection
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
+            || self
+                .smart_pen
+                .as_ref()
+                .is_some_and(|draft| !draft.is_current(session))
         {
             // Discard these drafts without finalizing another gesture in Session.
             self.cancel_drag_drafts_with("stale_gesture");
@@ -861,11 +820,14 @@ impl CanvasView {
             || self.dragging.is_some()
             || self.marquee.is_some();
         if (selecting && toolbar.active != Tool::Select)
-            || (self.connecting_from.is_some() && toolbar.active != Tool::Connect)
-            || self
-                .placement
-                .as_ref()
-                .is_some_and(|d| toolbar.active != Tool::Place(d.kind))
+            || (self.connection.is_some() && toolbar.active != Tool::Connect)
+            || self.placement.as_ref().is_some_and(|d| {
+                d.kind()
+                    != match toolbar.active {
+                        Tool::Place(kind) => PlacementKind::Shape(kind),
+                        _ => PlacementKind::Frame,
+                    }
+            })
             || self
                 .ink
                 .as_ref()
@@ -950,7 +912,11 @@ impl CanvasView {
                     .unwrap_or(pointer)
                     - origin;
                 let (start_x, start_y) = self.to_doc(f64::from(press.x), f64::from(press.y));
-                self.placement = Some(placement::Placement::new(kind, start_x, start_y));
+                self.placement = PlacementGesture::begin(
+                    session,
+                    PlacementKind::Shape(kind),
+                    Point::new(start_x, start_y),
+                );
                 self.placement_moved = false;
                 repaint = true;
             }
@@ -1055,16 +1021,14 @@ impl CanvasView {
                         }
                     }
                     Tool::Connect if focused && !self.cancel_placement_until_release => {
-                        let shared = self.shared_arrow_start(session, Point::new(start_x, start_y));
-                        if let Some((start, _, update)) = shared {
-                            self.connecting_from = Some(start);
-                            self.connect_shared_update = update;
-                        } else {
-                            self.connecting_from =
-                                self.arrow_endpoint_at(session, start_x, start_y);
-                            self.connect_shared_update = None;
-                        }
-                        if self.connecting_from.is_some() {
+                        self.connection = ConnectionGesture::begin(
+                            session,
+                            Point::new(start_x, start_y),
+                            &HitTolerance::for_zoom(self.zoom),
+                            self.preferences.snap_radius / self.zoom,
+                            8.0 / self.zoom,
+                        );
+                        if self.connection.is_some() {
                             self.connect_op = Some(next_op());
                             if let Some(op) = self.connect_op {
                                 log_arrow_begin(op, "connect", toolbar.active);
@@ -1073,15 +1037,22 @@ impl CanvasView {
                     }
                     Tool::Place(kind) if !self.cancel_placement_until_release => {
                         if self.placement.is_none() {
-                            self.placement =
-                                Some(placement::Placement::new(kind, start_x, start_y));
+                            self.placement = PlacementGesture::begin(
+                                session,
+                                PlacementKind::Shape(kind),
+                                Point::new(start_x, start_y),
+                            );
                         }
                     }
                     Tool::Frame => {
-                        self.frame_creation = Some(FrameCreation {
-                            start: (start_x, start_y),
-                            current: (doc_x, doc_y),
-                        });
+                        self.frame_creation = PlacementGesture::begin(
+                            session,
+                            PlacementKind::Frame,
+                            Point::new(start_x, start_y),
+                        );
+                        if let Some(draft) = &mut self.frame_creation {
+                            draft.update(Point::new(doc_x, doc_y));
+                        }
                     }
                     Tool::Place(_)
                     | Tool::Text
@@ -1102,7 +1073,7 @@ impl CanvasView {
                     );
                     repaint = true;
                 } else if let Some(draft) = &mut self.placement {
-                    draft.update(doc_x, doc_y);
+                    draft.update(Point::new(doc_x, doc_y));
                     self.placement_moved = true;
                     repaint = true;
                 } else if let Some(draft) = &mut self.resizing {
@@ -1112,7 +1083,7 @@ impl CanvasView {
                     marquee.update(Point::new(doc_x, doc_y));
                     repaint = true;
                 } else if let Some(frame) = &mut self.frame_creation {
-                    frame.current = (doc_x, doc_y);
+                    frame.update(Point::new(doc_x, doc_y));
                     repaint = true;
                 } else if matches!(toolbar.active, Tool::Select)
                     && let Some(draft) = &mut self.shape_drag
@@ -1168,30 +1139,18 @@ impl CanvasView {
                 if !self.placement_moved {
                     self.placement = None;
                 }
-                if let Some(mut draft) = self.placement.take() {
-                    draft.update(doc_x, doc_y);
-                    commit_gesture(
-                        session,
-                        Command::AddShape {
-                            kind: draft.kind,
-                            bounds: draft.bounds,
-                            style: self.new_style.clone(),
-                        },
-                    );
+                if let Some(draft) = self.placement.take() {
+                    draft.finish(session, Point::new(doc_x, doc_y), self.new_style.clone());
                 }
                 self.placement_moved = false;
-                if let Some(mut frame) = self.frame_creation.take() {
-                    frame.current = (doc_x, doc_y);
-                    if viewport.contains(pos)
-                        && commit_gesture(
-                            session,
-                            Command::AddFrame {
-                                bounds: frame.rect(),
-                            },
-                        )
-                    {
-                        toolbar.active = Tool::Select;
-                    }
+                if let Some(draft) = self.frame_creation.take()
+                    && viewport.contains(pos)
+                    && matches!(
+                        draft.finish(session, Point::new(doc_x, doc_y), Style::default()),
+                        CommandOutcome::Applied { .. }
+                    )
+                {
+                    toolbar.active = Tool::Select;
                 }
                 self.dragging = None;
                 if let Some((op, before)) = self.live_drag.take() {
@@ -1265,20 +1224,12 @@ impl CanvasView {
                     }
                     Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
                     Tool::Place(kind) => {
-                        let [w, h] = self.shape_sizes.size(kind);
-                        let bounds = Rect::new(
-                            doc_x - w / 2.0,
-                            doc_y - h / 2.0,
-                            doc_x + w / 2.0,
-                            doc_y + h / 2.0,
-                        );
-                        commit_gesture(
+                        PlacementGesture::place_centered(
                             session,
-                            Command::AddShape {
-                                kind,
-                                bounds,
-                                style: self.new_style.clone(),
-                            },
+                            kind,
+                            Point::new(doc_x, doc_y),
+                            self.shape_sizes.size(kind),
+                            self.new_style.clone(),
                         );
                     }
                     Tool::Text => {
@@ -1345,8 +1296,8 @@ impl CanvasView {
         });
         self.draw_elements(&painter, origin, session, arrow_doc);
         repaint |= self.draw_laser_trails(&painter, origin, ui.input(|i| i.time));
-        if let Some(InkGesture::Pen { points, style }) = &self.ink {
-            self.paint_stroke(&painter, origin, points, style, 1.0);
+        if let Some(InkGesture::Pen(draft)) = &self.ink {
+            self.paint_stroke(&painter, origin, draft.points(), draft.style(), 1.0);
         }
         if let Some(draft) = &self.smart_pen {
             draft.paint(&painter, self, origin);
@@ -1368,11 +1319,13 @@ impl CanvasView {
             );
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if let Some(draft) = &self.placement {
+        if let Some(draft) = &self.placement
+            && let PlacementKind::Shape(kind) = draft.kind()
+        {
             crate::shape_paint::paint(
                 &painter,
-                draft.kind,
-                self.screen_rect(origin, draft.bounds),
+                kind,
+                self.screen_rect(origin, draft.bounds()),
                 self.new_style.corner_radius * self.zoom as f32,
                 color32(self.new_style.fill),
                 Stroke::new(
@@ -1382,7 +1335,7 @@ impl CanvasView {
             );
         }
         if let Some(draft) = &self.frame_creation {
-            self.paint_frame(&painter, origin, draft.rect(), "画框", true);
+            self.paint_frame(&painter, origin, draft.bounds(), "画框", true);
         }
         if !interrupted
             && let Some(url) = &self.webpage.placement
@@ -1430,7 +1383,7 @@ impl CanvasView {
             self.draw_connection_preview(&painter, origin, session, preview);
         } else if matches!(toolbar.active, Tool::Connect)
             && let Some(pointer) = pointer_hover
-            && self.connecting_from.is_none()
+            && self.connection.is_none()
         {
             self.draw_snap_marker(&painter, origin, session, pointer);
         }
@@ -1504,18 +1457,14 @@ impl CanvasView {
             let point = Point::new(x, y);
             if pressed == Some(true) && on_canvas(position) {
                 session.selection_mut().clear();
-                self.ink = Some(if tool == Tool::Pen {
-                    InkGesture::Pen {
-                        points: vec![point],
-                        style: self.new_style.clone(),
-                    }
+                self.ink = if tool == Tool::Pen {
+                    PenGesture::begin(session, point, self.new_style.clone()).map(InkGesture::Pen)
                 } else {
-                    InkGesture::Eraser {
-                        last: point,
-                        hits: HashSet::new(),
+                    EraserGesture::begin(session, point).map(|draft| InkGesture::Eraser {
+                        draft,
                         radius: self.eraser_radius,
-                    }
-                });
+                    })
+                };
             }
             if let Some(ink) = &mut self.ink {
                 ink.update(point, session, self.zoom);
@@ -1525,7 +1474,10 @@ impl CanvasView {
                 && let Some(ink) = self.ink.take()
             {
                 match ink {
-                    InkGesture::Pen { points, style } if style.brush.kind == BrushKind::Laser => {
+                    InkGesture::Pen(draft) if draft.style().brush.kind == BrushKind::Laser => {
+                        let Some((points, style)) = draft.into_laser(session) else {
+                            continue;
+                        };
                         const MAX_LASER_TRAILS: usize = 16;
                         if self.laser.len() == MAX_LASER_TRAILS {
                             self.laser.pop_front();
@@ -1536,7 +1488,12 @@ impl CanvasView {
                             released_at: ui.input(|i| i.time),
                         });
                     }
-                    ink => ink.finish(session),
+                    InkGesture::Pen(draft) => {
+                        draft.finish(session);
+                    }
+                    InkGesture::Eraser { draft, .. } => {
+                        draft.finish(session);
+                    }
                 }
             }
         }
@@ -1602,40 +1559,28 @@ impl CanvasView {
     }
 
     fn finish_arrow_drag(&mut self, session: &mut Session, tool: Tool, pointer: Point) {
-        let shared_update = self.connect_shared_update.take();
-        if let Some(start) = self.connecting_from.take() {
+        if let Some(draft) = self.connection.take() {
             let op = self.connect_op.take().unwrap_or_else(next_op);
-            let mut result = "rejected";
-            let mut reason = Some("no_target");
-            if matches!(tool, Tool::Connect)
-                && let Some(end) = self.arrow_endpoint_at(session, pointer.x, pointer.y)
-            {
-                if shared_update.is_some()
-                    || session.doc().elements().arrow_route(start, end).is_some()
-                {
-                    let style = self.new_style.clone();
-                    let command = if let Some((existing_id, _)) = shared_update {
-                        Command::AddArrowWithSharedStart {
-                            existing_id,
-                            start,
-                            end,
-                            style,
-                        }
-                    } else {
-                        Command::AddArrow { start, end, style }
-                    };
-                    if lineto_log::with_op(op, || commit_gesture(session, command)) {
-                        result = "committed";
-                        reason = None;
-                    } else {
-                        reason = Some("command_rejected");
-                    }
-                } else {
-                    reason = Some("invalid_arrow");
+            let outcome = if tool == Tool::Connect {
+                lineto_log::with_op(op, || {
+                    draft.finish(
+                        session,
+                        pointer,
+                        &HitTolerance::for_zoom(self.zoom),
+                        self.preferences.snap_radius / self.zoom,
+                        self.new_style.clone(),
+                    )
+                })
+            } else {
+                CommandOutcome::Rejected {
+                    reason: "tool_changed",
                 }
-            } else if !matches!(tool, Tool::Connect) {
-                reason = Some("tool_changed");
-            }
+            };
+            let (result, reason) = match outcome {
+                CommandOutcome::Applied { .. } => ("committed", None),
+                CommandOutcome::Unchanged => ("no_change", Some("unchanged")),
+                CommandOutcome::Rejected { reason } => ("rejected", Some(reason)),
+            };
             log_arrow_end(op, "connect", result, reason);
         }
         if let Some(edit) = self.arrow_edit.take() {
@@ -1990,7 +1935,7 @@ impl CanvasView {
                             StrokeKind::Outside,
                         );
                     }
-                    let opacity = if matches!(&self.ink, Some(InkGesture::Eraser { hits, .. }) if hits.contains(id))
+                    let opacity = if matches!(&self.ink, Some(InkGesture::Eraser { draft, .. }) if draft.contains(*id))
                     {
                         0.25
                     } else {
@@ -2264,7 +2209,7 @@ impl CanvasView {
         match tool {
             Tool::Pen => {
                 let style = match &self.ink {
-                    Some(InkGesture::Pen { style, .. }) => style,
+                    Some(InkGesture::Pen(draft)) => draft.style(),
                     _ => &self.new_style,
                 };
                 let width = (style.stroke_width * self.zoom as f32).clamp(0.5, 512.0);
@@ -2376,27 +2321,13 @@ impl CanvasView {
     }
 
     fn connection_preview(&self, session: &Session, x: f64, y: f64) -> Option<ConnectionPreview> {
-        let start = self.connecting_from?;
-        let end = self.arrow_endpoint_at(session, x, y)?;
-        let (route, shared_doc) = if let Some((existing_id, _)) = self.connect_shared_update {
-            let (doc, id) = session
-                .preview_arrow_change(&Command::AddArrowWithSharedStart {
-                    existing_id,
-                    start,
-                    end,
-                    style: self.new_style.clone(),
-                })
-                .ok()?;
-            let route = doc.elements().arrow_route_for(id, start, end)?;
-            (route, Some(doc))
-        } else {
-            (session.doc().elements().arrow_route(start, end)?, None)
-        };
-        Some(ConnectionPreview {
-            end,
-            route,
-            shared_doc,
-        })
+        self.connection.as_ref()?.preview(
+            session,
+            Point::new(x, y),
+            &HitTolerance::for_zoom(self.zoom),
+            self.preferences.snap_radius / self.zoom,
+            &self.new_style,
+        )
     }
 
     fn draw_connection_preview(

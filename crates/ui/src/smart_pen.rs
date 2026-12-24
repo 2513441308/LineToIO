@@ -1,51 +1,20 @@
 use egui::{Event, PointerButton, Pos2, Stroke};
-use lineto_doc::{ShapeKind, Style};
-use lineto_engine::{Command, Session};
-use lineto_geom::{MAX_STROKE_POINTS, OutlineKind, Point, Rect, recognize_outline};
+use lineto_engine::{Session, SmartPenCandidate, SmartPenGesture};
+use lineto_geom::Point;
 
-use super::{CanvasView, color32, commit_gesture};
-
-#[derive(Debug)]
-struct Candidate {
-    kind: ShapeKind,
-    bounds: Rect,
-    style: Style,
-}
-
-impl Candidate {
-    fn recognize(points: &[Point], styles: &[Style; 3]) -> Option<Self> {
-        let fits = recognize_outline(points);
-        let best = fits.first()?;
-        if best.score > 0.10
-            || fits
-                .get(1)
-                .is_some_and(|other| other.score - best.score < 0.04)
-            || best.bounds.width() < ShapeKind::MIN_INTERACTIVE_SIZE
-            || best.bounds.height() < ShapeKind::MIN_INTERACTIVE_SIZE
-        {
-            return None;
-        }
-        let (kind, index) = match best.kind {
-            OutlineKind::Rectangle => (ShapeKind::Rect, 0),
-            OutlineKind::Ellipse => (ShapeKind::Ellipse, 1),
-            OutlineKind::Diamond => (ShapeKind::Diamond, 2),
-        };
-        Some(Self {
-            kind,
-            bounds: best.bounds,
-            style: styles[index].clone(),
-        })
-    }
-}
+use super::{CanvasView, color32};
 
 #[derive(Debug)]
 pub(super) struct Draft {
-    points: Vec<Point>,
-    tip: Point,
-    candidate: Option<Candidate>,
+    core: SmartPenGesture,
+    candidate: Option<SmartPenCandidate>,
 }
 
 impl Draft {
+    pub(super) fn is_current(&self, session: &Session) -> bool {
+        self.core.is_current(session)
+    }
+
     pub(super) fn update(
         active: &mut Option<Self>,
         ui: &egui::Ui,
@@ -79,46 +48,35 @@ impl Draft {
             }
             let point = Point::new(x, y);
             if pressed == Some(true) {
-                *active = Some(Self {
-                    points: vec![point],
-                    tip: point,
+                *active = SmartPenGesture::begin(session, point).map(|core| Self {
+                    core,
                     candidate: None,
                 });
             }
-            let Some(draft) = active else { continue };
-            redraw |= draft.tip != point;
-            draft.tip = point;
-            if draft.points.last().is_some_and(|last| {
-                *last != point
-                    && (pressed == Some(false) || last.distance(point) * canvas.zoom >= 2.0)
-            }) {
-                if draft.points.len() >= MAX_STROKE_POINTS {
+            let Some(draft) = active else {
+                continue;
+            };
+            redraw |= draft.core.tip() != point;
+            match draft
+                .core
+                .sample(point, canvas.zoom, pressed == Some(false))
+            {
+                Ok(changed) => points_changed |= changed,
+                Err(_) => {
                     *active = None;
                     redraw = true;
                     continue;
                 }
-                draft.points.push(point);
-                points_changed = true;
             }
             if pressed == Some(false) {
-                if let Some(candidate) =
-                    Candidate::recognize(&draft.points, &canvas.smart_pen_styles)
-                {
-                    commit_gesture(
-                        session,
-                        Command::AddShape {
-                            kind: candidate.kind,
-                            bounds: candidate.bounds,
-                            style: candidate.style,
-                        },
-                    );
+                if let Some(draft) = active.take() {
+                    draft.core.finish(session, &canvas.smart_pen_styles);
                 }
-                *active = None;
                 redraw = true;
             }
         }
         if points_changed && let Some(draft) = active {
-            draft.candidate = Candidate::recognize(&draft.points, &canvas.smart_pen_styles);
+            draft.candidate = draft.core.preview(&canvas.smart_pen_styles);
         }
         redraw
     }
@@ -139,10 +97,11 @@ impl Draft {
             );
         }
         let points: Vec<_> = self
-            .points
+            .core
+            .points()
             .iter()
             .copied()
-            .chain(std::iter::once(self.tip))
+            .chain(std::iter::once(self.core.tip()))
             .map(|point| {
                 let (x, y) = canvas.to_screen(point.x, point.y);
                 origin + egui::vec2(x as f32, y as f32)

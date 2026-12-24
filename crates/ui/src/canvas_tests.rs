@@ -1,5 +1,6 @@
 use super::*;
 use lineto_doc::ShapeKind;
+use lineto_engine::ArrowEndpointMode;
 
 fn add_shape(session: &mut Session, kind: ShapeKind, x: f64) -> ElementId {
     session.execute(Command::AddShape {
@@ -826,7 +827,7 @@ fn connect_tool_ignores_arrow_but_select_tool_can_select_it() {
         Tool::Connect,
         vec![egui::Event::PointerMoved(egui::pos2(410.0, 132.0))],
     );
-    assert_eq!(view.connecting_from, None);
+    assert!(view.connection.is_none());
     let end = egui::pos2(670.0, 132.0);
     frame(
         &ctx,
@@ -880,7 +881,7 @@ fn valid_fast_connection_uses_press_origin_and_follows_move_and_delete() {
         DisplayItem::Arrow(arrow) if arrow.start.x == 250.0 && arrow.end.x == 600.0)));
     session.execute(Command::Delete { ids: vec![b] });
     assert_eq!(session.doc().elements().len(), 1);
-    assert_eq!(view.connecting_from, None);
+    assert!(view.connection.is_none());
 }
 
 #[test]
@@ -3059,7 +3060,7 @@ fn escape_connection_drops_preview_and_keeps_redo() {
         Tool::Connect,
         vec![button(end, false)],
     );
-    assert!(v.connecting_from.is_none());
+    assert!(v.connection.is_none());
     assert_eq!(s.doc().elements().len(), 2);
     assert!(s.history().can_redo());
     assert!(s.doc().elements().get(b).is_some());
@@ -3306,7 +3307,7 @@ fn circle_creation_and_eight_resize_handles_stay_square_while_ellipse_stretches(
             let expected_height = if circle { 140.0 } else { 60.0 };
             let initial = Rect::new(200.0, 230.0, 340.0, 230.0 + expected_height);
             assert_eq!(
-                v.placement.as_ref().map(|draft| draft.bounds),
+                v.placement.as_ref().map(PlacementGesture::bounds),
                 Some(initial),
                 "创建预览"
             );
@@ -3403,6 +3404,319 @@ fn reverse_marquee_drag_matches_headless_selection_without_editing_document() {
         lineto_engine::elements_in_marquee(session.doc(), Rect::new(80.0, 80.0, 280.0, 190.0));
     assert_eq!(session.selection().ids(), headless);
     assert_eq!(session.doc_version(), before);
+}
+
+#[test]
+fn draft_tools_match_headless_coordinates_and_one_undo() -> Result<(), &'static str> {
+    use lineto_engine::SmartPenGesture;
+    for tool in [
+        Tool::Place(ShapeKind::Circle),
+        Tool::Frame,
+        Tool::Pen,
+        Tool::Eraser,
+        Tool::Connect,
+        Tool::SmartPen,
+    ] {
+        let ctx = egui::Context::default();
+        let mut view = CanvasView::new();
+        let mut desktop = Session::new();
+        let mut headless = Session::new();
+        let mut baseline = Document::new();
+        if tool == Tool::Eraser {
+            let id = baseline.alloc_id();
+            baseline.add(lineto_doc::Element {
+                id,
+                name: String::new(),
+                kind: ElementKind::Stroke {
+                    points: vec![Point::new(225.0, 165.0), Point::new(275.0, 165.0)],
+                },
+                style: Style::default(),
+                locked: false,
+                z: 0,
+            });
+        }
+        desktop.load(baseline.clone());
+        headless.load(baseline.clone());
+        let points: &[(f64, f64)] = match tool {
+            Tool::Place(_) | Tool::Frame => &[(310.0, 250.0), (270.0, 210.0), (200.0, 165.0)],
+            Tool::SmartPen => &[
+                (310.0, 260.0),
+                (455.0, 260.0),
+                (455.0, 350.0),
+                (310.0, 350.0),
+                (310.0, 260.0),
+            ],
+            _ => &[(180.0, 165.0), (240.0, 165.0), (330.0, 165.0)],
+        };
+        let screen = |(x, y): (f64, f64)| egui::pos2(x as f32, y as f32);
+        let point = |(x, y)| Point::new(x, y);
+        let start = point(points[0]);
+        let end = point(points[points.len() - 1]);
+        let style = view.new_style.clone();
+        let tol = HitTolerance::default();
+        let snap = view.preferences.snap_radius;
+        let outcome = match tool {
+            Tool::Frame | Tool::Place(_) => {
+                let kind = match tool {
+                    Tool::Place(kind) => PlacementKind::Shape(kind),
+                    _ => PlacementKind::Frame,
+                };
+                let mut g =
+                    PlacementGesture::begin(&headless, kind, start).ok_or("placement draft")?;
+                g.update(point(points[1]));
+                g.finish(&mut headless, end, style)
+            }
+            Tool::Pen => {
+                let mut g = PenGesture::begin(&headless, start, style).ok_or("pen draft")?;
+                for &at in &points[1..] {
+                    g.update(point(at));
+                }
+                g.finish(&mut headless)
+            }
+            Tool::Eraser => {
+                let mut g = EraserGesture::begin(&headless, start).ok_or("eraser draft")?;
+                for &at in points {
+                    g.update(&headless, point(at), f64::from(view.eraser_radius));
+                }
+                g.finish(&mut headless)
+            }
+            Tool::Connect => {
+                let g = ConnectionGesture::begin(&headless, start, &tol, snap, 8.0)
+                    .ok_or("connect draft")?;
+                g.finish(&mut headless, end, &tol, snap, style)
+            }
+            Tool::SmartPen => {
+                let mut g = SmartPenGesture::begin(&headless, start).ok_or("smart pen draft")?;
+                for &at in &points[1..] {
+                    g.sample(point(at), 1.0, false)?;
+                }
+                g.finish(&mut headless, &view.smart_pen_styles)
+            }
+            _ => return Err("tool not covered"),
+        };
+        assert!(
+            matches!(outcome, CommandOutcome::Applied { .. }),
+            "{tool:?}: {outcome:?}"
+        );
+        frame(&ctx, &mut view, &mut desktop, tool, vec![]);
+        let at = screen(points[0]);
+        frame(
+            &ctx,
+            &mut view,
+            &mut desktop,
+            tool,
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+        );
+        for &at in &points[1..] {
+            frame(
+                &ctx,
+                &mut view,
+                &mut desktop,
+                tool,
+                vec![egui::Event::PointerMoved(screen(at))],
+            );
+        }
+        assert!(
+            desktop
+                .doc()
+                .elements()
+                .iter()
+                .eq(baseline.elements().iter()),
+            "preview {tool:?}"
+        );
+        frame(
+            &ctx,
+            &mut view,
+            &mut desktop,
+            tool,
+            vec![button(screen(points[points.len() - 1]), false)],
+        );
+        assert!(
+            desktop
+                .doc()
+                .elements()
+                .iter()
+                .eq(headless.doc().elements().iter()),
+            "release {tool:?}"
+        );
+        desktop.undo();
+        headless.undo();
+        assert!(
+            desktop
+                .doc()
+                .elements()
+                .iter()
+                .eq(baseline.elements().iter()),
+            "undo {tool:?}"
+        );
+        assert!(
+            headless
+                .doc()
+                .elements()
+                .iter()
+                .eq(baseline.elements().iter()),
+            "headless undo {tool:?}"
+        );
+        assert!(!desktop.history().can_undo() && !headless.history().can_undo());
+    }
+    Ok(())
+}
+
+#[test]
+fn creation_and_ink_drafts_do_not_commit_after_escape_modal_loss_or_replacement() {
+    for tool in [
+        Tool::Place(ShapeKind::Rect),
+        Tool::Frame,
+        Tool::Connect,
+        Tool::Pen,
+        Tool::SmartPen,
+        Tool::Eraser,
+    ] {
+        for interruption in 0..4 {
+            let ctx = egui::Context::default();
+            let mut view = CanvasView::new();
+            let mut session = Session::new();
+            let start = egui::pos2(180.0, 160.0);
+            let end = egui::pos2(285.0, 230.0);
+            if tool == Tool::Eraser {
+                let mut ink =
+                    PenGesture::begin(&session, Point::new(220.0, 190.0), Style::default());
+                if let Some(draft) = &mut ink {
+                    draft.update(Point::new(240.0, 190.0));
+                }
+                if let Some(draft) = ink {
+                    draft.finish(&mut session);
+                }
+                session.load(session.doc().clone());
+            }
+            frame(&ctx, &mut view, &mut session, tool, vec![]);
+            frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                tool,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            let moves = if tool == Tool::SmartPen {
+                vec![
+                    egui::pos2(285.0, 160.0),
+                    end,
+                    egui::pos2(180.0, 230.0),
+                    start,
+                ]
+            } else {
+                vec![end]
+            };
+            for at in moves {
+                frame(
+                    &ctx,
+                    &mut view,
+                    &mut session,
+                    tool,
+                    vec![egui::Event::PointerMoved(at)],
+                );
+            }
+            assert!(
+                view.placement.is_some()
+                    || view.frame_creation.is_some()
+                    || view.ink.is_some()
+                    || view.connection.is_some()
+                    || view.has_smart_pen_draft(),
+                "{tool:?}"
+            );
+            let events = match interruption {
+                0 => vec![key_event(egui::Key::Escape)],
+                1 => vec![egui::Event::PointerGone],
+                2 => {
+                    view.overlay_input_blocked = true;
+                    Vec::new()
+                }
+                _ => {
+                    session.load(Document::new());
+                    Vec::new()
+                }
+            };
+            let before = session.doc().clone();
+            let version = session.doc_version();
+            frame(&ctx, &mut view, &mut session, tool, events);
+            view.overlay_input_blocked = false;
+            let release = if tool == Tool::SmartPen { start } else { end };
+            frame(
+                &ctx,
+                &mut view,
+                &mut session,
+                tool,
+                vec![button(release, false)],
+            );
+            assert!(
+                session.doc().elements().iter().eq(before.elements().iter()),
+                "{tool:?} interruption={interruption}"
+            );
+            assert_eq!(session.doc_version(), version);
+            assert!(!session.history().can_undo());
+        }
+    }
+}
+
+#[test]
+fn query_index_matches_full_scan_after_reopening_a_bound_and_clipped_document()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_engine::{MarqueeMode, QueryIndex, ShapeHitMode};
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Diamond, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 475.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(a),
+        end: ArrowEndpoint::Bound(b),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    session.execute(Command::AddFrame {
+        bounds: Rect::new(90.0, 80.0, 625.0, 178.0),
+    });
+    let frame = session.selection().ids()[0];
+    let old = QueryIndex::build(&session).ok_or("old index unavailable")?;
+    let file = std::env::temp_dir().join(format!("b3-query-roundtrip-{}.lto", std::process::id()));
+    lineto_io::save(&file, session.doc())?;
+    let loaded = lineto_io::open(&file)?;
+    std::fs::remove_file(file)?;
+    session.load(loaded);
+    assert!(!old.is_current(&session));
+    let rebuilt = QueryIndex::build(&session).ok_or("reopened index unavailable")?;
+    let t = HitTolerance::default();
+    let point = Point::new(350.0, 132.0);
+    assert_eq!(
+        rebuilt.hit_test(&session, point, &t, ShapeHitMode::Bounds),
+        Some(arrow)
+    );
+    assert_eq!(
+        old.hit_test(&session, point, &t, ShapeHitMode::Bounds),
+        Some(arrow)
+    );
+    assert_eq!(
+        session.doc().elements().frame_of(arrow).map(|(id, _)| id),
+        Some(frame)
+    );
+    for area in [
+        Rect::new(100.0, 100.0, 112.0, 112.0),
+        Rect::new(345.0, 125.0, 365.0, 140.0),
+        Rect::new(80.0, 70.0, 630.0, 185.0),
+    ] {
+        let scan = lineto_engine::elements_in_marquee_with_mode(
+            session.doc(),
+            area,
+            MarqueeMode::Geometry,
+        );
+        assert_eq!(
+            rebuilt.elements_in_marquee_with_mode(&session, area, MarqueeMode::Geometry),
+            scan
+        );
+        assert_eq!(
+            old.elements_in_marquee_with_mode(&session, area, MarqueeMode::Geometry),
+            scan
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -5321,10 +5635,7 @@ fn formal_scene_svg_excludes_interaction_layers() -> Result<(), Box<dyn std::err
             ..Style::default()
         },
     ));
-    view.ink = Some(InkGesture::Pen {
-        points: points.clone(),
-        style: ink.clone(),
-    });
+    view.ink = PenGesture::begin(&session, points[0], ink.clone()).map(InkGesture::Pen);
     let mut laser = ink;
     laser.brush.kind = BrushKind::Laser;
     view.laser.push_back(LaserTrail {

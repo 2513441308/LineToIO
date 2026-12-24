@@ -171,10 +171,26 @@ pub(crate) fn hit_candidates<'a>(
     None
 }
 
-/// Marquee selection with the desktop's existing bounds policy: frames must be
-/// contained, other visible bounds must touch or intersect the rectangle.
-/// Locked objects remain selectable. Results are in bottom-to-top draw order.
+/// Frames still require full containment in either mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarqueeMode {
+    #[default]
+    Bounds,
+    /// Shape silhouettes, routed arrow centerlines and sampled stroke footprints.
+    /// Text, image and webpage cards retain their rectangular hit areas.
+    Geometry,
+}
+
+/// Desktop-compatible marquee selection, in bottom-to-top draw order.
 pub fn elements_in_marquee(doc: &Document, area: Rect) -> Vec<ElementId> {
+    elements_in_marquee_with_mode(doc, area, MarqueeMode::Bounds)
+}
+
+pub fn elements_in_marquee_with_mode(
+    doc: &Document,
+    area: Rect,
+    mode: MarqueeMode,
+) -> Vec<ElementId> {
     let elements = doc.elements();
     let clips = elements.frame_clips();
     marquee_candidates(
@@ -182,6 +198,7 @@ pub fn elements_in_marquee(doc: &Document, area: Rect) -> Vec<ElementId> {
         elements.iter(),
         |id| clips.get(&id).copied(),
         area,
+        mode,
     )
 }
 
@@ -190,23 +207,118 @@ pub(crate) fn marquee_candidates<'a>(
     candidates: impl IntoIterator<Item = &'a Element>,
     clip_of: impl Fn(ElementId) -> Option<Rect>,
     area: Rect,
+    mode: MarqueeMode,
 ) -> Vec<ElementId> {
+    if mode == MarqueeMode::Geometry
+        && (!(area.min_x <= area.max_x && area.min_y <= area.max_y)
+            || ![area.min_x, area.min_y, area.max_x, area.max_y]
+                .into_iter()
+                .all(f64::is_finite))
+    {
+        return Vec::new();
+    }
     candidates
         .into_iter()
         .filter_map(|element| {
-            let bounds = elements.content_bounds(element)?;
-            let bounds = match clip_of(element.id) {
-                Some(clip) => bounds.intersection(clip)?,
-                None => bounds,
-            };
-            let hit = if matches!(element.kind, ElementKind::Frame { .. }) {
-                area.contains_rect(bounds)
+            let clip = clip_of(element.id);
+            let hit = if mode == MarqueeMode::Bounds
+                || matches!(element.kind, ElementKind::Frame { .. })
+            {
+                let bounds = elements.content_bounds(element)?;
+                let bounds = match clip {
+                    Some(clip) => bounds.intersection(clip)?,
+                    None => bounds,
+                };
+                if matches!(element.kind, ElementKind::Frame { .. }) {
+                    area.contains_rect(bounds)
+                } else {
+                    area.intersects(bounds)
+                }
             } else {
-                area.intersects(bounds)
+                let area = match clip {
+                    Some(clip) => area.intersection(clip)?,
+                    None => area,
+                };
+                if area.min_x > area.max_x || area.min_y > area.max_y {
+                    return None;
+                }
+                geometry_intersects(elements, element, area)
             };
             hit.then_some(element.id)
         })
         .collect()
+}
+
+fn geometry_intersects(elements: &ElementStore, element: &Element, area: Rect) -> bool {
+    match &element.kind {
+        ElementKind::Shape { kind, bounds, .. } => {
+            // All current shapes are symmetric and monotone away from each
+            // center axis. Clamping the center minimizes both absolute offsets.
+            let center = Point::new(
+                bounds.min_x * 0.5 + bounds.max_x * 0.5,
+                bounds.min_y * 0.5 + bounds.max_y * 0.5,
+            );
+            let nearest = Point::new(
+                center.x.clamp(area.min_x, area.max_x),
+                center.y.clamp(area.min_y, area.max_y),
+            );
+            lineto_doc::outline_proximity(
+                *kind,
+                *bounds,
+                f64::from(element.style.corner_radius),
+                nearest,
+            )
+            .is_some_and(|hit| hit.inside)
+        }
+        ElementKind::Arrow { start, end, .. } => elements
+            .arrow_route_for(element.id, *start, *end)
+            .is_some_and(|route| {
+                route
+                    .windows(2)
+                    .any(|p| Segment::new(p[0], p[1]).clip_to_rect(area).is_some())
+            }),
+        ElementKind::Stroke { points } => stroke_intersects(points, &element.style, area),
+        _ => area.intersects(element.bounds()),
+    }
+}
+
+fn stroke_intersects(points: &[Point], style: &Style, area: Rect) -> bool {
+    let corners = [
+        Point::new(area.min_x, area.min_y),
+        Point::new(area.max_x, area.min_y),
+        Point::new(area.max_x, area.max_y),
+        Point::new(area.min_x, area.max_y),
+    ];
+    if lineto_doc::stroke_closed(points, style)
+        && style.fill[3] > 0
+        && (corners
+            .into_iter()
+            .any(|p| lineto_geom::polygon_contains(points, p))
+            || points
+                .iter()
+                .copied()
+                .zip(points.iter().copied().cycle().skip(1))
+                .any(|(a, b)| Segment::new(a, b).clip_to_rect(area).is_some()))
+    {
+        return true;
+    }
+    let mut previous = None;
+    let mut hit = false;
+    lineto_doc::stroke_samples(points, style.brush, |point, pressure| {
+        let (last, old) = previous.unwrap_or((point, pressure));
+        previous = Some((point, pressure));
+        if hit {
+            return;
+        }
+        let segment = Segment::new(last, point);
+        let radius = f64::from(style.stroke_width * pressure.max(old)) * 0.5;
+        hit = segment.clip_to_rect(area).is_some()
+            || (0..4).any(|i| {
+                segment.distance_to_segment(Segment::new(corners[i], corners[(i + 1) % 4]))
+                    <= radius
+            });
+    });
+    hit
 }
 
 /// 扫过一段线段的未锁定笔迹编号，按绘制顺序返回；已命中的编号由调用方去重。
@@ -365,6 +477,67 @@ mod tests {
             Some(frame)
         );
         assert_eq!(hit_test(&doc, Point::new(50.0, -12.0), &tolerance), None);
+    }
+
+    #[test]
+    fn geometry_marquee_rejects_empty_corners_and_respects_clips_and_ink_width() {
+        let mut doc = Document::new();
+        let shape = add_shape(&mut doc, Rect::new(0.0, 0.0, 100.0, 100.0));
+        if let Some(Element {
+            kind: ElementKind::Shape { kind, .. },
+            ..
+        }) = doc.elements_mut().get_mut(shape)
+        {
+            *kind = ShapeKind::Diamond;
+        }
+        let frame = doc.alloc_id();
+        doc.add(Element {
+            id: frame,
+            name: String::new(),
+            kind: ElementKind::Frame {
+                bounds: Rect::new(0.0, 0.0, 55.0, 100.0),
+                members: vec![shape],
+            },
+            style: Style::default(),
+            locked: false,
+            z: 0,
+        });
+        let arrow = doc.alloc_id();
+        doc.add(Element {
+            id: arrow,
+            name: String::new(),
+            kind: ElementKind::Arrow {
+                start: lineto_doc::ArrowEndpoint::Free(Point::new(200.0, 0.0)),
+                end: lineto_doc::ArrowEndpoint::Free(Point::new(300.0, 100.0)),
+                label: String::new(),
+            },
+            style: Style::default(),
+            locked: false,
+            z: 0,
+        });
+        let stroke = add_stroke(
+            &mut doc,
+            vec![Point::new(400.0, 45.0), Point::new(500.0, 45.0)],
+            false,
+        );
+        doc.elements_mut()
+            .get_mut(stroke)
+            .expect("stroke")
+            .style
+            .stroke_width = 20.0;
+        let exact = |area| elements_in_marquee_with_mode(&doc, area, MarqueeMode::Geometry);
+        let empty_corner = Rect::new(3.0, 3.0, 12.0, 12.0);
+        assert_eq!(elements_in_marquee(&doc, empty_corner), vec![shape]);
+        assert!(exact(empty_corner).is_empty());
+        assert_eq!(exact(Rect::new(45.0, 45.0, 50.0, 55.0)), vec![shape]);
+        assert!(exact(Rect::new(56.0, 45.0, 62.0, 55.0)).is_empty());
+        let empty_route_bounds = Rect::new(208.0, 82.0, 218.0, 90.0);
+        assert_eq!(elements_in_marquee(&doc, empty_route_bounds), vec![arrow]);
+        assert!(exact(empty_route_bounds).is_empty());
+        assert_eq!(exact(Rect::new(245.0, 45.0, 255.0, 55.0)), vec![arrow]);
+        let ink_edge = Rect::new(433.0, 48.0, 449.0, 49.0);
+        assert!(elements_in_marquee(&doc, ink_edge).is_empty());
+        assert_eq!(exact(ink_edge), vec![stroke]);
     }
 
     #[test]

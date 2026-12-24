@@ -8,7 +8,7 @@ use lineto_doc::{Element, ElementId, ElementKind, ElementStore};
 use lineto_geom::{Point, Rect, Segment};
 use lineto_log::DocVersion;
 
-use crate::{HitTolerance, Session, SessionId, ShapeHitMode};
+use crate::{HitTolerance, MarqueeMode, Session, SessionId, ShapeHitMode};
 
 const CELL_SIZE: f64 = 128.0;
 const MAX_ELEMENT_CELLS: u64 = 64;
@@ -99,8 +99,17 @@ impl QueryIndex {
     }
 
     pub fn elements_in_marquee(&self, session: &Session, area: Rect) -> Vec<ElementId> {
+        self.elements_in_marquee_with_mode(session, area, MarqueeMode::Bounds)
+    }
+
+    pub fn elements_in_marquee_with_mode(
+        &self,
+        session: &Session,
+        area: Rect,
+        mode: MarqueeMode,
+    ) -> Vec<ElementId> {
         let Some(candidates) = self.candidates(session, area) else {
-            return crate::elements_in_marquee(session.doc(), area);
+            return crate::elements_in_marquee_with_mode(session.doc(), area, mode);
         };
         let elements = session.doc().elements();
         crate::hit::marquee_candidates(
@@ -108,6 +117,7 @@ impl QueryIndex {
             by_slot(elements, candidates).map(|(_, e)| e),
             |id| self.clips.get(&id).copied(),
             area,
+            mode,
         )
     }
 
@@ -339,6 +349,10 @@ mod tests {
                 index.elements_in_marquee(session, area),
                 crate::elements_in_marquee(doc, area),
                 "area={area:?}"
+            );
+            assert_eq!(
+                index.elements_in_marquee_with_mode(session, area, MarqueeMode::Geometry),
+                crate::elements_in_marquee_with_mode(doc, area, MarqueeMode::Geometry)
             );
             let sweep = Segment::new(
                 Point::new(point.x - 8.0, point.y - 20.0),

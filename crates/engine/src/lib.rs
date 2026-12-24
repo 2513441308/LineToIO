@@ -11,27 +11,36 @@
 mod arrow_edit;
 mod changes;
 mod command;
+mod connect;
+mod gesture;
 mod history;
 mod hit;
+mod ink;
 mod marquee;
 pub mod mermaid;
+mod placement;
 mod query_index;
 mod resize;
 mod session;
 mod shape_drag;
+mod smart_pen;
 mod snap;
 
 pub use arrow_edit::{ArrowEditGesture, ArrowEditTarget, ArrowEndpointMode, arrow_endpoint_at};
 pub use changes::{ChangeSet, SessionId};
 pub use command::Command;
+pub use connect::{ConnectionGesture, ConnectionPreview, shared_arrow_start};
 pub use history::History;
 pub use hit::{
-    HitTolerance, ShapeHitMode, elements_in_marquee, hit_test, hit_test_with_shape_mode,
-    strokes_in_sweep,
+    HitTolerance, MarqueeMode, ShapeHitMode, elements_in_marquee, elements_in_marquee_with_mode,
+    hit_test, hit_test_with_shape_mode, strokes_in_sweep,
 };
+pub use ink::{EraserGesture, PenGesture};
 pub use marquee::MarqueeGesture;
+pub use placement::{PlacementGesture, PlacementKind};
 pub use query_index::QueryIndex;
 pub use resize::ResizeGesture;
 pub use session::{CommandOutcome, Selection, Session};
 pub use shape_drag::ShapeDragGesture;
+pub use smart_pen::{SmartPenCandidate, SmartPenGesture};
 pub use snap::snap_shape_at;

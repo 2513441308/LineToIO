@@ -38,10 +38,14 @@ impl MarqueeGesture {
 
     /// Returns false when the gesture does not belong to the current snapshot.
     pub fn finish(self, session: &mut Session) -> bool {
+        self.finish_with_mode(session, crate::MarqueeMode::Bounds)
+    }
+
+    pub fn finish_with_mode(self, session: &mut Session, mode: crate::MarqueeMode) -> bool {
         if self.session != session.id() || self.version != session.doc_version() {
             return false;
         }
-        let hits = crate::elements_in_marquee(session.doc(), self.rect());
+        let hits = crate::elements_in_marquee_with_mode(session.doc(), self.rect(), mode);
         session.selection_mut().set(hits);
         true
     }

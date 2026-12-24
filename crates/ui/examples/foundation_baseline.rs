@@ -2,12 +2,12 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lineto_doc::{Document, Element, ElementId, ElementKind, ShapeKind, Style};
+use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, ShapeKind, Style};
 use lineto_engine::{
     Command, CommandOutcome, HitTolerance, QueryIndex, Session, ShapeHitMode, elements_in_marquee,
-    hit_test, snap_shape_at,
+    hit_test, snap_shape_at, strokes_in_sweep,
 };
-use lineto_geom::{Point, Rect};
+use lineto_geom::{Point, Rect, Segment};
 
 const SIZES: [usize; 3] = [1_000, 10_000, 50_000];
 const COLS: usize = 250;
@@ -57,81 +57,201 @@ fn report(size: usize, op: &str, mut samples: Vec<Duration>, bytes: Option<u64>)
     );
 }
 
-fn run_index_comparison(size: usize, session: &Session) -> Result<(), &'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryFixture {
+    Sparse,
+    Dense,
+    Long,
+}
+
+impl QueryFixture {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sparse => "sparse",
+            Self::Dense => "dense",
+            Self::Long => "long",
+        }
+    }
+
+    fn document(self, size: usize) -> Document {
+        if self == Self::Sparse {
+            return fixture(size);
+        }
+        let mut doc = Document::new();
+        for i in 0..size {
+            let at = origin(i);
+            let kind = match self {
+                Self::Long if i % 8 == 7 => ElementKind::Arrow {
+                    start: ArrowEndpoint::Bound(ElementId(i as u64 - 2)),
+                    end: ArrowEndpoint::Free(Point::new(at.x - 15_000.0, at.y + 74.0)),
+                    label: String::new(),
+                },
+                Self::Long if i % 8 == 6 => ElementKind::Stroke {
+                    points: (0..40)
+                        .map(|n| Point::new(at.x - f64::from(n) * 27.0, at.y + f64::from(n % 5)))
+                        .collect(),
+                },
+                _ => {
+                    let x = if self == Self::Dense {
+                        ((i / 4) % 4) as f64 * 10.0
+                    } else {
+                        at.x
+                    };
+                    let y = if self == Self::Dense {
+                        (i % 4) as f64 * 8.0
+                    } else {
+                        at.y
+                    };
+                    ElementKind::Shape {
+                        kind: ShapeKind::Rect,
+                        bounds: Rect::new(x, y, x + 80.0, y + 60.0),
+                        text: String::new(),
+                        text_runs: Vec::new(),
+                    }
+                }
+            };
+            let id = doc.alloc_id();
+            doc.add(Element {
+                id,
+                name: String::new(),
+                kind,
+                style: Style::default(),
+                locked: false,
+                z: i as u32,
+            });
+        }
+        doc
+    }
+
+    fn sample(self, i: usize) -> Point {
+        let at = origin(i);
+        match self {
+            Self::Sparse => Point::new(at.x + 40.0, at.y + 30.0),
+            Self::Dense => Point::new((i % 250) as f64 * 0.5, (i % 180) as f64 * 0.5),
+            Self::Long => Point::new(
+                at.x + (i % 4) as f64 * 20.0 + 20.0,
+                at.y + (i % 5) as f64 * 15.0,
+            ),
+        }
+    }
+}
+
+fn run_index_comparison(size: usize, workload: QueryFixture) -> Result<(), &'static str> {
+    let mut session = Session::new();
+    session.load(workload.document(size));
     let tolerance = HitTolerance::default();
+    let report =
+        |name: &str, times| report(size, &format!("{}_{name}", workload.label()), times, None);
     let mut builds = Vec::new();
     for _ in 0..9 {
         let now = Instant::now();
-        let index = QueryIndex::build(black_box(session))
-            .ok_or("rectangle fixture exceeds index budget")?;
+        let index = QueryIndex::build(black_box(&session)).ok_or("fixture exceeds index budget")?;
         builds.push(now.elapsed());
         black_box(index);
     }
-    report(size, "index_build", builds, None);
-    let index = QueryIndex::build(session).ok_or("index unavailable")?;
-    let mut hit_full = Vec::new();
-    let mut hit_indexed = Vec::new();
-    let mut snap_full = Vec::new();
-    let mut snap_indexed = Vec::new();
-    let mut marquee_full = Vec::new();
-    let mut marquee_indexed = Vec::new();
+    report("index_build", builds);
+    let index = QueryIndex::build(&session).ok_or("index unavailable")?;
+    let mut indexed_times: [Vec<Duration>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut full_times = indexed_times.clone();
     for sample in 0..QUERY_COUNT {
         let i = sample * 499 % size;
-        let at = origin(i);
-        let center = Point::new(at.x + 40.0, at.y + 30.0);
-        let area = Rect::new(at.x - 105.0, at.y - 105.0, at.x + 105.0, at.y + 105.0);
-        let expected = Some(ElementId(i as u64 + 1));
-        let mut pair = |indexed| {
+        let center = workload.sample(i);
+        let area = Rect::new(
+            center.x - 65.0,
+            center.y - 65.0,
+            center.x + 65.0,
+            center.y + 65.0,
+        );
+        let sweep = Segment::new(
+            Point::new(center.x - 55.0, center.y - 15.0),
+            Point::new(center.x + 55.0, center.y + 15.0),
+        );
+        let timed = |start: Instant| start.elapsed();
+        let mut run = |indexed| {
             let now = Instant::now();
             let hit = if indexed {
-                index.hit_test(session, black_box(center), &tolerance, ShapeHitMode::Bounds)
+                index.hit_test(
+                    &session,
+                    black_box(center),
+                    &tolerance,
+                    ShapeHitMode::Bounds,
+                )
             } else {
                 hit_test(black_box(session.doc()), black_box(center), &tolerance)
             };
-            let hit_time = now.elapsed();
+            let hit_time = timed(now);
             let now = Instant::now();
             let snap = if indexed {
-                index.snap_shape_at(session, black_box(center), HIT_TOLERANCE)
+                index.snap_shape_at(&session, black_box(center), HIT_TOLERANCE)
             } else {
                 snap_shape_at(black_box(session.doc()), black_box(center), HIT_TOLERANCE)
             };
-            let snap_time = now.elapsed();
+            let snap_time = timed(now);
             let now = Instant::now();
             let marquee = if indexed {
-                index.elements_in_marquee(session, black_box(area))
+                index.elements_in_marquee(&session, black_box(area))
             } else {
                 elements_in_marquee(black_box(session.doc()), black_box(area))
             };
-            let marquee_time = now.elapsed();
-            assert_eq!(hit, expected);
-            assert_eq!(snap, expected);
-            assert!(marquee.contains(&ElementId(i as u64 + 1)));
-            if indexed {
-                hit_indexed.push(hit_time);
-                snap_indexed.push(snap_time);
-                marquee_indexed.push(marquee_time);
+            let marquee_time = timed(now);
+            let now = Instant::now();
+            let erase = if indexed {
+                index.strokes_in_sweep(&session, black_box(sweep), 4.0, |_| false)
             } else {
-                hit_full.push(hit_time);
-                snap_full.push(snap_time);
-                marquee_full.push(marquee_time);
+                strokes_in_sweep(black_box(session.doc()), black_box(sweep), 4.0, |_| false)
+            };
+            let times = [hit_time, snap_time, marquee_time, timed(now)];
+            let target = if indexed {
+                &mut indexed_times
+            } else {
+                &mut full_times
+            };
+            for (samples, time) in target.iter_mut().zip(times) {
+                samples.push(time);
             }
-            marquee
+            (hit, snap, marquee, erase)
         };
         let first = sample % 2 == 0;
-        let a = pair(first);
-        let b = pair(!first);
-        assert_eq!(a, b);
+        let results = run(first);
+        assert_eq!(results, run(!first));
+        if workload == QueryFixture::Sparse {
+            let id = ElementId(i as u64 + 1);
+            assert_eq!((results.0, results.1), (Some(id), Some(id)));
+            assert!(results.2.contains(&id));
+        }
     }
-    for (label, samples) in [
-        ("hit_full", hit_full),
-        ("hit_indexed", hit_indexed),
-        ("snap_full", snap_full),
-        ("snap_indexed", snap_indexed),
-        ("marquee_full", marquee_full),
-        ("marquee_indexed", marquee_indexed),
-    ] {
-        report(size, label, samples, None);
+    for ((label, full), indexed) in ["hit", "snap", "marquee", "erase"]
+        .into_iter()
+        .zip(full_times)
+        .zip(indexed_times)
+    {
+        report(&format!("{label}_full"), full);
+        report(&format!("{label}_indexed"), indexed);
     }
+    let mut rebuilds = Vec::new();
+    for _ in 0..9 {
+        let outcome = session.execute(Command::Translate {
+            ids: vec![ElementId(5)],
+            dx: 1.0,
+            dy: 1.0,
+        });
+        assert!(matches!(outcome, CommandOutcome::Applied { .. }));
+        assert!(!index.is_current(&session));
+        let point = workload.sample(4);
+        let full = hit_test(session.doc(), point, &tolerance);
+        assert_eq!(
+            index.hit_test(&session, point, &tolerance, ShapeHitMode::Bounds),
+            full
+        );
+        let now = Instant::now();
+        let rebuilt = QueryIndex::build(black_box(&session)).ok_or("rebuild unavailable")?;
+        rebuilds.push(now.elapsed());
+        assert_eq!(
+            rebuilt.hit_test(&session, point, &tolerance, ShapeHitMode::Bounds),
+            full
+        );
+    }
+    report("index_rebuild", rebuilds);
     Ok(())
 }
 
@@ -230,9 +350,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().any(|arg| arg == "--query-index") {
         println!("elements,operation,samples,p50_us,p95_us,file_bytes");
         for size in SIZES {
-            let mut session = Session::new();
-            session.load(fixture(size));
-            run_index_comparison(size, &session)?;
+            for workload in [
+                QueryFixture::Sparse,
+                QueryFixture::Dense,
+                QueryFixture::Long,
+            ] {
+                run_index_comparison(size, workload)?;
+            }
         }
         return Ok(());
     }
