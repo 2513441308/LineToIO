@@ -107,3 +107,145 @@ fn toolbar_hub_stays_round_and_centered_when_retracting_and_reopening() {
     (0..35).for_each(|_| reopened = frame(&mut app, vec![]));
     assert_eq!(reopened, expanded);
 }
+
+#[test]
+fn toolbar_new_tools_fit_or_scroll_independently_and_stay_clickable() -> Result<(), &'static str> {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let extra = ToolSlot::Button(Tool::Frame, ToolbarIcon::Menu, "测试工具");
+    let mut left = LEFT_TOOLS.to_vec();
+    let mut right = RIGHT_TOOLS.to_vec();
+    left.push(extra);
+    right.push(extra);
+    let mut time = 0.0;
+    let mut frame = |app: &mut LineToIoApp, width, slots, events| {
+        time += 1.0 / 30.0;
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0));
+        let (mut rail, mut hub, mut menu) = (Rect::NOTHING, Rect::NOTHING, Rect::NOTHING);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |_| {
+                menu = app.menu_button(&ctx, screen);
+                (rail, hub) = app.top_toolbar_with_tools(&ctx, screen, menu, slots);
+            },
+        );
+        assert_eq!(hub.center().x, screen.center().x);
+        if rail.is_positive() {
+            assert!(screen.contains_rect(rail) && rail.left() > menu.right());
+        }
+        let mut extras = [None; 2];
+        let mut arrow = None;
+        for item in &output.shapes {
+            if let egui::Shape::LineSegment { points: [a, b], .. } = &item.shape {
+                let point = a.lerp(*b, 0.5);
+                if !item.clip_rect.contains(point)
+                    || (point.y - hub.center().y).abs() > 0.1
+                    || hub.contains(point)
+                    || menu.contains(point)
+                {
+                    continue;
+                }
+                let length = b.x - a.x;
+                if (length - 16.0).abs() < 0.1 {
+                    extras[usize::from(point.x > hub.center().x)] = Some(point);
+                }
+                if (length - 21.0).abs() < 0.1 {
+                    arrow = Some(point);
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        (rail, hub, extras, arrow)
+    };
+    let tools = [left.as_slice(), right.as_slice()];
+    let (base, ..) = frame(&mut app, 1100.0, [LEFT_TOOLS, RIGHT_TOOLS], vec![]);
+    let (wide, _, wide_icons, _) = frame(&mut app, 1100.0, tools, vec![]);
+    assert_eq!(base.left() - wide.left(), TOOL_BUTTON_SIZE + TOOL_GAP);
+    assert_eq!(wide.right() - base.right(), TOOL_BUTTON_SIZE + TOOL_GAP);
+    assert!(wide_icons.iter().all(Option::is_some));
+    assert_eq!(frame(&mut app, 1100.0, tools, vec![]).2, wide_icons);
+
+    // 640 是桌面最小宽度。进一步缩小测试区域，覆盖两侧同时溢出的情况。
+    let at_minimum = frame(&mut app, 640.0, tools, vec![]);
+    for _ in 0..40 {
+        frame(&mut app, 640.0, tools, vec![]);
+    }
+    let at_minimum_later = frame(&mut app, 640.0, tools, vec![]);
+    assert!(at_minimum.2[0].is_none() && at_minimum_later.2[0].is_some());
+    assert!(at_minimum.2[1].is_some());
+    assert_eq!(at_minimum.2[1], at_minimum_later.2[1]);
+
+    frame(&mut app, 1100.0, tools, vec![]);
+    for _ in 0..54 {
+        frame(&mut app, 480.0, tools, vec![]);
+    }
+    let (_, hub, before, _) = frame(&mut app, 480.0, tools, vec![]);
+    let (_, _, after, arrow) = frame(&mut app, 480.0, tools, vec![]);
+    for (before, after) in before.into_iter().zip(after) {
+        let (before, after) = before.zip(after).ok_or("滚动时新增工具应进入可视区")?;
+        assert!(after.x > before.x, "溢出的工具从左向右移动");
+    }
+    let pointer = |pos, button, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let primary = egui::PointerButton::Primary;
+    let secondary = egui::PointerButton::Secondary;
+    let arrow = arrow.ok_or("滚动中的箭头应位于可视区")?;
+    let (_, _, paused, _) = frame(
+        &mut app,
+        480.0,
+        tools,
+        vec![egui::Event::PointerMoved(arrow)],
+    );
+    let (_, _, next, _) = frame(&mut app, 480.0, tools, vec![]);
+    assert_eq!(paused[1], next[1], "悬停中的右翼暂停");
+    let (before, after) = paused[0].zip(next[0]).ok_or("左翼的新增工具应仍在可视区")?;
+    assert!(after.x > before.x, "左翼继续移动");
+    for pressed in [true, false] {
+        frame(&mut app, 480.0, tools, pointer(arrow, secondary, pressed));
+    }
+    assert!(
+        egui::Popup::is_any_open(&ctx),
+        "滚动中的箭头仍可打开右键菜单"
+    );
+    let open = frame(&mut app, 480.0, tools, vec![egui::Event::PointerGone]);
+    assert_eq!(open.2[1], paused[1], "移入弹出菜单时工具保持位置");
+    egui::Popup::close_all(&ctx);
+
+    let hit = hub.center() - vec2(0.0, 32.0);
+    for pressed in [true, false] {
+        frame(&mut app, 480.0, tools, pointer(hit, primary, pressed));
+    }
+    for _ in 0..15 {
+        frame(&mut app, 480.0, tools, vec![]);
+    }
+    assert!(!app.toolbar_expanded);
+    assert_eq!(frame(&mut app, 480.0, tools, vec![]).0, Rect::NOTHING);
+    for pressed in [true, false] {
+        frame(&mut app, 480.0, tools, pointer(hit, primary, pressed));
+    }
+    for _ in 0..15 {
+        frame(&mut app, 480.0, tools, vec![]);
+    }
+    assert!(app.toolbar_expanded);
+    let tool_pos = frame(&mut app, 480.0, tools, vec![]).2[1].ok_or("展开后应能找到新增工具")?;
+    for pressed in [true, false] {
+        frame(&mut app, 480.0, tools, pointer(tool_pos, primary, pressed));
+    }
+    assert_eq!(app.toolbar.active, Tool::Frame);
+    assert_eq!(frame(&mut app, 1100.0, tools, vec![]).2, wide_icons);
+    Ok(())
+}

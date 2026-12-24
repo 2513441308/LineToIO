@@ -563,121 +563,6 @@ impl LineToIoApp {
         crate::ui_style::frame().inner_margin(egui::Margin::same(margin))
     }
 
-    fn left_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
-        let locked = self.selection_is_locked();
-        let lock = ui.add_enabled_ui(
-            self.toolbar.is_select() && Action::ToggleLock.enabled(&self.session, false),
-            |ui| {
-                tool_button(
-                    ui,
-                    theme,
-                    ToolbarIcon::Lock(locked),
-                    if locked {
-                        "解锁所选对象"
-                    } else {
-                        "锁定所选对象"
-                    },
-                    locked,
-                    None,
-                )
-            },
-        );
-        if lock.inner.clicked() {
-            self.execute_action(ctx, Action::ToggleLock);
-        }
-        ui.add(egui::Separator::default().spacing(top_toolbar::LOCK_SEPARATOR));
-        if tool_button(
-            ui,
-            theme,
-            ToolbarIcon::Select,
-            "选择",
-            matches!(self.toolbar.active, Tool::Select),
-            Tool::Select.shortcut_text(&self.preferences.tool_keys),
-        )
-        .clicked()
-        {
-            self.toolbar.active = Tool::Select;
-        }
-        ui.add(egui::Separator::default().spacing(top_toolbar::SHAPE_SEPARATOR));
-        // 每类形状占一个槽位；左键只选当前变体，右键展开变体菜单。
-        for group in ShapeGroup::ALL {
-            let kind = self.shape_variants.get(group);
-            let label = shape_label(kind);
-            let active = matches!(self.toolbar.active, Tool::Place(k) if k == kind);
-            let response = tool_button(
-                ui,
-                theme,
-                ToolbarIcon::Shape(kind),
-                label,
-                active,
-                Tool::Place(kind).shortcut_text(&self.preferences.tool_keys),
-            );
-            shape_variant_menu(
-                &response,
-                group,
-                &mut self.shape_variants,
-                &mut self.toolbar,
-            );
-        }
-    }
-
-    fn right_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
-        let connect_active = matches!(self.toolbar.active, Tool::Connect);
-        let connect = tool_button(
-            ui,
-            theme,
-            ToolbarIcon::Arrow(self.toolbar.arrow_head),
-            "箭头",
-            connect_active,
-            Tool::Connect.shortcut_text(&self.preferences.tool_keys),
-        );
-        if connect.clicked() {
-            self.toolbar.active = Tool::Connect;
-        }
-        if let Some(head) = arrow_variant_menu(&connect, &mut self.toolbar) {
-            let mut style = self.tool_styles.get(Tool::Connect);
-            style.arrow_head = head;
-            self.tool_styles.set(Tool::Connect, style);
-        }
-        if tool_button(
-            ui,
-            theme,
-            ToolbarIcon::Text,
-            "文字",
-            matches!(self.toolbar.active, Tool::Text),
-            Tool::Text.shortcut_text(&self.preferences.tool_keys),
-        )
-        .clicked()
-        {
-            self.toolbar.active = Tool::Text;
-        }
-        for (tool, icon, label) in [
-            (
-                self.pen_variant,
-                pen_icon(self.pen_variant),
-                self.pen_variant.pen_label(),
-            ),
-            (Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
-        ] {
-            let response = tool_button(
-                ui,
-                theme,
-                icon,
-                label,
-                self.toolbar.active == tool,
-                tool.shortcut_text(&self.preferences.tool_keys),
-            );
-            let variant = if matches!(tool, Tool::Pen | Tool::SmartPen) {
-                pen_variant_menu(&response, self.pen_variant)
-            } else {
-                None
-            };
-            if let Some(chosen) = variant.or_else(|| response.clicked().then_some(tool)) {
-                self.execute_action(ctx, Action::Tool(chosen));
-            }
-        }
-    }
-
     /// 左上角菜单按钮。
     fn menu_button(&mut self, ctx: &egui::Context, screen: Rect) -> Rect {
         let theme = self.theme;
@@ -1436,8 +1321,7 @@ impl LineToIoApp {
         let screen = ui.max_rect();
         let background = self.color(self.theme.palette.background);
 
-        let (tools, tools_hub) = self.top_toolbar(&ctx, screen);
-        let menu = self.menu_button(&ctx, screen);
+        let (tools, tools_hub, menu) = self.top_toolbar(&ctx, screen);
         let zoom = self.zoom_pill(&ctx, screen);
         let history = self.history_controls(&ctx, screen, zoom.right() + self.theme.spacing.sm);
         let mut controls = crate::ui_style::WorkspaceControls {
