@@ -130,6 +130,16 @@ impl Store {
     }
 
     fn checkpoint_at(&self, id: RecoveryId, doc: &Document, now: SystemTime) -> Result<(), Error> {
+        self.checkpoint_before_publish(id, doc, now, || Ok(()))
+    }
+
+    fn checkpoint_before_publish(
+        &self,
+        id: RecoveryId,
+        doc: &Document,
+        now: SystemTime,
+        before_publish: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (_lock, directory) = self.lock()?;
         let listing = scan(&directory, now)?;
         let prefix = id.prefix();
@@ -144,8 +154,9 @@ impl Store {
             Ok(())
         })();
         drop(file);
-        let result =
-            result.and_then(|()| fs::hard_link(&temporary, &final_path).map_err(Error::from));
+        let result = result
+            .and_then(|()| before_publish())
+            .and_then(|()| fs::hard_link(&temporary, &final_path).map_err(Error::from));
         let _ = fs::remove_file(temporary);
         result?;
         // Do not prune any good point until its replacement has been published.
@@ -303,6 +314,67 @@ fn invalid(message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_recovery_write_keeps_last_complete_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_DIR: &str = "LINETO_TEST_CHECKPOINT_CHILD";
+        let id = RecoveryId(0, 0, 1);
+        if let Some(root) = std::env::var_os(CHILD_DIR) {
+            let root = PathBuf::from(root);
+            let store = Store::new(root.join("recovery"));
+            let mut doc = Document::new();
+            let mut settings = doc.settings();
+            settings.background = Some([42, 0, 0, 255]);
+            doc.set_settings(settings).map_err(|_| "fixture settings")?;
+            store.checkpoint_before_publish(id, &doc, SystemTime::now(), || {
+                fs::write(root.join("staged"), b"staged and synced")?;
+                std::thread::sleep(Duration::from_secs(30));
+                Err(invalid("test parent did not stop child"))
+            })?;
+            return Err("interrupted child reached end".into());
+        }
+
+        let root =
+            std::env::temp_dir().join(format!("lineto-recovery-crash-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let directory = root.join("recovery");
+        let store = Store::new(directory.clone());
+        let old = Document::new();
+        store.checkpoint(id, &old)?;
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "recovery::tests::interrupted_recovery_write_keeps_last_complete_checkpoint",
+            ])
+            .env(CHILD_DIR, &root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let end = std::time::Instant::now() + Duration::from_secs(8);
+        let ready = loop {
+            if root.join("staged").is_file() {
+                break true;
+            }
+            if child.try_wait()?.is_some() || std::time::Instant::now() >= end {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = child.kill();
+        let status = child.wait()?;
+        assert!(
+            ready && !status.success(),
+            "child must be stopped before publication"
+        );
+        let reopened = Store::new(directory);
+        let points = reopened.latest(RecoveryId::new())?;
+        assert_eq!(points.len(), 1);
+        assert_eq!(reopened.preview(&points[0])?.settings(), old.settings());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn recovery_rotation_and_quota_keep_last_successful_points()
