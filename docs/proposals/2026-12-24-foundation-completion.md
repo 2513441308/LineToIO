@@ -233,7 +233,7 @@ python -I scripts/run-desktop.py
 
 - `lineto-render/independent-text` 默认关闭。HarfRust 0.12.0（MIT）、Skrifa 0.44.0、Unicode BiDi 0.3.18、Unicode Segmentation 1.13.3（后三者 MIT OR Apache-2.0）只在显式启用时进入 `lineto-render` 的依赖图；锁文件只新增一个包版本 Unicode BiDi。无 egui、GPU、系统字体扫描或磁盘读取。
 - `text_layout::layout` 消费调用方显式持有的字库字节、字面索引及回退顺序；`FaceId` 在该字库集合内引用实际用到的字面，不写回旧文档的字体标识。返回文档单位行盒、基线、字形坐标、逻辑标量/字节簇、墨迹边界和可取的 OpenType 轮廓。`resolve_text_spans` 保留第一个覆盖 run 优先；可选排版按扩展字素首字符定样式，不拆组合序列。无字面时返回错误；缺请求字族、换字重或覆盖回退均可辨认，某字没有覆盖用 `.notdef`，不枚举系统字库。
-- 定向用例覆盖混排、富文本、标量/字节映射、CRLF、尾部空行、换行、右对齐、最小行高、组合字符、Source Serif 的合字、无覆盖字形、缺字族、双向段落及同一横坐标的双向光标冲突。当前换行用空白、连字符、常见 CJK 标点和字素兜底，不等同完整 UAX #14；字形位置未 hinting，不支持彩色/位图字形渲染、可变轴选择或垂直排版。
+- 定向用例覆盖混排、富文本、标量/字节映射、CRLF、尾部空行、换行、右对齐、最小行高、组合字符、Source Serif 的合字、无覆盖字形、缺字族、双向段落及同一横坐标的双向光标冲突。当前换行用空白、连字符、常见 CJK 标点和字素兜底，不等同完整 UAX #14；`line_slices_match_full_paragraph_reordering` 验证换行时只复制当前行方向数据，仍与整段参考算法一致（含强制 RTL、数字和隔离标记）。字形位置未 hinting，不支持彩色/位图字形渲染、可变轴选择或垂直排版。
 - `fixed_font_backend_comparison_reports_layout_differences` 在两端注入同一份 Inter Regular/Bold、Noto Sans SC Regular；Windows 阿拉伯文对照额外注入本机 Arial Regular，并验证字表覆盖。该次本机 Arial SHA-256 为 `c9b76220a5be42ead4733611e417cd65c5fd8aeaa33eb56576ac378a37d130a1`，不是新增随包字体。67 点混排样本两端均三行，行高 egui `29/29/24`、独立 `29.04/29.04/28.96`；独立布局把 `e` 与组合重音保留在同一逻辑簇，egui 暴露两个字符槽位。阿拉伯文样本宽 `100.81 → 92.75` 点，独立布局按视觉顺序反排 RTL 字簇，数字仍为 `12`，并形成一个跨两标量的阿拉伯合字。记录了逐字形位置和边界；egui 绘制网格边界与无 hinting 的字体轮廓边界不是同一量，不用像素等值判定通过。
 
 ### A9 · 原位编辑

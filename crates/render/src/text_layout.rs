@@ -647,9 +647,8 @@ impl Typesetter<'_> {
                 x: 0.0,
             });
         } else {
-            let (levels, runs) = bidi.visual_runs(bytes.start - paragraph..bytes.end - paragraph);
-            for run in runs {
-                let rtl = levels[run.start].is_rtl();
+            let local = bytes.start - paragraph..bytes.end - paragraph;
+            for (run, rtl) in visual_ranges(bidi, local) {
                 // Keep extended graphemes together even when their internal bidi controls
                 // have a different resolved level. Assign by each grapheme's leading byte.
                 let a = units.partition_point(|u| u.bytes.start < paragraph + run.start);
@@ -805,6 +804,31 @@ impl Typesetter<'_> {
             a = b;
         }
     }
+}
+
+// UAX #9 resolves embedding against the paragraph, then reorders each line. The
+// library clones all levels given to `visual_runs`; supply only this line's slice,
+// retaining the already-resolved context and the original paragraph base level.
+fn visual_ranges(bidi: &ParagraphBidiInfo<'_>, bytes: Range<usize>) -> Vec<(Range<usize>, bool)> {
+    if !bidi.has_rtl() && bidi.paragraph_level.is_ltr() {
+        return vec![(bytes, false)];
+    }
+    let line = ParagraphBidiInfo {
+        text: &bidi.text[bytes.clone()],
+        original_classes: bidi.original_classes[bytes.clone()].to_vec(),
+        levels: bidi.levels[bytes.clone()].to_vec(),
+        paragraph_level: bidi.paragraph_level,
+        is_pure_ltr: false,
+    };
+    let (levels, runs) = line.visual_runs(0..bytes.len());
+    runs.into_iter()
+        .map(|r| {
+            (
+                bytes.start + r.start..bytes.start + r.end,
+                levels[r.start].is_rtl(),
+            )
+        })
+        .collect()
 }
 
 fn font_height(font: &FontRef<'_>, size: f32, ascent: &mut f64, below: &mut f64) {
@@ -1059,6 +1083,42 @@ mod tests {
             [0, 1, 2, 3, 4, 5]
         );
         Ok(())
+    }
+
+    #[test]
+    fn line_slices_match_full_paragraph_reordering() {
+        for text in [
+            "abc def",
+            "A سلام 12 Z",
+            "בא (12) abc  שלום",
+            "A\u{2067}با 12\u{2069} Z",
+        ] {
+            for level in [None, Some(unicode_bidi::Level::rtl())] {
+                let bidi = ParagraphBidiInfo::new(text, level);
+                let edges: Vec<_> = text
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain([text.len()])
+                    .collect();
+                for (i, &a) in edges.iter().enumerate() {
+                    for &b in &edges[i + 1..] {
+                        let (levels, runs) = bidi.visual_runs(a..b);
+                        let expected: Vec<_> = runs
+                            .into_iter()
+                            .map(|r| {
+                                let rtl = levels[r.start].is_rtl();
+                                (r, rtl)
+                            })
+                            .collect();
+                        assert_eq!(
+                            visual_ranges(&bidi, a..b),
+                            expected,
+                            "{text:?} {level:?} {a}..{b}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
