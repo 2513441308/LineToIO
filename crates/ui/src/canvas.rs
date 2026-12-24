@@ -15,10 +15,9 @@ use lineto_render::Scene;
 #[cfg(test)]
 use lineto_render::{DisplayItem, SceneGeometry};
 
+mod asset_placement;
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
-#[path = "canvas/webpage_placement.rs"]
-mod webpage_placement;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -474,26 +473,6 @@ impl CanvasView {
             clip,
             pixels_per_point: ctx.pixels_per_point(),
         })
-    }
-
-    pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
-        self.image_placement = Some(data);
-        self.cancel_placement_until_release = true;
-    }
-
-    fn image_placement_bounds(&self, center: Point, data: &lineto_doc::RasterImage) -> Rect {
-        let [width, height] = data.size().map(f64::from);
-        let scale = (self.viewport_size.0 * 0.55 / width)
-            .min(self.viewport_size.1 * 0.55 / height)
-            .min(self.zoom);
-        let half_width = width * scale / (2.0 * self.zoom);
-        let half_height = height * scale / (2.0 * self.zoom);
-        Rect::new(
-            center.x - half_width,
-            center.y - half_height,
-            center.x + half_width,
-            center.y + half_height,
-        )
     }
 
     fn cancel_drag_drafts_with(&mut self, reason: &'static str) {

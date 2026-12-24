@@ -1,6 +1,44 @@
 use super::*;
 
 impl CanvasView {
+    pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
+        self.image_placement = Some(data);
+        self.cancel_placement_until_release = true;
+    }
+
+    pub(crate) fn image_placement_bounds(
+        &self,
+        center: Point,
+        data: &lineto_doc::RasterImage,
+    ) -> Rect {
+        let [width, height] = data.size().map(f64::from);
+        let scale = (self.viewport_size.0 * 0.55 / width)
+            .min(self.viewport_size.1 * 0.55 / height)
+            .min(self.zoom);
+        let half_width = width * scale / (2.0 * self.zoom);
+        let half_height = height * scale / (2.0 * self.zoom);
+        Rect::new(
+            center.x - half_width,
+            center.y - half_height,
+            center.x + half_width,
+            center.y + half_height,
+        )
+    }
+
+    pub(crate) fn drop_position(&self, position: Pos2) -> Option<Point> {
+        let viewport = self.webpage.viewport?;
+        if self.overlay_input_blocked
+            || self.text_editor.is_open()
+            || !viewport.contains(position)
+            || self.controls.contains(position)
+        {
+            return None;
+        }
+        let offset = position - viewport.min;
+        let (x, y) = self.to_doc(f64::from(offset.x), f64::from(offset.y));
+        Some(Point::new(x, y))
+    }
+
     pub(crate) fn begin_webpage_placement(&mut self) {
         self.webpage.placement = true;
         self.cancel_placement_until_release = true;

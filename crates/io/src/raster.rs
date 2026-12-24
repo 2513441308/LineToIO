@@ -18,7 +18,11 @@ pub fn open(path: &Path) -> Result<Arc<RasterImage>, String> {
     decode(&bytes, None)
 }
 
-pub(crate) fn from_source(source: &str) -> Result<Arc<RasterImage>, String> {
+pub fn from_bytes(bytes: &[u8]) -> Result<Arc<RasterImage>, String> {
+    decode(bytes, None)
+}
+
+pub fn from_source(source: &str) -> Result<Arc<RasterImage>, String> {
     if source.len() > 32 + MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return Err("图像文件超过 16 MiB".into());
     }

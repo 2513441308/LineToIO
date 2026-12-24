@@ -19,6 +19,8 @@ use lineto_theme::Theme;
 use crate::canvas::CanvasView;
 use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar, shape_label};
 use crate::ui_icons::ToolbarIcon;
+#[path = "app/canvas_drop.rs"]
+mod canvas_drop;
 #[path = "export_dialog.rs"]
 mod export_dialog;
 #[path = "main_menu.rs"]
@@ -29,6 +31,7 @@ mod session_bridge;
 mod top_toolbar;
 #[path = "app/web_preview.rs"]
 mod web_preview;
+pub use canvas_drop::{CanvasDrop, DropContent};
 #[path = "workspace_dialogs.rs"]
 mod workspace_dialogs;
 use workspace_dialogs::{Action, Dialog, WorkspaceDialogs};
@@ -92,6 +95,7 @@ pub struct LineToIoApp {
     session: Session,
     session_bridge: Option<session_bridge::SessionBridge>,
     canvas: CanvasView,
+    canvas_drops: canvas_drop::CanvasDrops,
     web_host: Option<Box<dyn crate::WebPreviewHost>>,
     toolbar: Toolbar,
     toolbar_expanded: bool,
@@ -167,6 +171,7 @@ impl LineToIoApp {
             session: Session::new(),
             session_bridge: None,
             canvas,
+            canvas_drops: Default::default(),
             web_host: None,
             toolbar,
             toolbar_expanded: true,
@@ -309,25 +314,10 @@ impl LineToIoApp {
     #[cfg(any(windows, test))]
     fn insert_image_from_path(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         match lineto_io::raster::open(path) {
-            Ok(mut data) => {
-                if let Some(existing) =
-                    self.session
-                        .doc()
-                        .elements()
-                        .iter()
-                        .find_map(|element| match &element.kind {
-                            lineto_doc::ElementKind::Image { data: existing, .. }
-                                if existing.source() == data.source() =>
-                            {
-                                Some(existing.clone())
-                            }
-                            _ => None,
-                        })
-                {
-                    data = existing;
-                }
+            Ok(data) => {
                 self.toolbar.active = Tool::Select;
-                self.canvas.begin_image_placement(data);
+                self.canvas
+                    .begin_image_placement(self.reuse_document_image(data));
             }
             Err(error) => self.notify(ctx.input(|i| i.time), &error),
         }
@@ -1442,21 +1432,7 @@ impl LineToIoApp {
         let before_canvas = self.session.doc_version();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(background))
-            .show(ui, |ui| {
-                self.canvas.trace_arrow_frame(
-                    "canvas-in",
-                    &ctx,
-                    self.toolbar.active,
-                    &self.session,
-                );
-                self.canvas.show(ui, &mut self.session, &mut self.toolbar);
-                self.canvas.trace_arrow_frame(
-                    "canvas-out",
-                    &ctx,
-                    self.toolbar.active,
-                    &self.session,
-                );
-            });
+            .show(ui, |ui| self.show_canvas(ui));
 
         if std::mem::take(&mut self.canvas.rename_frame_requested) {
             self.execute_action(&ctx, Action::RenameFrame);

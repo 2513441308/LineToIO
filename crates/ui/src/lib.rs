@@ -22,7 +22,7 @@ mod ui_icons;
 mod ui_style;
 mod webpage;
 
-pub use app::LineToIoApp;
+pub use app::{CanvasDrop, DropContent, LineToIoApp};
 pub use canvas::CanvasView;
 pub use toolbar::{Tool, Toolbar};
 pub use webpage::{WebPreview, WebPreviewEvent, WebPreviewHost};

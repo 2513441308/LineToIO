@@ -6,6 +6,92 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const URL: &str = "http://example.com/";
 
+const DROP_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 2, 0,
+    0, 0, 18, 22, 241, 77, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 192, 4, 0, 0, 20, 0, 1,
+    125, 254, 30, 238, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn canvas_drop_places_files_image_urls_and_webpages_at_release_point() -> TestResult {
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.set_canvas_drop_receiver(receiver, |url| match url {
+        "https://example.com/image.png" => Ok(DROP_PNG.to_vec()),
+        _ => Err("无法读取测试图片".into()),
+    });
+    let position = egui::pos2(700.0, 450.0);
+    let origin = app.canvas.webpage.viewport.ok_or("缺少画布")?.min;
+    let point = position - origin;
+    let (x, y) = app.canvas.to_doc(f64::from(point.x), f64::from(point.y));
+    let file = app_temp_save_path("canvas-drop").with_extension("png");
+    std::fs::write(&file, DROP_PNG)?;
+    for (content, fallback_url, image) in [
+        (DropContent::File(file.clone()), None, true),
+        (
+            DropContent::ImageUrl("https://example.com/image.png".into()),
+            Some(URL.into()),
+            true,
+        ),
+        (DropContent::Webpage(URL.into()), None, false),
+        (
+            DropContent::ImageUrl("https://example.com/missing.png".into()),
+            Some(URL.into()),
+            false,
+        ),
+    ] {
+        sender.send(CanvasDrop {
+            position,
+            content,
+            fallback_url,
+        })?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.session.doc().is_empty() && std::time::Instant::now() < deadline {
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::PointerMoved(egui::pos2(800.0, 520.0))],
+            )
+            .drop_without_applying_deltas();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let [id] = app.session.selection().ids() else {
+            return Err("拖入后应选中一个对象".into());
+        };
+        let element = app
+            .session
+            .doc()
+            .elements()
+            .get(*id)
+            .ok_or("缺少拖入对象")?;
+        let bounds = element.bounds();
+        assert_eq!(bounds.center(), lineto_geom::Point::new(x, y));
+        if image {
+            assert!(
+                matches!(&element.kind, ElementKind::Image { data, .. } if data.size() == [3, 2])
+            );
+            assert!((bounds.width() / bounds.height() - 1.5).abs() < 0.001);
+        } else {
+            assert!(matches!(&element.kind, ElementKind::Webpage {
+                source: WebpageSource::Url { url, direct: false }, ..
+            } if url == URL));
+            assert!(app.canvas.webpage_previews(&app.session, &ctx).is_empty());
+        }
+        app.session.undo();
+        assert!(app.session.doc().is_empty());
+    }
+    std::fs::remove_file(file)?;
+    sender.send(CanvasDrop {
+        position: app.canvas.controls.menu.center(),
+        content: DropContent::Webpage(URL.into()),
+        fallback_url: None,
+    })?;
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    assert!(app.session.doc().is_empty());
+    Ok(())
+}
+
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
