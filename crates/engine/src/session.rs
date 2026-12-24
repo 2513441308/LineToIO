@@ -1,9 +1,11 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
+use std::collections::HashSet;
+
 use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, ShapeKind};
 use lineto_log::{DocVersion, current_op, with_new_op};
 
-use crate::{Command, History};
+use crate::{ChangeSet, Command, History, SessionId};
 
 /// 当前选中的元素集合。
 #[derive(Clone, Debug, Default)]
@@ -73,6 +75,8 @@ fn planned(doc: Document, selection: SelectionChange, changed: Vec<ElementId>) -
 /// 一次编辑会话。
 #[derive(Debug)]
 pub struct Session {
+    id: SessionId,
+    last_change: Option<ChangeSet>,
     doc: Document,
     history: History,
     selection: Selection,
@@ -98,6 +102,8 @@ impl Default for Session {
 impl Session {
     pub fn new() -> Self {
         Session {
+            id: SessionId::allocate(),
+            last_change: None,
             doc: Document::new(),
             history: History::new(crate::history::DEFAULT_LIMIT),
             selection: Selection::default(),
@@ -112,10 +118,28 @@ impl Session {
         &self.doc
     }
 
+    /// Last successful change, including undo, redo and document replacement.
+    pub fn last_change(&self) -> Option<&ChangeSet> {
+        self.last_change.as_ref()
+    }
+
+    fn compare_documents(&self, next: &Document) -> ChangeSet {
+        let version = self.doc_version();
+        let mut change = ChangeSet::new(self.id, version, version);
+        change.compare(&self.doc, next);
+        change
+    }
+
+    fn record_change(&mut self, mut change: ChangeSet) {
+        change.after = self.doc_version();
+        self.last_change = Some(change);
+    }
+
     /// 用打开的文件替换当前文档。历史与选择一并清空：
     /// 上一个文件的撤销记录不该跨文件生效。
     pub fn load(&mut self, doc: Document) {
-        self.end_translation();
+        let before = self.doc_version();
+        self.translation = None;
         self.doc = doc;
         self.history = History::new(crate::history::DEFAULT_LIMIT);
         self.saved_revision = self.history.revision();
@@ -123,6 +147,7 @@ impl Session {
         self.selection.clear();
         self.last_command_op = None;
         let version = self.doc_version();
+        self.last_change = Some(ChangeSet::new(self.id, before, version));
         tracing::event!(
             target: "engine",
             tracing::Level::INFO,
@@ -210,10 +235,15 @@ impl Session {
 
     /// 结束拖动，保留当前位置；后续位移作为独立操作记录。
     pub fn end_translation(&mut self) {
-        if let Some(translation) = self.translation.take()
-            && translation.recorded
-        {
-            update_frame_assignments(&mut self.doc, &[translation.id]);
+        let finalized = self.finalized_translation();
+        self.translation = None;
+        if let Some(doc) = finalized {
+            let change = self.compare_documents(&doc);
+            if !change.is_empty() {
+                self.doc = doc;
+                self.history.advance_revision();
+                self.record_change(change);
+            }
         }
     }
 
@@ -237,11 +267,15 @@ impl Session {
         match plan_command(finalized.as_ref().unwrap_or(&self.doc), &command) {
             Ok(planned) => {
                 let PlannedCommand {
-                    doc: next,
+                    doc: mut next,
                     selection,
                     changed,
                     assign_frames_after,
                 } = planned;
+                if !grouped && !assign_frames_after.is_empty() {
+                    update_frame_assignments(&mut next, &assign_frames_after);
+                }
+                let change = self.compare_documents(&next);
                 let merged = grouped
                     && self
                         .translation
@@ -252,7 +286,7 @@ impl Session {
                     self.doc = next;
                 } else {
                     let previous = std::mem::replace(&mut self.doc, next);
-                    self.history.record(finalized.unwrap_or(previous));
+                    self.record_command_history(previous, finalized);
                     if grouped {
                         if let Some(translation) = &mut self.translation {
                             translation.recorded = true;
@@ -261,9 +295,7 @@ impl Session {
                         self.translation = None;
                     }
                 }
-                if !grouped && !assign_frames_after.is_empty() {
-                    update_frame_assignments(&mut self.doc, &assign_frames_after);
-                }
+                self.record_change(change);
                 self.apply_selection(selection);
                 self.last_command_op = current_op();
                 let after = self.doc_version();
@@ -341,9 +373,15 @@ impl Session {
             self.log_rejected("batch", before, "unchanged");
             return CommandOutcome::Unchanged;
         }
+        let change = self.compare_documents(&working);
+        if change.is_empty() {
+            self.log_rejected("batch", before, "unchanged");
+            return CommandOutcome::Unchanged;
+        }
         self.translation = None;
         let previous = std::mem::replace(&mut self.doc, working);
-        self.history.record(finalized.unwrap_or(previous));
+        self.record_command_history(previous, finalized);
+        self.record_change(change);
         self.apply_selection(selection);
         self.last_command_op = current_op();
         let after = self.doc_version();
@@ -359,11 +397,21 @@ impl Session {
         CommandOutcome::Applied { changed }
     }
 
+    fn record_command_history(&mut self, previous: Document, finalized: Option<Document>) {
+        if let Some(finalized) = finalized {
+            // The undo target includes the finalized frame ownership; it never had
+            // the content identity of the exposed, still-dragging snapshot.
+            self.history.advance_revision();
+            self.history.record(finalized);
+        } else {
+            self.history.record(previous);
+        }
+    }
+
     fn finalized_translation(&self) -> Option<Document> {
         let translation = self.translation.as_ref().filter(|drag| drag.recorded)?;
         let mut doc = self.doc.clone();
-        update_frame_assignments(&mut doc, &[translation.id]);
-        Some(doc)
+        update_frame_assignments(&mut doc, &[translation.id]).then_some(doc)
     }
 
     fn apply_selection(&mut self, change: SelectionChange) {
@@ -446,10 +494,13 @@ impl Session {
             with_new_op(|_| self.undo());
             return;
         }
-        let before = self.doc_version();
         self.end_translation();
+        let before = self.doc_version();
         let applied = if let Some(previous) = self.history.undo(&self.doc) {
+            let mut change = self.compare_documents(&previous);
+            change.before = before;
             self.doc = previous;
+            self.record_change(change);
             self.selection.clear();
             true
         } else {
@@ -463,10 +514,13 @@ impl Session {
             with_new_op(|_| self.redo());
             return;
         }
-        let before = self.doc_version();
         self.end_translation();
+        let before = self.doc_version();
         let applied = if let Some(next) = self.history.redo(&self.doc) {
+            let mut change = self.compare_documents(&next);
+            change.before = before;
             self.doc = next;
+            self.record_change(change);
             self.selection.clear();
             true
         } else {
@@ -1427,36 +1481,41 @@ fn valid_frame_bounds(bounds: lineto_geom::Rect) -> bool {
         && bounds.height() > 0.0
 }
 
-fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) {
+fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) -> bool {
     let store = doc.elements();
-    let frames: Vec<_> = store
-        .iter_rev()
-        .filter_map(|element| match element.kind {
-            ElementKind::Frame { bounds, .. } => Some((element.id, bounds)),
-            _ => None,
-        })
-        .collect();
+    let frames: Vec<_> = store.frames_topmost_first().collect();
     if frames.is_empty() {
-        return;
+        return false;
     }
     // 画框移动或缩放后，也要把新罩住的无归属对象纳入归属。
     let frames_changed = frames.iter().any(|(id, _)| moved.contains(id));
-    let updates: Vec<_> = store
+    let affected: HashSet<_> = moved
         .iter()
-        .filter_map(|element| {
-            let is_frame = matches!(element.kind, ElementKind::Frame { .. });
-            let affected = moved.contains(&element.id)
-                || matches!(element.kind,
-            ElementKind::Arrow { start, end, .. } if [start, end].iter()
-                .any(|endpoint| endpoint.binding().is_some_and(|id| moved.contains(&id))));
-            let adopt_unowned = frames_changed && !is_frame && store.frame_of(element.id).is_none();
-            if (!affected && !adopt_unowned) || is_frame {
+        .copied()
+        .chain(moved.iter().flat_map(|&id| store.arrows_bound_to(id)))
+        .collect();
+    let candidates = if frames_changed {
+        store.iter().map(|e| e.id).collect::<Vec<_>>()
+    } else {
+        let mut ids: Vec<_> = affected.iter().copied().collect();
+        // Member lists retain the prior drawing-order insertion semantics.
+        ids.sort_unstable_by_key(|&id| store.position(id));
+        ids
+    };
+    let updates: Vec<_> = candidates
+        .into_iter()
+        .filter_map(|id| {
+            let element = store.get(id)?;
+            if matches!(element.kind, ElementKind::Frame { .. }) {
+                return None;
+            }
+            let previous = store.frame_of(id);
+            if !affected.contains(&id) && !(frames_changed && previous.is_none()) {
                 return None;
             }
             let bounds = store.content_bounds(element)?;
-            if store
-                .frame_of(element.id)
-                .is_some_and(|(id, frame)| moved.contains(&id) || frame.intersects(bounds))
+            if previous
+                .is_some_and(|(frame, rect)| moved.contains(&frame) || rect.intersects(bounds))
             {
                 return None;
             }
@@ -1464,12 +1523,14 @@ fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) {
                 .iter()
                 .find(|(_, frame)| frame.contains_rect(bounds))
                 .map(|(id, _)| *id);
-            Some((element.id, owner))
+            (previous.map(|(id, _)| id) != owner).then_some((id, owner))
         })
         .collect();
+    let changed = !updates.is_empty();
     for (id, owner) in updates {
         doc.elements_mut().set_frame_owner(id, owner);
     }
+    changed
 }
 
 fn offset_rect(bounds: lineto_geom::Rect, dx: f64, dy: f64) -> lineto_geom::Rect {
@@ -1540,6 +1601,189 @@ mod tests {
             return None;
         };
         session.doc().elements().arrow_route_for(id, *start, *end)
+    }
+
+    #[test]
+    fn change_receipt_matches_bound_arrow_move_and_inverse_history() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 0.0);
+        let b = add_shape(&mut session, 300.0);
+        session.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(a),
+            end: ArrowEndpoint::Bound(b),
+            style: Style::default(),
+        });
+        let arrow = session.selection().ids()[0];
+        let before = session.doc().clone();
+        let before_version = session.doc_version();
+        session.execute_batch(vec![
+            Command::Translate {
+                ids: vec![a],
+                dx: 20.0,
+                dy: 0.0,
+            },
+            Command::Translate {
+                ids: vec![a],
+                dx: 10.0,
+                dy: 0.0,
+            },
+        ]);
+        let change = session.last_change().expect("receipt").clone();
+        let actual: Vec<_> = session
+            .doc()
+            .elements()
+            .iter()
+            .filter(|e| before.elements().get(e.id) != Some(e))
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(actual, vec![a]);
+        assert_eq!(change.modified, actual);
+        assert_eq!(change.invalidated, vec![a, arrow]);
+        assert!(change.relations_changed.is_empty());
+        assert_eq!(change.before, before_version);
+        assert_eq!(change.after, session.doc_version());
+        session.undo();
+        let undo = session.last_change().expect("inverse receipt");
+        assert_eq!(undo.before, change.after);
+        assert_eq!(undo.after, change.before);
+        assert_eq!(undo.modified, change.modified);
+        assert!(before.elements().iter().eq(session.doc().elements().iter()));
+        session.redo();
+        assert_eq!(session.last_change(), Some(&change));
+        session.load(Document::new());
+        assert!(
+            session
+                .last_change()
+                .is_some_and(|c| c.replaced && c.session == change.session)
+        );
+        let mut other = Session::new();
+        other.load(Document::new());
+        assert_ne!(other.last_change().map(|c| c.session), Some(change.session));
+    }
+
+    #[test]
+    fn change_receipt_tracks_frame_adoption_and_cascade_deletion() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 0.0);
+        let b = add_shape(&mut session, 300.0);
+        session.execute(Command::AddFrame {
+            bounds: Rect::new(-10.0, 90.0, 200.0, 180.0),
+        });
+        let frame = session.selection().ids()[0];
+        let add = session.last_change().expect("added frame");
+        assert_eq!(add.added, vec![frame]);
+        assert_eq!(add.relations_changed, vec![a, frame]);
+        assert_eq!(add.invalidated, vec![a, frame]);
+        session.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(a),
+            end: ArrowEndpoint::Bound(b),
+            style: Style::default(),
+        });
+        let arrow = session.selection().ids()[0];
+        session.execute(Command::Delete { ids: vec![a] });
+        let delete = session.last_change().expect("deletion receipt");
+        assert_eq!(delete.removed, vec![a, arrow]);
+        assert_eq!(delete.modified, vec![frame]);
+        assert!(
+            !session
+                .doc()
+                .elements()
+                .iter()
+                .any(|e| e.id == a || e.id == arrow)
+        );
+        session.undo();
+        assert_eq!(
+            session.last_change().expect("restored objects").added,
+            vec![a, arrow]
+        );
+    }
+
+    #[test]
+    fn implicit_frame_adoption_has_a_distinct_undo_version() {
+        for batch in [false, true] {
+            let mut session = Session::new();
+            let shape = add_shape(&mut session, 0.0);
+            session.execute(Command::AddFrame {
+                bounds: Rect::new(290.0, 90.0, 460.0, 180.0),
+            });
+            let frame = session.selection().ids()[0];
+            session.begin_translation(shape);
+            session.execute(Command::Translate {
+                ids: vec![shape],
+                dx: 300.0,
+                dy: 0.0,
+            });
+            let before = session.doc_version();
+            assert_eq!(session.doc().elements().frame_of(shape), None);
+            let command = Command::SetText {
+                id: shape,
+                text: "after drag".into(),
+            };
+            if batch {
+                session.execute_batch(vec![command]);
+            } else {
+                session.execute(command);
+            }
+            let after = session.doc_version();
+            assert_eq!(
+                session.last_change().expect("adoption and text").before,
+                before
+            );
+            session.undo();
+            assert_eq!(
+                session.doc().elements().frame_of(shape).map(|(id, _)| id),
+                Some(frame)
+            );
+            assert_ne!(session.doc_version(), before);
+            assert_ne!(session.doc_version(), after);
+            session.redo();
+            assert_eq!(session.doc_version(), after);
+            session.undo();
+            session.undo();
+            assert_eq!(session.doc().elements().frame_of(shape), None);
+            assert_eq!(
+                session
+                    .doc()
+                    .elements()
+                    .get(shape)
+                    .expect("restored shape")
+                    .bounds()
+                    .min_x,
+                0.0
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_or_net_zero_batches_keep_the_last_commit_receipt() {
+        let mut session = Session::new();
+        let id = add_shape(&mut session, 0.0);
+        let before = session.last_change().cloned();
+        let no_change = session.execute_batch(vec![
+            Command::Translate {
+                ids: vec![id],
+                dx: 20.0,
+                dy: 0.0,
+            },
+            Command::Translate {
+                ids: vec![id],
+                dx: -20.0,
+                dy: 0.0,
+            },
+        ]);
+        assert_eq!(no_change, CommandOutcome::Unchanged);
+        assert_eq!(session.last_change(), before.as_ref());
+        assert_eq!(
+            session.execute_batch(vec![Command::Delete {
+                ids: vec![ElementId(999)]
+            }]),
+            CommandOutcome::Rejected {
+                reason: "missing_target"
+            }
+        );
+        assert_eq!(session.last_change(), before.as_ref());
+        session.undo();
+        assert!(session.doc().is_empty());
     }
 
     #[test]

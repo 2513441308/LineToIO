@@ -166,10 +166,10 @@ impl ElementStore {
         let mut sum_x = 0.0;
         let mut sum_y = 0.0;
         let mut first_valid = None;
-        for element in self.iter() {
-            if !self.arrow_start_is_shared(element.id) {
+        for id in self.arrows_bound_to(target) {
+            let Some(element) = self.get(id).filter(|_| self.arrow_start_is_shared(id)) else {
                 continue;
-            }
+            };
             let ElementKind::Arrow { start, end, .. } = &element.kind else {
                 continue;
             };

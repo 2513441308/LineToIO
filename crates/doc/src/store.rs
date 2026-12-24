@@ -3,16 +3,84 @@
 //! 除尾块外每块固定长度。快照共享图元块和编号索引，写入时只分离受影响的数据。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, OnceLock};
+
+use lineto_geom::Rect;
 
 const BLOCK: usize = 64;
 
 use crate::{ArrowEndpoint, Element, ElementId, ElementKind};
 
+#[derive(Debug, Default)]
+struct BlockRelations {
+    frames: Vec<(ElementId, Rect)>,
+    owners: HashMap<ElementId, (ElementId, Rect)>,
+    inbound: HashMap<ElementId, Vec<ElementId>>,
+}
+
+#[derive(Debug, Default)]
+struct Block {
+    elements: Vec<Element>,
+    relations: OnceLock<BlockRelations>,
+}
+
+impl Clone for Block {
+    fn clone(&self) -> Self {
+        Self {
+            elements: self.elements.clone(),
+            relations: OnceLock::new(),
+        }
+    }
+}
+
+impl Deref for Block {
+    type Target = Vec<Element>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.elements
+    }
+}
+
+impl DerefMut for Block {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.relations.take();
+        &mut self.elements
+    }
+}
+
+impl Block {
+    fn relations(&self) -> &BlockRelations {
+        self.relations.get_or_init(|| {
+            let mut relations = BlockRelations::default();
+            for e in &self.elements {
+                match &e.kind {
+                    ElementKind::Frame { bounds, members } => {
+                        relations.frames.push((e.id, *bounds));
+                        for &member in members {
+                            relations.owners.insert(member, (e.id, *bounds));
+                        }
+                    }
+                    ElementKind::Arrow { start, end, .. } => {
+                        for target in [start.binding(), end.binding()].into_iter().flatten() {
+                            let arrows = relations.inbound.entry(target).or_default();
+                            if arrows.last() != Some(&e.id) {
+                                arrows.push(e.id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            relations
+        })
+    }
+}
+
 /// 按绘制顺序保存的元素集合。
 #[derive(Clone, Debug, Default)]
 pub struct ElementStore {
-    blocks: Vec<Arc<Vec<Element>>>,
+    blocks: Vec<Arc<Block>>,
     index: Arc<HashMap<ElementId, usize>>,
     /// 共享起点的运行时成员关系，只用于当前文档会话，不写入 `.lto`。
     shared_start_arrows: HashSet<ElementId>,
@@ -61,7 +129,7 @@ impl ElementStore {
         } else {
             let i = self.len();
             if i.is_multiple_of(BLOCK) {
-                self.blocks.push(Arc::new(Vec::new()));
+                self.blocks.push(Arc::new(Block::default()));
             }
             Arc::make_mut(&mut self.blocks[i / BLOCK]).push(element);
             Arc::make_mut(&mut self.index).insert(id, i);
@@ -131,6 +199,32 @@ impl ElementStore {
             .all(|&id| self.shared_member_is_valid(id))
     }
 
+    /// Enumerates IDs in blocks not shared with the other snapshot, in drawing order.
+    pub fn changed_block_ids<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = ElementId> + 'a {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(move |(index, block)| {
+                !other
+                    .blocks
+                    .get(*index)
+                    .is_some_and(|b| Arc::ptr_eq(block, b))
+            })
+            .flat_map(|(_, block)| block.iter().map(|element| element.id))
+    }
+
+    pub fn changed_shared_starts<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = ElementId> + 'a {
+        self.shared_start_arrows
+            .symmetric_difference(&other.shared_start_arrows)
+            .copied()
+    }
+
     pub fn position(&self, id: ElementId) -> Option<usize> {
         self.index.get(&id).copied()
     }
@@ -170,6 +264,7 @@ impl ElementStore {
 
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let i = self.position(id)?;
+        self.set_frame_owner(id, None);
         let removed = Arc::make_mut(&mut self.blocks[i / BLOCK]).remove(i % BLOCK);
         let last = self.blocks.len() - 1;
         self.shift_gap(i / BLOCK, last);
@@ -182,26 +277,37 @@ impl ElementStore {
             self.reindex(i, self.len() - 1);
         }
         self.retain_valid_shared_members();
-        self.set_frame_owner(id, None);
         Some(removed)
     }
 
-    pub fn frame_of(&self, id: ElementId) -> Option<(ElementId, lineto_geom::Rect)> {
-        self.iter_rev().find_map(|element| match &element.kind {
-            ElementKind::Frame { bounds, members } if members.contains(&id) => {
-                Some((element.id, *bounds))
-            }
-            _ => None,
-        })
+    /// Returns arrows referring to the target, in document order.
+    pub fn arrows_bound_to(&self, target: ElementId) -> impl Iterator<Item = ElementId> + '_ {
+        self.blocks
+            .iter()
+            .filter_map(move |block| block.relations().inbound.get(&target))
+            .flatten()
+            .copied()
     }
 
-    pub fn frame_clips(&self) -> HashMap<ElementId, lineto_geom::Rect> {
-        self.iter()
-            .filter_map(|element| match &element.kind {
-                ElementKind::Frame { bounds, members } => Some((*bounds, members)),
-                _ => None,
-            })
-            .flat_map(|(bounds, members)| members.iter().map(move |&id| (id, bounds)))
+    pub fn frames_topmost_first(&self) -> impl Iterator<Item = (ElementId, Rect)> + '_ {
+        self.blocks
+            .iter()
+            .rev()
+            .flat_map(|block| block.relations().frames.iter().rev().copied())
+    }
+
+    pub fn frame_of(&self, id: ElementId) -> Option<(ElementId, Rect)> {
+        self.blocks
+            .iter()
+            .rev()
+            .find_map(|block| block.relations().owners.get(&id).copied())
+    }
+
+    pub fn frame_clips(&self) -> HashMap<ElementId, Rect> {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.relations().owners.iter())
+            .map(|(&id, &(_, bounds))| (id, bounds))
             .collect()
     }
 
@@ -355,6 +461,94 @@ mod tests {
                 .all(|(i, e)| e.name == i.to_string())
         );
         assert_eq!(snapshot.elements().len(), BLOCK * 3 + 1);
+    }
+
+    #[test]
+    fn reverse_relations_match_records_across_block_changes_and_snapshots() {
+        let mut store = ElementStore::new();
+        let id = |n| ElementId(n as u64 + 1);
+        let first = id(0);
+        let second = id(1);
+        let lower = id(2);
+        let upper = id(BLOCK);
+        let arrow_a = id(BLOCK - 1);
+        let arrow_b = id(BLOCK + 1);
+        let small = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let large = Rect::new(-1.0, -1.0, 2.0, 2.0);
+        for n in 0..=BLOCK + 1 {
+            let kind = if n == BLOCK - 1 || n == BLOCK + 1 {
+                ElementKind::Arrow {
+                    start: ArrowEndpoint::Bound(first),
+                    end: ArrowEndpoint::Fixed {
+                        target: first,
+                        direction: Point::new(1.0, 0.0),
+                    },
+                    label: String::new(),
+                }
+            } else if n == 2 || n == BLOCK {
+                // Deliberate duplicate owner: old lookups pick the topmost frame.
+                ElementKind::Frame {
+                    bounds: if n == 2 { small } else { large },
+                    members: vec![second],
+                }
+            } else {
+                ElementKind::Stroke {
+                    points: vec![Point::new(0.0, 0.0)],
+                }
+            };
+            store.insert(Element {
+                id: id(n),
+                name: String::new(),
+                kind,
+                style: Style::default(),
+                locked: false,
+                z: 0,
+            });
+        }
+        let check = |s: &ElementStore| {
+            for target in [first, second] {
+                let expected = s.iter().filter_map(|e| match e.kind {
+                    ElementKind::Arrow { start, end, .. }
+                        if start.binding() == Some(target) || end.binding() == Some(target) =>
+                    {
+                        Some(e.id)
+                    }
+                    _ => None,
+                });
+                assert!(s.arrows_bound_to(target).eq(expected));
+                let expected_owner = s.iter_rev().find_map(|e| match &e.kind {
+                    ElementKind::Frame { bounds, members } if members.contains(&target) => {
+                        Some((e.id, *bounds))
+                    }
+                    _ => None,
+                });
+                assert_eq!(s.frame_of(target), expected_owner);
+                assert_eq!(
+                    s.frame_clips().get(&target).copied(),
+                    expected_owner.map(|(_, bounds)| bounds)
+                );
+            }
+        };
+        check(&store); // Warm the summaries before any mutation.
+        let snapshot = store.clone();
+        store.move_to(arrow_b, 1);
+        assert!(store.arrows_bound_to(first).eq([arrow_b, arrow_a]));
+        if let Some(Element {
+            kind: ElementKind::Arrow { start, end, .. },
+            ..
+        }) = store.get_mut(arrow_a)
+        {
+            *start = ArrowEndpoint::Bound(second);
+            *end = ArrowEndpoint::Free(Point::new(0.0, 10.0));
+        }
+        store.move_to(upper, 0);
+        assert_eq!(store.frame_of(second), Some((lower, small)));
+        check(&store);
+        store.remove(lower);
+        assert_eq!(store.frame_of(second), Some((upper, large)));
+        check(&store);
+        check(&snapshot);
+        assert!(snapshot.arrows_bound_to(first).eq([arrow_a, arrow_b]));
     }
 
     #[test]

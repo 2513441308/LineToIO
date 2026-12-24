@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+mod changes;
 mod command;
 mod history;
 mod hit;
@@ -15,6 +16,7 @@ pub mod mermaid;
 mod session;
 mod snap;
 
+pub use changes::{ChangeSet, SessionId};
 pub use command::Command;
 pub use history::History;
 pub use hit::{HitTolerance, hit_test, strokes_in_sweep};

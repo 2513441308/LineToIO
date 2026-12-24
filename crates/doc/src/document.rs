@@ -44,19 +44,8 @@ impl Document {
         if !self.can_delete(id) {
             return;
         }
+        let orphaned: Vec<_> = self.elements.arrows_bound_to(id).collect();
         self.elements.remove(id);
-        let orphaned: Vec<ElementId> = self
-            .elements
-            .iter()
-            .filter_map(|e| match &e.kind {
-                crate::ElementKind::Arrow { start, end, .. }
-                    if start.binding() == Some(id) || end.binding() == Some(id) =>
-                {
-                    Some(e.id)
-                }
-                _ => None,
-            })
-            .collect();
         for arrow in orphaned {
             self.elements.remove(arrow);
         }
@@ -66,10 +55,10 @@ impl Document {
         self.elements.get(id).is_some_and(|e| {
             !e.locked
                 && (!e.is_shape()
-                    || !self.elements.iter().any(|arrow| {
-                        arrow.locked
-                            && matches!(&arrow.kind, crate::ElementKind::Arrow { start, end, .. }
-                        if start.binding() == Some(id) || end.binding() == Some(id))
+                    || !self.elements.arrows_bound_to(id).any(|arrow| {
+                        self.elements
+                            .get(arrow)
+                            .is_some_and(|element| element.locked)
                     }))
         })
     }
