@@ -97,7 +97,7 @@ impl LineToIoApp {
             space,
             (self.session.document_generation(), id),
             source,
-            self.canvas.webpage.is_open(id),
+            self.canvas.webpage.cards.get(&id),
             self.session.doc().elements().is_locked(id),
         );
         self.style_editor.panel_captures_pointer = captured;

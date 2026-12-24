@@ -137,17 +137,10 @@ impl CanvasView {
                 DisplayItem::Webpage {
                     id,
                     bounds,
-                    source,
                     selected,
+                    ..
                 } => {
-                    self.paint_webpage(
-                        painter,
-                        origin,
-                        *bounds,
-                        source,
-                        Some(*id),
-                        is_selected(*selected),
-                    );
+                    self.paint_webpage(painter, origin, *bounds, Some(*id), is_selected(*selected));
                 }
                 DisplayItem::Frame {
                     bounds,
@@ -297,7 +290,6 @@ impl CanvasView {
         painter: &egui::Painter,
         origin: Pos2,
         bounds: Rect,
-        source: &lineto_doc::WebpageSource,
         id: Option<ElementId>,
         selected: bool,
     ) {
@@ -305,7 +297,6 @@ impl CanvasView {
 
         let rect = self.screen_rect(origin, bounds);
         let palette = self.theme.palette;
-        let foreground = color32(palette.on_surface);
         let border = color32(if selected {
             palette.selection
         } else {
@@ -318,23 +309,6 @@ impl CanvasView {
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
-        let painter = painter.with_clip_rect(rect.shrink(1.0));
-        let font = crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size);
-        let empty = crate::webpage::is_empty(source);
-        painter
-            .with_clip_rect(rect.shrink2(Vec2::new(10.0, 0.0)))
-            .text(
-                rect.min + Vec2::new(10.0, 7.0),
-                egui::Align2::LEFT_TOP,
-                if empty {
-                    "网页卡片"
-                } else {
-                    source.label()
-                },
-                font.clone(),
-                foreground,
-            );
-
         let body = crate::webpage::body(rect);
         if !body.is_positive() {
             return;
@@ -342,61 +316,30 @@ impl CanvasView {
         painter.rect(
             body,
             9.0,
-            Color32::from_rgb(30, 32, 39),
-            Stroke::new(1.0, Color32::from_rgb(55, 59, 70)),
+            Color32::from_rgb(13, 15, 20),
+            Stroke::new(1.0, Color32::from_rgb(46, 49, 58)),
             StrokeKind::Inside,
         );
-
-        let Some(id) = id else { return };
-        if empty {
-            painter.with_clip_rect(body).text(
-                body.center(),
-                egui::Align2::CENTER_CENTER,
-                "在左侧设置网址或 HTML",
-                font,
-                Color32::from_rgb(231, 234, 244),
+        if body.width() >= 20.0 && body.height() >= 16.0 {
+            let mut reflection = egui::Mesh::default();
+            let top = body.top() + 2.0;
+            let fade = Color32::from_rgba_unmultiplied(162, 175, 205, 25);
+            reflection.colored_vertex(Pos2::new(body.left() + 8.0, top), fade);
+            reflection.colored_vertex(Pos2::new(body.right() - 8.0, top), fade);
+            reflection.colored_vertex(
+                Pos2::new(body.right() - 2.0, body.top() + body.height() * 0.36),
+                Color32::TRANSPARENT,
             );
-            return;
+            reflection.colored_vertex(
+                Pos2::new(body.left() + 2.0, body.top() + body.height() * 0.58),
+                Color32::TRANSPARENT,
+            );
+            reflection.add_triangle(0, 1, 2);
+            reflection.add_triangle(0, 2, 3);
+            painter.add(egui::Shape::mesh(reflection));
         }
+        let Some(id) = id else { return };
         let active = self.webpage.is_open(id);
-        let has_url = matches!(source, lineto_doc::WebpageSource::Url { .. });
-        let (primary, browser) = crate::webpage::buttons(rect, has_url);
-        for (button, label) in [
-            (
-                Some(primary),
-                if active {
-                    "关闭卡片"
-                } else {
-                    "开启卡片"
-                },
-            ),
-            (browser, browser.map_or("", crate::webpage::browser_label)),
-        ] {
-            if let Some(button) = button {
-                let hover = painter
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|p| button.contains(p));
-                painter.rect(
-                    button,
-                    6.0,
-                    color32(if hover {
-                        palette.surface_high
-                    } else {
-                        palette.surface_mid
-                    }),
-                    Stroke::new(1.0, color32(palette.border)),
-                    StrokeKind::Inside,
-                );
-                painter.with_clip_rect(button).text(
-                    button.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    font.clone(),
-                    foreground,
-                );
-            }
-        }
         let progress = painter.ctx().animate_bool_with_time(
             egui::Id::new(("webpage_power", id)),
             active,
@@ -413,17 +356,12 @@ impl CanvasView {
                 glow,
             );
         }
-        let message = match self.webpage.cards.get(&id) {
-            Some(CardStatus::Loading) => Some("正在加载…"),
-            Some(CardStatus::Error(message)) => Some(message.as_str()),
-            _ => None,
-        };
-        if let Some(message) = message {
+        if matches!(self.webpage.cards.get(&id), Some(CardStatus::Loading)) {
             display.text(
                 body.center(),
                 egui::Align2::CENTER_CENTER,
-                message,
-                font,
+                "正在加载…",
+                crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size),
                 Color32::from_rgb(231, 234, 244),
             );
         }

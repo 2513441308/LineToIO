@@ -1,5 +1,6 @@
 use super::property_panel::{PanelKind, PropertyPanel};
 use crate::ui_style;
+use crate::webpage::CardStatus;
 use egui::{Context, Rect, Ui, vec2};
 use lineto_doc::{ElementId, WebpageSource};
 use lineto_io::settings::BrushPanelPosition;
@@ -46,7 +47,7 @@ impl WebpageProperties {
         space: Rect,
         key: (u64, ElementId),
         source: &WebpageSource,
-        active: bool,
+        status: Option<&CardStatus>,
         locked: bool,
     ) -> (Option<Rect>, bool, Option<Change>) {
         if !matches!(&self.target, Some((generation, id, saved)) if (*generation, *id) == key && saved == source)
@@ -65,7 +66,7 @@ impl WebpageProperties {
             (key.0, key.1.0),
             |ui, _, _| {
                 ui.vertical(|ui| {
-                    let result = self.draft.show(ui, source, active, locked);
+                    let result = self.draft.show(ui, source, status, locked);
                     if result.is_some() {
                         action = result;
                     }
@@ -99,7 +100,7 @@ impl SourceDraft {
         &mut self,
         ui: &mut Ui,
         saved: &WebpageSource,
-        active: bool,
+        status: Option<&CardStatus>,
         locked: bool,
     ) -> Option<Change> {
         let width = ui.available_width();
@@ -108,15 +109,25 @@ impl SourceDraft {
         let height = ui_style::CONTROL_HEIGHT;
         let edit = ui
             .add_enabled_ui(!locked, |ui| {
-                ui.horizontal(|ui| {
+                let mut mode_buttons = |ui: &mut Ui, button_width| {
                     for (html, label) in [(false, "网址"), (true, "静态 HTML")] {
-                        if ui_style::button(ui, label, self.html_mode == html, vec2(half, height))
-                            .clicked()
+                        if ui_style::button(
+                            ui,
+                            label,
+                            self.html_mode == html,
+                            vec2(button_width, height),
+                        )
+                        .clicked()
                         {
                             self.html_mode = html;
                         }
                     }
-                });
+                };
+                if width < 144.0 {
+                    mode_buttons(ui, width);
+                } else {
+                    ui.horizontal(|ui| mode_buttons(ui, half));
+                }
                 let source = if self.html_mode {
                     self.show_html(ui, width)
                 } else {
@@ -145,6 +156,10 @@ impl SourceDraft {
             return edit;
         }
         ui.separator();
+        if let Some(CardStatus::Error(message)) = status {
+            ui.label(message);
+        }
+        let active = matches!(status, Some(CardStatus::Loading | CardStatus::Loaded));
         let label = if active {
             "关闭预览"
         } else {
