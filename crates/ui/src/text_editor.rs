@@ -4,6 +4,10 @@ use lineto_engine::{Command, Session};
 use lineto_geom::Rect;
 use lineto_log::{next_op, with_op};
 
+#[cfg(all(test, feature = "independent-text"))]
+#[path = "text_editor_independent.rs"]
+mod independent;
+
 #[derive(Debug)]
 struct Draft {
     target: Option<ElementId>,
@@ -312,6 +316,24 @@ impl TextEditor {
         outer: egui::Rect,
         zoom: f32,
     ) {
+        self.show_at_impl(
+            ctx,
+            session,
+            outer,
+            zoom,
+            #[cfg(all(test, feature = "independent-text"))]
+            None,
+        );
+    }
+
+    fn show_at_impl(
+        &mut self,
+        ctx: &egui::Context,
+        session: &mut Session,
+        outer: egui::Rect,
+        zoom: f32,
+        #[cfg(all(test, feature = "independent-text"))] backend: Option<&independent::Backend>,
+    ) {
         let Some(d) = &mut self.draft else {
             return;
         };
@@ -373,6 +395,20 @@ impl TextEditor {
                         width,
                     )
                 };
+                #[cfg(all(test, feature = "independent-text"))]
+                let clip = ui.clip_rect();
+                // Native TextEdit still owns keyboard, local undo and composition. The explicit
+                // preview takes drawing and pointer hit testing only when not composing.
+                #[cfg(all(test, feature = "independent-text"))]
+                let preview = backend.filter(|_| !composing_this_frame).and_then(|b| {
+                    b.prepare(content, &d.text, &d.text_runs, style, zoom)
+                        .ok()
+                        .map(|layout| (b, layout))
+                });
+                #[cfg(all(test, feature = "independent-text"))]
+                if preview.is_some() {
+                    ui.set_clip_rect(egui::Rect::NOTHING);
+                }
                 let out = egui::TextEdit::multiline(&mut d.text)
                     .id(egui::Id::new("document_text_draft"))
                     .frame(egui::Frame::NONE)
@@ -386,6 +422,24 @@ impl TextEditor {
                     .vertical_align(vertical)
                     .layouter(&mut layouter)
                     .show(ui);
+                #[cfg(all(test, feature = "independent-text"))]
+                if let Some((backend, before)) = preview {
+                    ui.set_clip_rect(clip);
+                    let after = if out.response.changed() {
+                        backend
+                            .prepare(content, &d.text, &d.text_runs, style, zoom)
+                            .ok()
+                    } else {
+                        None
+                    };
+                    if d.focus {
+                        out.response.request_focus();
+                        d.focus = false;
+                    }
+                    d.selection =
+                        backend.show_edit(ui, &out, after.as_ref().unwrap_or(&before), style);
+                    return;
+                }
                 // TextEdit 只负责正文基础字形；粗体沿用画布同一套偏移叠画，
                 // 常规字重不追加任何绘制，避免编辑态出现重复叠字。
                 // egui 正文用 `galley_pos - galley.rect.left()` 作为 TextShape 原点；

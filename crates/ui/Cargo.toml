@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Explicit verification only; enabling it never switches the app backend.
+independent-text = ["lineto-render/independent-text"]
+
 [dependencies]
 tracing.workspace = true
 lineto-log.workspace = true
