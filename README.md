@@ -66,6 +66,18 @@ bash scripts/git-menu.sh
 
 命令和结果会分色显示。脚本操作自身所在的仓库，启动时会显示工作区和分支。脚本沿用已安装的 Git 钩子，选择「提交」时达到项目自动同步条件也可能推送。
 
+### 编译和打包
+
+在 Git Bash 中运行 `bash scripts/build.sh` 或 `bash scripts/package.sh`，用 **↑ / ↓** 或数字选择 Debug / Release，按 **Enter** 开始，按 **0 / Esc** 退出。编译菜单默认选中 Debug，打包菜单默认选中 Release。也可以直接指定模式：
+
+```bash
+bash scripts/build.sh debug      # 编译调试版
+bash scripts/build.sh release    # 编译发布版
+bash scripts/package.sh release  # 编译并打包发布版，也可指定 debug
+```
+
+打包会在 `exports/` 下新建一个独立目录，包含 `LineToIO.exe`、`fonts/` 和 Visual C++ 运行库。双击 `LineToIO.exe` 启动，复制时请带上整个目录。网页预览功能需要目标电脑有 WebView2 Runtime。
+
 ## 启动和操作
 
 字体选择器提供 9 个随包开源字族，另列出本机已安装的微软雅黑、宋体、黑体、楷体和 Arial；没有系统字体仍可使用随包字库。构建会把[字库和许可](assets/fonts/README.md)复制到可执行文件旁的 `fonts/`（约 68.2 MiB）。分发或移动程序时，请保留这个目录。
