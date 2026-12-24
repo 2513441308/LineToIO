@@ -5,6 +5,7 @@
 - 开发草案模板：`project-development/assets/proposal.md`
 - 需求确认单模板：`project-development/assets/intent.md`
 - 当前文件：
+  - [MCP、CLI 与全链路日志](2026-12-24-mcp-cli.md)（设计草案待评审，未实施）
   - `2026-12-16-initial-vision.md` 初创设想草案（部分确认）
   - `2026-12-17-intent-confirmation.md` 需求确认单（D1–D6 待答）
   - `2026-12-18-drawing-capabilities.md` 模块地图（已确认）
