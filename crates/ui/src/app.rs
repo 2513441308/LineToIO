@@ -19,6 +19,8 @@ use lineto_theme::Theme;
 use crate::canvas::CanvasView;
 use crate::toolbar::{ShapeGroup, ShapeVariants, Tool, ToolStyles, Toolbar, shape_label};
 use crate::ui_icons::ToolbarIcon;
+#[path = "app/document_storage.rs"]
+mod document_storage;
 #[path = "export_dialog.rs"]
 mod export_dialog;
 #[path = "main_menu.rs"]
@@ -109,6 +111,7 @@ pub struct LineToIoApp {
     titlebar_tinted: bool,
     /// 当前文件路径。`None` 表示还没保存过，`Ctrl+S` 会弹出另存为。
     file_path: Option<std::path::PathBuf>,
+    disk: document_storage::DesktopStorage,
     pending_document_change: Option<(u64, DocumentChange)>,
     close_confirmed: bool,
     /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
@@ -139,7 +142,9 @@ impl LineToIoApp {
 
     pub fn with_user_settings() -> Self {
         let (settings, preferences) = SettingsEditor::load(lineto_io::settings::user_path());
-        Self::with_settings(settings, preferences)
+        let mut app = Self::with_settings(settings, preferences);
+        app.disk.store = lineto_io::recovery::Store::user_default();
+        app
     }
 
     fn with_settings(settings: SettingsEditor, preferences: Preferences) -> Self {
@@ -182,6 +187,7 @@ impl LineToIoApp {
             font_loader: None,
             titlebar_tinted: false,
             file_path: None,
+            disk: Default::default(),
             pending_document_change: None,
             close_confirmed: false,
             clipboard: Default::default(),
@@ -240,6 +246,9 @@ impl LineToIoApp {
             );
             return false; // 选择器未返回路径；无法断言一定是用户点了取消
         };
+        if self.disk.store.is_some() {
+            return self.queue_save(ctx, op, path);
+        }
         let now = ctx.input(|i| i.time);
         let saved = lineto_log::with_op(op, || lineto_io::save(&path, self.session.doc()));
         match saved {
@@ -331,6 +340,10 @@ impl LineToIoApp {
     }
 
     fn request_document_change(&mut self, ctx: &egui::Context, op: u64, change: DocumentChange) {
+        if self.disk.writing() {
+            self.notify(ctx.input(|i| i.time), "请等保存完成再切换文档");
+            return;
+        }
         if self.pending_document_change.is_some() {
             self.log_document_change(change.event(), op, "blocked", "pending_document_change");
             return;
@@ -363,17 +376,22 @@ impl LineToIoApp {
 
     fn apply_document_change(&mut self, ctx: &egui::Context, op: u64, change: DocumentChange) {
         let event = change.event();
-        let (doc, path, notice) = match change {
+        let (doc, path, stamp, notice) = match change {
             DocumentChange::Close => {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 self.log_document_change(event, op, "requested", "close_requested");
                 return;
             }
-            DocumentChange::New => (lineto_doc::Document::new(), None, "已新建画布".to_owned()),
+            DocumentChange::New => (
+                lineto_doc::Document::new(),
+                None,
+                None,
+                "已新建画布".to_owned(),
+            ),
             DocumentChange::Open(path) => {
-                let doc = match lineto_log::with_op(op, || lineto_io::open(&path)) {
-                    Ok(doc) => doc,
+                let (doc, stamp) = match lineto_log::with_op(op, || self.disk.load(&path)) {
+                    Ok(loaded) => loaded,
                     Err(err) => {
                         tracing::event!(
                             target: "ui",
@@ -389,13 +407,14 @@ impl LineToIoApp {
                 };
                 let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("文件");
                 let notice = format!("已打开：{name}");
-                (doc, Some(path), notice)
+                (doc, Some(path), stamp, notice)
             }
         };
         self.canvas.reset_document_view();
         lineto_log::with_op(op, || self.session.load(doc));
         self.style_editor.reset_document();
         self.file_path = path;
+        self.disk.switched(stamp);
         self.notify(ctx.input(|i| i.time), notice);
         self.log_document_change(event, op, "ok", "applied");
     }
@@ -406,6 +425,9 @@ impl LineToIoApp {
         };
         match choice {
             UnsavedChoice::Save if self.save(ctx, false) => {
+                let Err((op, change)) = self.disk.continue_after_save((op, change)) else {
+                    return;
+                };
                 // 保存后继续打开/新建：打开操作带上前一次保存为上游操作。
                 match self.last_save_op {
                     Some(parent) => lineto_log::with_parent(parent, || {
@@ -827,7 +849,7 @@ impl LineToIoApp {
     }
 
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {
-        if self.pending_document_change.is_some()
+        if self.document_modal_open()
             || (self.canvas.has_smart_pen_draft()
                 && matches!(
                     action,
@@ -1350,33 +1372,8 @@ fn action_keeps_shape_drag(action: &Action) -> bool {
     )
 }
 
-impl eframe::App for LineToIoApp {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if !self.close_confirmed && ctx.input(|i| i.viewport().close_requested()) {
-            let op = lineto_log::next_op();
-            if self.session.has_unsaved_changes() || self.canvas.text_editor.is_open() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.request_document_change(ctx, op, DocumentChange::Close);
-                ctx.request_repaint();
-            } else {
-                self.close_confirmed = true;
-                self.log_document_change(
-                    DocumentChange::Close.event(),
-                    op,
-                    "requested",
-                    "close_requested",
-                );
-            }
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.ensure_fonts(ui.ctx());
-        self.tint_titlebar(frame);
-        self.show_contents(ui);
-        self.update_web_preview(ui.ctx(), frame);
-    }
-}
+#[path = "app/lifecycle.rs"]
+mod lifecycle;
 
 impl LineToIoApp {
     /// 实际窗口与输入回归共用完整工作区入口。
@@ -1711,7 +1708,7 @@ impl LineToIoApp {
             || brush_was_open
             || crate::style_editor::brush_popup_open(&ctx)
             || crate::style_editor::property_color_popup_open(&ctx)
-            || self.pending_document_change.is_some()
+            || self.document_modal_open()
             || self.dialogs.is_open();
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if !editing
@@ -1848,7 +1845,7 @@ impl LineToIoApp {
             self.apply_preferences(preferences);
             ctx.request_repaint();
         }
-        self.show_unsaved_dialog(&ctx);
+        self.show_document_dialogs(&ctx);
         // 工具栏、属性、画布或弹窗都可能在其他区域已绘制后改变文档。
         if self.session.doc_version() != frame_version {
             ctx.request_repaint();

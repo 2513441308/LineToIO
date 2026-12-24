@@ -17,6 +17,8 @@ use std::{
 pub use lineto_doc::Document;
 
 mod container;
+pub mod recovery;
+pub mod storage;
 
 /// Highest supported legacy JSON version. The portable container has its own version.
 pub const FORMAT_VERSION: u32 = 9;
@@ -130,24 +132,33 @@ fn log_open_result(result: &Result<Document, json::Error>, elapsed: std::time::D
 /// 日志只记录阶段和固定类别，不记录路径、文件名或原始错误串。
 pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
     let started = std::time::Instant::now();
-    let result = match json::to_string(doc) {
-        Ok(text) => write_atomic(path, text.as_bytes()).map_err(json::Error::from),
+    let result = write_atomic_with(path, |file| write_document(file, doc))
+        .map_err(|error| json::Error::Invalid(format!("无法保存到 {}：{error}", path.display())));
+    log_write_result(result.is_ok(), started.elapsed());
+    result
+}
+
+fn write_document(file: &mut File, doc: &Document) -> Result<(), json::Error> {
+    match json::to_string(doc) {
+        Ok(text) => Ok(file.write_all(text.as_bytes())?),
         Err(
             json::Error::UnsupportedDocumentSettings | json::Error::UnsupportedDocumentStructure,
-        ) => write_atomic_with(path, |file| container::write(file, doc)),
+        ) => container::write(file, doc),
         Err(error) => Err(error),
     }
-    .map_err(|error| json::Error::Invalid(format!("无法保存到 {}：{error}", path.display())));
-    let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    match &result {
-        Ok(()) => tracing::event!(
+}
+
+fn log_write_result(success: bool, elapsed: std::time::Duration) {
+    let duration_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+    match success {
+        true => tracing::event!(
             target: "io",
             tracing::Level::INFO,
             event = "document.write_result",
             result = "ok",
             duration_us = duration_us
         ),
-        Err(_) => tracing::event!(
+        false => tracing::event!(
             target: "io",
             tracing::Level::WARN,
             event = "document.write_result",
@@ -156,7 +167,6 @@ pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
             duration_us = duration_us
         ),
     }
-    result
 }
 
 pub fn save_legacy(path: &Path, doc: &Document) -> Result<(), json::Error> {

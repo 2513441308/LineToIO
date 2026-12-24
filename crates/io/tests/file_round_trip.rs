@@ -527,3 +527,49 @@ fn portable_container_keeps_binary_images_settings_and_stable_relations()
     fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[test]
+fn guarded_save_preserves_last_good_bytes_and_refuses_external_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_io::storage::{Error, load, observe, save_guarded};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("lineto-guarded-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let formal = dir.join("formal.lto");
+    let backup = dir.join("previous.lto");
+    let legacy = include_bytes!("fixtures/v1.lto");
+    fs::write(&formal, legacy)?;
+    let (mut document, expected) = load(&formal)?;
+    let mut settings = document.settings();
+    settings.background = Some([1, 2, 3, 0]);
+    document
+        .set_settings(settings)
+        .map_err(|_| "fixture settings")?;
+    assert!(save_guarded(&formal, &document, &expected, &dir).is_err());
+    assert_eq!(fs::read(&formal)?, legacy);
+    let written = save_guarded(&formal, &document, &expected, &backup)?;
+    assert_eq!(written, observe(&formal)?);
+    assert_eq!(fs::read(&backup)?, legacy);
+    assert_eq!(lineto_io::open(&formal)?.settings(), settings);
+    fs::write(&formal, include_bytes!("fixtures/v2.lto"))?;
+    assert!(matches!(
+        save_guarded(&formal, &document, &written, &backup),
+        Err(Error::Changed)
+    ));
+    assert_eq!(fs::read(&formal)?, include_bytes!("fixtures/v2.lto"));
+    assert_eq!(fs::read(&backup)?, legacy);
+    let missing = dir.join("new.lto");
+    let absent = observe(&missing)?;
+    fs::write(&missing, legacy)?;
+    assert!(matches!(
+        save_guarded(&missing, &document, &absent, &backup),
+        Err(Error::Changed)
+    ));
+    assert_eq!(fs::read(&missing)?, legacy);
+    assert_eq!(fs::read_dir(&dir)?.count(), 3);
+    fs::remove_file(formal)?;
+    fs::remove_file(backup)?;
+    fs::remove_file(missing)?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}

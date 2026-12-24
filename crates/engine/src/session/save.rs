@@ -52,6 +52,12 @@ pub(super) struct SaveRequests {
 }
 
 impl Session {
+    /// Open an untitled recovery copy without claiming it has a formal save point.
+    pub fn load_recovered(&mut self, document: Document) {
+        self.load(document);
+        self.saved_revision = u64::MAX;
+    }
+
     /// Finish the current drag before capturing the revision and content together.
     /// The controller is responsible for binding the stamp to a destination path.
     pub fn begin_save(&mut self) -> SaveSnapshot {
