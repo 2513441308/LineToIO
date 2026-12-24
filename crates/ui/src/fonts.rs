@@ -1,6 +1,7 @@
 //! 合并随包与系统字体，旧文档字体标识仅在显示时映射。
 mod catalog;
 use lineto_doc::{FontFamily, FontWeight, Style, TextRun};
+use lineto_render::resolve_text_spans;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -125,14 +126,14 @@ impl CanvasText {
         zoom: f32,
         width: f32,
     ) {
-        let spans = effective_spans(text, runs, style);
+        let spans = resolve_text_spans(text, runs, style);
         let mut keys = std::collections::BTreeSet::new();
         let mut all_fake_bold = true;
         for span in &spans {
-            let fake_bold = span.style.font_weight == FontWeight::Bold
-                && !real_bold_ready(painter, &span.style.font_family);
+            let fake_bold = span.font_weight == FontWeight::Bold
+                && !real_bold_ready(painter, &span.font_family);
             if fake_bold {
-                keys.insert(bold_key(span.style.font_size * zoom));
+                keys.insert(bold_key(span.font_size * zoom));
             } else {
                 all_fake_bold = false;
             }
@@ -201,49 +202,6 @@ fn bold_key(px_size: f32) -> u32 {
     (px_size * 100.0).round().max(0.0) as u32
 }
 
-struct StyledSpan {
-    start: usize,
-    end: usize,
-    style: Style,
-}
-
-/// 把基准样式与分段样式解析为互不重叠的有效样式区间。
-fn effective_spans(text: &str, runs: &[TextRun], style: &Style) -> Vec<StyledSpan> {
-    let char_count = text.chars().count();
-    let mut boundaries = vec![0, char_count];
-    boundaries.extend(
-        runs.iter()
-            .flat_map(|run| [run.start.min(char_count), run.end.min(char_count)]),
-    );
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    let mut spans = Vec::new();
-    for pair in boundaries.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end {
-            continue;
-        }
-        let mut span_style = style.clone();
-        if let Some(over) = runs.iter().find(|run| run.start <= start && run.end >= end) {
-            if let Some(family) = &over.style.font_family {
-                span_style.font_family = family.clone();
-            }
-            if let Some(size) = over.style.font_size {
-                span_style.font_size = size;
-            }
-            if let Some(weight) = over.style.font_weight {
-                span_style.font_weight = weight;
-            }
-        }
-        spans.push(StyledSpan {
-            start,
-            end,
-            style: span_style,
-        });
-    }
-    spans
-}
-
 /// `bold_mask` 为 `Some(key)` 时只把对应像素大小的粗体区间画成可见颜色，
 /// 其余区间保持透明；用于在不重复绘制正常文字的前提下补画粗体。
 pub(crate) fn vertical_align(style: &Style) -> egui::Align {
@@ -264,8 +222,7 @@ fn layout_canvas(
     bold_mask: Option<u32>,
 ) -> Arc<egui::Galley> {
     let color = text_color(style);
-    let spans = effective_spans(text, runs, style);
-    let chars: Vec<char> = text.chars().collect();
+    let spans = resolve_text_spans(text, runs, style);
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = width;
     if text.is_empty() {
@@ -277,13 +234,13 @@ fn layout_canvas(
         );
     }
     for span in &spans {
-        let piece: String = chars[span.start..span.end].iter().collect();
-        let px_size = span.style.font_size * zoom;
-        let real_bold = span.style.font_weight == FontWeight::Bold
-            && real_bold_ready(painter, &span.style.font_family);
+        let piece = &text[span.bytes.clone()];
+        let px_size = span.font_size * zoom;
+        let real_bold =
+            span.font_weight == FontWeight::Bold && real_bold_ready(painter, &span.font_family);
         let span_color = match bold_mask {
             Some(key)
-                if span.style.font_weight == FontWeight::Bold
+                if span.font_weight == FontWeight::Bold
                     && !real_bold
                     && bold_key(px_size) == key =>
             {
@@ -295,17 +252,17 @@ fn layout_canvas(
         let mut format = egui::TextFormat::simple(
             font_id_for_weight(
                 painter.ctx(),
-                &span.style.font_family,
-                span.style.font_weight,
+                &span.font_family,
+                span.font_weight,
                 px_size,
                 real_bold,
             ),
             span_color,
         );
-        if span.style.font_weight == FontWeight::Bold && !real_bold {
+        if span.font_weight == FontWeight::Bold && !real_bold {
             format.extra_letter_spacing = fake_bold_tracking(px_size);
         }
-        job.append(&piece, 0.0, format);
+        job.append(piece, 0.0, format);
     }
     job.halign = match style.text_align {
         lineto_doc::TextAlign::Left => egui::Align::LEFT,
@@ -1408,6 +1365,234 @@ mod tests {
             "粗体应有额外叠画，常规 {regular_count}，粗体 {bold_count}"
         );
     }
+    #[cfg(feature = "independent-text")]
+    #[test]
+    fn fixed_font_backend_comparison_reports_layout_differences() -> Result<(), String> {
+        use lineto_render::text_layout::{FontFace, FontSet, LayoutRequest, TextDirection, layout};
+        use skrifa::MetadataProvider;
+        let inter = FontFamily::Installed("Inter".into());
+        let cjk = FontFamily::Installed("Noto Sans SC".into());
+        let fixtures = vec![
+            (
+                inter.clone(),
+                FontWeight::Normal,
+                Arc::<[u8]>::from(&include_bytes!("../../../assets/fonts/Inter-Regular.ttf")[..]),
+            ),
+            (
+                inter.clone(),
+                FontWeight::Bold,
+                Arc::from(&include_bytes!("../../../assets/fonts/Inter-Bold.ttf")[..]),
+            ),
+            (
+                cjk.clone(),
+                FontWeight::Normal,
+                Arc::from(&include_bytes!("../../../assets/fonts/NotoSansSC-Regular.otf")[..]),
+            ),
+        ];
+        let rtl = FontFamily::Installed("B4 Arial fixture".into());
+        #[cfg(windows)]
+        let fixtures = {
+            let mut fixtures = fixtures;
+            let path =
+                std::path::PathBuf::from(std::env::var_os("WINDIR").ok_or("WINDIR unavailable")?)
+                    .join("Fonts/arial.ttf");
+            let bytes = std::fs::read(path).map_err(|e| format!("Arial RTL fixture: {e}"))?;
+            let f = skrifa::FontRef::new(&bytes).map_err(|e| format!("RTL fixture: {e}"))?;
+            assert!("سلام".chars().all(|c| f.charmap().map(c).is_some()));
+            fixtures.push((rtl.clone(), FontWeight::Normal, Arc::from(bytes)));
+            fixtures
+        };
+        #[cfg(not(windows))]
+        assert!(fixtures.iter().all(|(_, _, bytes)| {
+            skrifa::FontRef::new(bytes)
+                .is_ok_and(|f| f.charmap().map('中').is_some() || f.charmap().map('A').is_some())
+        }));
+        let fonts = FontSet::new(fixtures.iter().map(|(family, weight, bytes)| FontFace {
+            family: family.clone(),
+            weight: *weight,
+            bytes: bytes.clone(),
+            index: 0,
+        }))
+        .map_err(|e| format!("font set: {e:?}"))?;
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::empty();
+        let key = |f, w| {
+            if w == FontWeight::Bold {
+                bold_family_key(f)
+            } else {
+                family_key(f)
+            }
+        };
+        for (family, weight, bytes) in &fixtures {
+            let name = key(family, *weight);
+            defs.font_data.insert(
+                name.clone(),
+                Arc::new(egui::FontData::from_owned(bytes.to_vec())),
+            );
+            defs.families.insert(
+                egui::FontFamily::Name(name.as_str().into()),
+                vec![name, family_key(&cjk)],
+            );
+        }
+        defs.families.insert(
+            egui::FontFamily::Proportional,
+            vec![family_key(&inter), family_key(&cjk)],
+        );
+        ctx.set_fonts(defs);
+        let missing = FontFamily::Installed("not in the supplied set".into());
+        let runs = [TextRun {
+            start: 2,
+            end: 8,
+            style: lineto_doc::TextStyle {
+                font_family: Some(inter.clone()),
+                font_weight: Some(FontWeight::Bold),
+                font_size: Some(24.0),
+            },
+        }];
+        let mixed = "中 e\u{301} ffi 字\u{10ffff}\nAV 中";
+        for (name, text, family, width, sections) in [
+            ("mixed", mixed, missing, 67.0, runs.as_slice()),
+            ("rtl", "A سلام 12 Z", rtl, 240.0, &[]),
+        ] {
+            let style = Style {
+                font_family: family,
+                text_align: lineto_doc::TextAlign::Left,
+                font_size: 20.0,
+                ..Style::default()
+            };
+            let independent = layout(
+                &fonts,
+                LayoutRequest {
+                    text,
+                    runs: sections,
+                    style: &style,
+                    direction: TextDirection::Auto,
+                    width: Some(f64::from(width)),
+                    line_height: None,
+                },
+            )
+            .map_err(|e| format!("layout: {e:?}"))?;
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let old = CanvasText::layout_runs(ui.painter(), text, sections, &style, 1.0, width);
+                let old_rows: Vec<_> = old.rows.iter().map(|row| (row.text(), row.size.x, row.size.y, row.visuals.mesh_bounds)).collect();
+                let new_rows: Vec<_> = independent.lines.iter().map(|row| (&text[row.bytes.clone()], row.bounds.width(), row.bounds.height(), row.clusters.iter().map(|c| c.scalars.clone()).collect::<Vec<_>>())).collect();
+                let old_positions: Vec<_> = old.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| (r.pos.x+g.pos.x, r.pos.y+g.pos.y))).collect();
+                let new_positions: Vec<_> = independent.lines.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.origin.x,g.origin.y))).collect();
+                println!("{name}: egui rows={old_rows:?}; independent rows={new_rows:?}, ink={:?}", independent.ink_bounds);
+                println!("{name}: egui positions={old_positions:?}; independent positions={new_positions:?}");
+                assert_eq!(old.text(), text);
+                assert!(independent.ink_bounds.is_some());
+                assert!(old.rows.iter().any(|r| r.visuals.mesh_bounds.is_positive()));
+                let mut independently_covered = independent.lines.iter().flat_map(|l| l.clusters.iter().flat_map(|c| c.scalars.clone()).chain(l.hard_break.clone())).collect::<Vec<_>>();
+                independently_covered.sort_unstable();
+                assert_eq!(independently_covered, (0..text.chars().count()).collect::<Vec<_>>());
+                if name == "mixed" {
+                    assert!(independent.lines.iter().flat_map(|l| &l.clusters).any(|c| c.scalars == (2..4)));
+                    assert!(independent.lines.iter().flat_map(|l| &l.clusters).any(|c| c.missing));
+                } else {
+                    let arabic = independent.lines[0].clusters.iter().filter(|c| c.right_to_left && (2..6).contains(&c.scalars.start)).collect::<Vec<_>>();
+                    assert!(arabic.len() >= 2);
+                    assert!(arabic.windows(2).all(|c| c[0].scalars.start > c[1].scalars.start));
+                    #[cfg(windows)]
+                    assert!(arabic.iter().all(|c| !c.missing && !c.fallback));
+                }
+            });
+            out.drop_without_applying_deltas();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_fonts_match_legacy_scalar_sections() {
+        let family = FontFamily::Installed("Inter".into());
+        let regular = family_key(&family);
+        let bold = bold_family_key(&family);
+        let cjk = family_key(&FontFamily::Sans);
+        let style = Style {
+            font_family: FontFamily::Installed("Unavailable B4 test family".into()),
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let text = "中 e\u{301} ffi 字\u{10ffff}\nAV 中";
+        let runs = [TextRun {
+            start: 2,
+            end: 8,
+            style: lineto_doc::TextStyle {
+                font_family: Some(family),
+                font_size: Some(24.0),
+                font_weight: Some(FontWeight::Bold),
+            },
+        }];
+        for ppp in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut defs = egui::FontDefinitions::empty();
+            for (key, bytes) in [
+                (
+                    &regular,
+                    &include_bytes!("../../../assets/fonts/Inter-Regular.ttf")[..],
+                ),
+                (
+                    &bold,
+                    &include_bytes!("../../../assets/fonts/Inter-Bold.ttf")[..],
+                ),
+                (
+                    &cjk,
+                    &include_bytes!("../../../assets/fonts/NotoSansSC-Regular.otf")[..],
+                ),
+            ] {
+                defs.font_data
+                    .insert(key.clone(), Arc::new(egui::FontData::from_static(bytes)));
+                defs.families.insert(
+                    egui::FontFamily::Name(key.as_str().into()),
+                    vec![key.clone(), cjk.clone()],
+                );
+            }
+            defs.families.insert(
+                egui::FontFamily::Proportional,
+                vec![regular.clone(), cjk.clone()],
+            );
+            ctx.set_fonts(defs);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(ui.pixels_per_point(), ppp);
+                let mut reference = egui::text::LayoutJob::default();
+                reference.wrap.max_width = 66.0;
+                reference.halign = egui::Align::Center;
+                for (s, id) in [
+                    ("中 ", egui::FontId::proportional(20.0)),
+                    (
+                        "e\u{301} ffi",
+                        egui::FontId::new(24.0, egui::FontFamily::Name(bold.as_str().into())),
+                    ),
+                    (" 字\u{10ffff}\nAV 中", egui::FontId::proportional(20.0)),
+                ] {
+                    reference.append(s, 0.0, egui::TextFormat::simple(id, text_color(&style)));
+                }
+                let expected = ui.painter().layout_job(reference);
+                let actual = CanvasText::layout_runs(ui.painter(), text, &runs, &style, 1.0, 66.0);
+                assert_eq!(actual.text(), text);
+                assert_eq!(actual.rect, expected.rect);
+                assert!(actual.rows.len() > 2, "样本除硬换行外还应发生软换行");
+                assert_eq!(actual.rows.len(), expected.rows.len());
+                for (row, reference) in actual.rows.iter().zip(&expected.rows) {
+                    assert_eq!(row.pos, reference.pos);
+                    assert_eq!(row.row, reference.row);
+                }
+                for i in 0..=text.chars().count() {
+                    let cursor = egui::text::CCursor::new(i);
+                    let expected_caret = expected.pos_from_cursor(cursor);
+                    assert_eq!(actual.pos_from_cursor(cursor), expected_caret);
+                    let point = expected_caret.center().to_vec2();
+                    assert_eq!(
+                        actual.cursor_from_pos(point),
+                        expected.cursor_from_pos(point)
+                    );
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn mixed_text_runs_only_overlay_bold_spans() {
         let ctx = egui::Context::default();

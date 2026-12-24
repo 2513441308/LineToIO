@@ -14,3 +14,9 @@ mod stroke;
 mod svg;
 pub use display::Scene;
 pub use stroke::stroke_samples;
+
+mod text;
+pub use text::{ResolvedTextSpan, resolve_text_spans};
+
+#[cfg(feature = "independent-text")]
+pub mod text_layout;
