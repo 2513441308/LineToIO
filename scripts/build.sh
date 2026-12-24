@@ -71,8 +71,8 @@ prepare_build() {
 
 # Cargo 报告实际生成的位置，支持自定义 target 目录和编译目标。
 build_executable() {
-  local profile=$1 executable code
-  local -a command=(cargo build --locked -p lineto --bin lineto --message-format=json-render-diagnostics)
+  local profile=$1 binary=${2:-lineto} executable code
+  local -a command=(cargo build --locked -p "$binary" --bin "$binary" --message-format=json-render-diagnostics)
   if [[ $profile == release ]]; then command+=(--release); fi
   status 33 提示 "正在编译 $profile。"
   printf '[命令]' >&2

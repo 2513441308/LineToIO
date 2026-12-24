@@ -23,6 +23,8 @@ use crate::ui_icons::ToolbarIcon;
 mod export_dialog;
 #[path = "main_menu.rs"]
 mod main_menu;
+#[path = "app/session_bridge.rs"]
+mod session_bridge;
 #[path = "app/web_preview.rs"]
 mod web_preview;
 #[path = "workspace_dialogs.rs"]
@@ -87,6 +89,7 @@ struct PasteChord {
 /// 主应用状态。
 pub struct LineToIoApp {
     session: Session,
+    session_bridge: Option<session_bridge::SessionBridge>,
     canvas: CanvasView,
     web_host: Option<Box<dyn crate::WebPreviewHost>>,
     toolbar: Toolbar,
@@ -160,6 +163,7 @@ impl LineToIoApp {
         });
         LineToIoApp {
             session: Session::new(),
+            session_bridge: None,
             canvas,
             web_host: None,
             toolbar,
@@ -1350,33 +1354,8 @@ fn action_keeps_shape_drag(action: &Action) -> bool {
     )
 }
 
-impl eframe::App for LineToIoApp {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if !self.close_confirmed && ctx.input(|i| i.viewport().close_requested()) {
-            let op = lineto_log::next_op();
-            if self.session.has_unsaved_changes() || self.canvas.text_editor.is_open() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.request_document_change(ctx, op, DocumentChange::Close);
-                ctx.request_repaint();
-            } else {
-                self.close_confirmed = true;
-                self.log_document_change(
-                    DocumentChange::Close.event(),
-                    op,
-                    "requested",
-                    "close_requested",
-                );
-            }
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.ensure_fonts(ui.ctx());
-        self.tint_titlebar(frame);
-        self.show_contents(ui);
-        self.update_web_preview(ui.ctx(), frame);
-    }
-}
+#[path = "app/lifecycle.rs"]
+mod lifecycle;
 
 impl LineToIoApp {
     /// 实际窗口与输入回归共用完整工作区入口。

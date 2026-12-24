@@ -2,12 +2,7 @@
 use base64::display::Base64Display;
 use lineto_geom::{Path as GeometryPath, PathCommand, Point, Rect};
 use lineto_render::export::{Color, ExportScene, Mark, Options, Rgba, Viewport};
-use std::{
-    fmt::Write as _,
-    io::{self, Write as _},
-    path::Path,
-    sync::Arc,
-};
+use std::{fmt::Write as _, io, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {
@@ -73,12 +68,7 @@ impl Encoded {
     /// On filesystems without hard links this fails closed; it never publishes a partial file.
     pub fn save_new(&self, path: &Path) -> Result<(), Error> {
         self.validate_extension(path)?;
-        let (temporary, mut file) = crate::create_save_file(path)?;
-        let written = file.write_all(&self.bytes).and_then(|()| file.sync_all());
-        drop(file);
-        let result = written.and_then(|()| std::fs::hard_link(&temporary, path));
-        let _ = std::fs::remove_file(&temporary);
-        result.map_err(Into::into)
+        Ok(crate::write_new(path, &self.bytes)?)
     }
     /// Call only after confirming replacement of this exact user-selected destination.
     pub fn replace_confirmed(&self, path: &Path) -> Result<(), Error> {

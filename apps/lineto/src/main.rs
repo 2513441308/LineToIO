@@ -1,6 +1,8 @@
 //! LineToIO 桌面程序入口。
 
-mod log;
+use lineto_log::writer as log;
+#[cfg(windows)]
+mod automation;
 #[cfg(windows)]
 mod web_preview;
 
@@ -63,6 +65,13 @@ fn main() -> eframe::Result<()> {
             let app = {
                 let mut app = app;
                 app.set_web_preview_host(web_preview::NativeWebPreview::new(cc.egui_ctx.clone()));
+                if let Some(instance) = std::env::args()
+                    .skip(1)
+                    .find_map(|arg| arg.strip_prefix("--automation=").map(str::to_owned))
+                    && let Err(error) = automation::attach(&mut app, cc.egui_ctx.clone(), &instance)
+                {
+                    eprintln!("Cannot enable LineToIO automation: {}", error);
+                }
                 app
             };
             Ok(Box::new(app))

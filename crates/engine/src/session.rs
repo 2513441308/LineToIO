@@ -7,6 +7,8 @@ use lineto_log::{DocVersion, current_op, with_new_op};
 
 use crate::{ChangeSet, Command, History, SessionId};
 
+mod batch;
+
 /// 当前选中的元素集合。
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
@@ -367,70 +369,6 @@ impl Session {
 
     /// 原子执行一批命令。
     ///
-    /// 批内每条命令都在前一条规划后的临时文档上继续规划与校验；全部通过后只记录
-    /// 一次历史、推进一次修订号，一次撤销即可整体回退。批内无变化的命令跳过；
-    /// 任一条被拒绝则整批放弃，文档、历史与重做栈保持不变。不与进行中的拖动合并。
-    pub fn execute_batch(&mut self, commands: Vec<Command>) -> CommandOutcome {
-        if current_op().is_none() {
-            return with_new_op(|_| self.execute_batch(commands));
-        }
-        let before = self.doc_version();
-        let finalized = self.finalized_translation();
-        let base = finalized.as_ref().unwrap_or(&self.doc);
-        let mut working = base.clone();
-        let mut changed = Vec::new();
-        let mut selection = SelectionChange::Keep;
-        for command in &commands {
-            match validate_batch_targets(&working, command)
-                .and_then(|()| plan_command(&working, command))
-            {
-                Ok(planned) => {
-                    working = planned.doc;
-                    changed.extend(planned.changed);
-                    if !planned.assign_frames_after.is_empty() {
-                        update_frame_assignments(&mut working, &planned.assign_frames_after);
-                    }
-                    if !matches!(planned.selection, SelectionChange::Keep) {
-                        selection = planned.selection;
-                    }
-                }
-                Err("unchanged") => {}
-                Err(reason) => {
-                    self.log_rejected("batch", before, reason);
-                    return CommandOutcome::Rejected { reason };
-                }
-            }
-        }
-        // Pending ownership is the batch's starting point, not part of its net
-        // effect. A no-op cannot finalize a gesture or change undo/redo.
-        let mut change = ChangeSet::new(self.id, before, before);
-        change.compare(base, &working);
-        if change.is_empty() {
-            self.log_rejected("batch", before, "unchanged");
-            return CommandOutcome::Unchanged;
-        }
-        if finalized.is_some() {
-            change = self.compare_documents(&working);
-        }
-        self.translation = None;
-        let previous = std::mem::replace(&mut self.doc, working);
-        self.record_command_history(previous, finalized);
-        self.apply_selection(selection);
-        self.record_change(change);
-        self.last_command_op = current_op();
-        let after = self.doc_version();
-        tracing::event!(
-            target: "engine",
-            tracing::Level::INFO,
-            event = "command.finished",
-            command = "batch",
-            result = "applied",
-            doc_before = before.packed(),
-            doc = after.packed()
-        );
-        CommandOutcome::Applied { changed }
-    }
-
     fn record_command_history(&mut self, previous: Document, finalized: Option<Document>) {
         if let Some(finalized) = finalized {
             // The undo target includes the finalized frame ownership; it never had

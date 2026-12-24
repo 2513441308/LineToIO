@@ -1,5 +1,4 @@
 # 既有超限项。列为路径、函数名（文件为空）、实际行数，使用 Tab 分隔。
-apps/lineto/src/log.rs		1268
 crates/doc/src/outline.rs		2207
 crates/engine/src/session.rs		3924
 crates/engine/src/session.rs	plan_command	756
