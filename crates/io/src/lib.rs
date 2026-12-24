@@ -9,7 +9,7 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -30,6 +30,22 @@ pub mod dialog;
 /// 文件扩展名，保存对话框默认追加。
 pub const FILE_EXTENSION: &str = "lto";
 
+// Legacy JSON uses base64 resources; retain bounds before parsing or decoding.
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_DOCUMENT_PIXELS: usize = 64 * 1024 * 1024;
+
+fn read_utf8(source: impl Read, limit: usize) -> io::Result<String> {
+    let mut text = String::new();
+    source.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "文档超过文件大小上限",
+        ));
+    }
+    Ok(text)
+}
+
 /// 读一个 `.lto` 文件。错误含 IO 与格式两类，由调用方决定如何提示。
 ///
 /// 日志只记录阶段和固定类别，不记录路径、文件名或原始错误串。
@@ -41,12 +57,13 @@ pub fn open(path: &Path) -> Result<Document, json::Error> {
 }
 
 fn open_logged(path: &Path) -> Result<Document, json::Error> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match File::open(path).and_then(|file| read_utf8(file, MAX_DOCUMENT_BYTES)) {
         Ok(text) => text,
         Err(error) => {
             let kind = match error.kind() {
                 io::ErrorKind::NotFound => "not_found",
                 io::ErrorKind::PermissionDenied => "permission_denied",
+                io::ErrorKind::InvalidData => "invalid_data",
                 _ => "read_failed",
             };
             tracing::event!(
@@ -167,5 +184,24 @@ fn create_save_file(path: &Path) -> io::Result<(PathBuf, File)> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_utf8_file_must_fit_read_budget() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(read_utf8("文".as_bytes(), 3)?, "文");
+        assert_eq!(
+            read_utf8(&b"abcd"[..], 3).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+        assert_eq!(
+            read_utf8(&[0xff][..], 3).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+        Ok(())
     }
 }

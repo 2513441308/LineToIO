@@ -15,10 +15,13 @@ pub fn open(path: &Path) -> Result<Arc<RasterImage>, String> {
                 .read_to_end(&mut bytes)
         })
         .map_err(|error| format!("无法读取图像：{error}"))?;
-    decode(&bytes, None)
+    decode(&bytes, None, MAX_IMAGE_PIXELS)
 }
 
-pub(crate) fn from_source(source: &str) -> Result<Arc<RasterImage>, String> {
+pub(crate) fn from_source(
+    source: &str,
+    remaining_pixels: usize,
+) -> Result<Arc<RasterImage>, String> {
     if source.len() > 32 + MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return Err("图像文件超过 16 MiB".into());
     }
@@ -33,10 +36,14 @@ pub(crate) fn from_source(source: &str) -> Result<Arc<RasterImage>, String> {
     let bytes = STANDARD
         .decode(payload)
         .map_err(|_| "图像数据无效".to_owned())?;
-    decode(&bytes, Some(format))
+    decode(&bytes, Some(format), remaining_pixels)
 }
 
-fn decode(bytes: &[u8], expected: Option<ImageFormat>) -> Result<Arc<RasterImage>, String> {
+fn decode(
+    bytes: &[u8],
+    expected: Option<ImageFormat>,
+    remaining_pixels: usize,
+) -> Result<Arc<RasterImage>, String> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("图像文件超过 16 MiB".into());
     }
@@ -59,6 +66,9 @@ fn decode(bytes: &[u8], expected: Option<ImageFormat>) -> Result<Arc<RasterImage
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS as u64 {
         return Err("图像超过 1600 万像素".into());
+    }
+    if u64::from(width) * u64::from(height) > remaining_pixels as u64 {
+        return Err("文档图像总像素超过上限".into());
     }
     let orientation = decoder.orientation().map_err(error)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(error)?;

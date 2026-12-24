@@ -294,6 +294,38 @@ fn frozen_v1_to_v8_fixtures_preserve_semantics() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn v9_webpage_sources_round_trip_without_fetching_them() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::WebpageSource;
+    let json = r#"{"version":9,"elements":[
+        {"id":7,"kind":{"webpage":{"bounds":{"min_x":0,"min_y":0,"max_x":240,"max_y":160},"url":"https://example.invalid/v9","direct":true}}},
+        {"id":9,"kind":{"webpage":{"bounds":{"min_x":250,"min_y":0,"max_x":490,"max_y":160},"html":"<p>静态网页</p>"}}}
+    ]}"#;
+    let path = std::env::temp_dir().join(format!("lineto-v9-{}.lto", std::process::id()));
+    std::fs::write(&path, json)?;
+    let doc = lineto_io::open(&path)?;
+    let elements: Vec<_> = doc.elements().iter().collect();
+    assert_eq!(elements.iter().map(|e| e.id.0).collect::<Vec<_>>(), [7, 9]);
+    assert!(
+        matches!(&elements[0].kind, ElementKind::Webpage { source: WebpageSource::Url { url, direct: true }, .. } if url == "https://example.invalid/v9")
+    );
+    assert!(
+        matches!(&elements[1].kind, ElementKind::Webpage { source: WebpageSource::Html(html), .. } if html.as_ref() == "<p>静态网页</p>")
+    );
+    let saved = path.with_extension("copy.lto");
+    lineto_io::save(&saved, &doc)?;
+    assert!(std::fs::read_to_string(&saved)?.starts_with("{\n  \"version\": 9,"));
+    assert!(
+        doc.elements()
+            .iter()
+            .eq(lineto_io::open(&saved)?.elements().iter())
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, json);
+    std::fs::remove_file(saved)?;
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn opening_a_missing_file_reports_an_error() {
     let path = std::env::temp_dir().join("lineto-does-not-exist-xyz.lto");
     let result = lineto_io::open(&path);

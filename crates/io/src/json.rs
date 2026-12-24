@@ -26,6 +26,9 @@ use lineto_geom::{Point, Rect};
 
 use crate::FORMAT_VERSION;
 
+mod syntax;
+use syntax::{Object, Value};
+
 /// 序列化错误。
 #[derive(Debug)]
 pub enum Error {
@@ -582,14 +585,7 @@ pub struct DecodeFailure {
 
 pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
     let fail = |kind: FailureKind, error: Error| DecodeFailure { error, kind };
-    let mut parser = Parser::new(text);
-    let value = parser
-        .parse_value()
-        .map_err(|error| fail(FailureKind::Syntax, error))?;
-    parser.skip_ws();
-    if parser.peek().is_some() {
-        return Err(fail(FailureKind::Syntax, invalid("文档结束后还有多余内容")));
-    }
+    let value = syntax::parse(text).map_err(|error| fail(FailureKind::Syntax, error))?;
     let root = value
         .as_object()
         .ok_or_else(|| fail(FailureKind::Structure, invalid("顶层必须是对象")))?;
@@ -619,10 +615,10 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
         }
         None => &[],
     };
-    let mut image_cache = std::collections::HashMap::new();
+    let mut images = LegacyImages::new(images);
     let mut doc = Document::new();
     for item in elements {
-        let element = read_element(version, item, images, &mut image_cache)
+        let element = read_element(version, item, &mut images)
             .map_err(|error| fail(FailureKind::Element, error))?;
         if doc.elements().get(element.id).is_some() {
             return Err(fail(
@@ -660,11 +656,42 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
     Ok(doc)
 }
 
-fn read_element<'a>(
+struct LegacyImages<'a> {
+    table: &'a [Value],
+    cache: std::collections::HashMap<&'a str, std::sync::Arc<lineto_doc::RasterImage>>,
+    remaining_pixels: usize,
+}
+
+impl<'a> LegacyImages<'a> {
+    fn new(table: &'a [Value]) -> Self {
+        Self {
+            table,
+            cache: Default::default(),
+            remaining_pixels: crate::MAX_DOCUMENT_PIXELS,
+        }
+    }
+
+    fn get(&mut self, resource: usize) -> Result<std::sync::Arc<lineto_doc::RasterImage>, Error> {
+        let source = self
+            .table
+            .get(resource)
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("找不到图像资源"))?;
+        if let Some(image) = self.cache.get(source) {
+            return Ok(image.clone());
+        }
+        let data = crate::raster::from_source(source, self.remaining_pixels)
+            .map_err(|error| invalid(&error))?;
+        self.remaining_pixels -= data.rgba().len() / 4;
+        self.cache.insert(source, data.clone());
+        Ok(data)
+    }
+}
+
+fn read_element(
     version: u32,
     value: &Value,
-    images: &'a [Value],
-    image_cache: &mut std::collections::HashMap<&'a str, std::sync::Arc<lineto_doc::RasterImage>>,
+    images: &mut LegacyImages<'_>,
 ) -> Result<Element, Error> {
     let obj = value.as_object().ok_or_else(|| invalid("元素必须是对象"))?;
     let id = get_unsigned(obj, "id")?;
@@ -683,6 +710,9 @@ fn read_element<'a>(
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("元素缺少 kind"))?;
 
+    if kind_obj.len() != 1 {
+        return Err(invalid("元素必须恰好指定一种类型"));
+    }
     let locked = match obj.get("locked") {
         None => false,
         Some(Value::Bool(locked)) if version >= 4 => *locked,
@@ -769,17 +799,7 @@ fn read_element<'a>(
             obj.get("bounds")
                 .ok_or_else(|| invalid("image 缺少 bounds"))?,
         )?;
-        let resource: usize = get_unsigned(obj, "resource")?;
-        let source = images
-            .get(resource)
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("找不到图像资源"))?;
-        let data = match image_cache.entry(source) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry
-                .insert(crate::raster::from_source(source).map_err(|error| invalid(&error))?)
-                .clone(),
-        };
+        let data = images.get(get_unsigned(obj, "resource")?)?;
         if !lineto_doc::valid_image_bounds(bounds, &data) {
             return Err(invalid("图像边界或长宽比无效"));
         }
@@ -876,9 +896,9 @@ fn read_style(version: u32, value: &Value) -> Result<Style, Error> {
         .ok_or_else(|| invalid("style 必须是对象"))?;
     let default = Style::default();
     Ok(Style {
-        fill: read_rgba(obj.get("fill")).unwrap_or(default.fill),
-        stroke: read_rgba(obj.get("stroke")).unwrap_or(default.stroke),
-        text_color: read_rgba(obj.get("text_color")).unwrap_or(default.text_color),
+        fill: read_rgba(obj.get("fill"))?.unwrap_or(default.fill),
+        stroke: read_rgba(obj.get("stroke"))?.unwrap_or(default.stroke),
+        text_color: read_rgba(obj.get("text_color"))?.unwrap_or(default.text_color),
         stroke_width: opt_f32(obj, "stroke_width")?.unwrap_or(default.stroke_width),
         corner_radius: opt_f32(obj, "corner_radius")?.unwrap_or(default.corner_radius),
         font_size: opt_f32(obj, "font_size")?.unwrap_or(default.font_size),
@@ -1023,7 +1043,13 @@ fn read_rect(value: &Value) -> Result<Rect, Error> {
 
 fn read_endpoint(value: &Value) -> Result<ArrowEndpoint, Error> {
     let obj = value.as_object().ok_or_else(|| invalid("端点必须是对象"))?;
-    if let Some(point) = obj.get("free").and_then(Value::as_object) {
+    if obj.contains_key("free") && (obj.contains_key("bound") || obj.contains_key("direction")) {
+        return Err(invalid("端点不能同时是自由位置和绑定"));
+    }
+    if let Some(value) = obj.get("free") {
+        let point = value
+            .as_object()
+            .ok_or_else(|| invalid("自由端点必须是对象"))?;
         return Ok(ArrowEndpoint::Free(Point::new(
             get_number(point, "x")?,
             get_number(point, "y")?,
@@ -1045,13 +1071,18 @@ fn read_endpoint(value: &Value) -> Result<ArrowEndpoint, Error> {
     Err(invalid("端点缺少 free 或 bound"))
 }
 
-fn read_rgba(value: Option<&Value>) -> Option<[u8; 4]> {
-    let arr = value?.as_array()?;
-    let mut out = [0u8; 4];
-    for (i, item) in arr.iter().take(4).enumerate() {
-        out[i] = item.as_number()? as u8;
-    }
-    Some(out)
+fn read_rgba(value: Option<&Value>) -> Result<Option<[u8; 4]>, Error> {
+    let Some(value) = value else { return Ok(None) };
+    let Some([r, g, b, a]) = value.as_array().map(Vec::as_slice) else {
+        return Err(invalid("颜色必须有四个 RGBA 分量"));
+    };
+    let channel = |value: &Value| match value {
+        Value::Number(n) => n
+            .parse::<u8>()
+            .map_err(|_| invalid("颜色分量必须是 0 到 255 的整数")),
+        _ => Err(invalid("颜色分量必须是 0 到 255 的整数")),
+    };
+    Ok(Some([channel(r)?, channel(g)?, channel(b)?, channel(a)?]))
 }
 
 fn opt_f32(obj: &Object, key: &str) -> Result<Option<f32>, Error> {
@@ -1164,269 +1195,6 @@ fn invalid(msg: &str) -> Error {
 }
 
 // ---------------------------------------------------------------- 极简 JSON
-
-fn is_json_number(text: &str) -> bool {
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    let integer = unsigned.split(['.', 'e', 'E']).next().unwrap_or_default();
-    !integer.is_empty()
-        && (integer.len() == 1 || !integer.starts_with('0'))
-        && integer.bytes().all(|b| b.is_ascii_digit())
-        && !unsigned.contains(".e")
-        && !unsigned.contains(".E")
-        && !unsigned.ends_with('.')
-}
-
-type Object = std::collections::BTreeMap<String, Value>;
-
-/// 只覆盖本格式所需的 JSON 子集：对象、数组、字符串、数字、布尔、null。
-#[derive(Debug, Clone, PartialEq)]
-enum Value {
-    Null,
-    Bool(bool),
-    Number(String),
-    Str(String),
-    Array(Vec<Value>),
-    Object(Object),
-}
-
-impl Value {
-    fn as_object(&self) -> Option<&Object> {
-        match self {
-            Value::Object(o) => Some(o),
-            _ => None,
-        }
-    }
-    fn as_array(&self) -> Option<&Vec<Value>> {
-        match self {
-            Value::Array(a) => Some(a),
-            _ => None,
-        }
-    }
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Value::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-    fn as_number(&self) -> Option<f64> {
-        match self {
-            Value::Number(n) => n.parse::<f64>().ok().filter(|n| n.is_finite()),
-            _ => None,
-        }
-    }
-}
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Self {
-        Parser {
-            bytes: text.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn parse_value(&mut self) -> Result<Value, Error> {
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
-            Some(b'"') => Ok(Value::Str(self.parse_string()?)),
-            Some(b't') => self.parse_literal("true", Value::Bool(true)),
-            Some(b'f') => self.parse_literal("false", Value::Bool(false)),
-            Some(b'n') => self.parse_literal("null", Value::Null),
-            Some(c) if c == b'-' || c.is_ascii_digit() => self.parse_number(),
-            Some(c) => Err(invalid(&format!("意外的字符 {}", c as char))),
-            None => Err(invalid("意外的结尾")),
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<Value, Error> {
-        self.expect(b'{')?;
-        let mut map = Object::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Value::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            self.expect(b':')?;
-            let value = self.parse_value()?;
-            map.insert(key, value);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(Value::Object(map));
-                }
-                _ => return Err(invalid("对象缺少 , 或 }")),
-            }
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<Value, Error> {
-        self.expect(b'[')?;
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Value::Array(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(Value::Array(items));
-                }
-                _ => return Err(invalid("数组缺少 , 或 ]")),
-            }
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, Error> {
-        self.expect(b'"')?;
-        let mut out = String::new();
-        loop {
-            match self.peek() {
-                None => return Err(invalid("字符串未闭合")),
-                Some(b'"') => {
-                    self.pos += 1;
-                    return Ok(out);
-                }
-                Some(b'\\') => {
-                    self.pos += 1;
-                    let esc = self.peek().ok_or_else(|| invalid("转义未完成"))?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            // 代理对：高代理后紧跟 \u 低代理才组成一个字符。
-                            if (0xD800..0xDC00).contains(&code)
-                                && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
-                            {
-                                self.pos += 2;
-                                let low = self.parse_hex4()?;
-                                let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                                out.push(
-                                    char::from_u32(combined)
-                                        .ok_or_else(|| invalid("非法代理对"))?,
-                                );
-                            } else {
-                                out.push(char::from_u32(code).ok_or_else(|| invalid("非法转义"))?);
-                            }
-                        }
-                        other => {
-                            return Err(invalid(&format!("未知转义 \\{}", other as char)));
-                        }
-                    }
-                }
-                Some(_) => {
-                    let start = self.pos;
-                    while let Some(c) = self.peek() {
-                        if c == b'"' || c == b'\\' {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    // 输入来自已通过 UTF-8 校验的 &str，这段字节一定是合法边界。
-                    out.push_str(
-                        std::str::from_utf8(&self.bytes[start..self.pos])
-                            .map_err(|_| invalid("字符串含非法 UTF-8"))?,
-                    );
-                }
-            }
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u32, Error> {
-        if self.pos + 4 > self.bytes.len() {
-            return Err(invalid("\\u 转义不完整"));
-        }
-        let mut value = 0u32;
-        for i in 0..4 {
-            let c = self.bytes[self.pos + i];
-            let digit = match c {
-                b'0'..=b'9' => c - b'0',
-                b'a'..=b'f' => c - b'a' + 10,
-                b'A'..=b'F' => c - b'A' + 10,
-                _ => return Err(invalid("\\u 含非十六进制字符")),
-            };
-            value = value * 16 + u32::from(digit);
-        }
-        self.pos += 4;
-        Ok(value)
-    }
-
-    fn parse_number(&mut self) -> Result<Value, Error> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' || c == b'+' || c == b'-' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| invalid("数字含非法字节"))?;
-        if !is_json_number(text) || !text.parse::<f64>().is_ok_and(f64::is_finite) {
-            return Err(invalid(&format!("非法数字 {text}")));
-        }
-        Ok(Value::Number(text.into()))
-    }
-
-    fn parse_literal(&mut self, word: &str, value: Value) -> Result<Value, Error> {
-        if self.bytes[self.pos..].starts_with(word.as_bytes()) {
-            self.pos += word.len();
-            Ok(value)
-        } else {
-            Err(invalid(&format!("期望 {word}")))
-        }
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(c) = self.peek() {
-            if c.is_ascii_whitespace() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn expect(&mut self, byte: u8) -> Result<(), Error> {
-        if self.peek() == Some(byte) {
-            self.pos += 1;
-            Ok(())
-        } else {
-            Err(invalid(&format!("期望 {}", byte as char)))
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-}
 
 #[cfg(test)]
 // 测试里失败就该立刻中断，允许 expect/panic；生产代码仍然禁止。
@@ -1724,9 +1492,81 @@ mod tests {
             "{\"version\":1.5,\"elements\":[]}",
             "{\"version\":4294967296,\"elements\":[]}",
             "{\"version\":1,\"elements\":[],\"number\":1e999}",
+            r#"{"version":1,"version":2,"elements":[]}"#,
+            r#"{"version":1,"elements":[],"extra":"\uD800\uE000"}"#,
+            "{\"version\":1,\"elements\":[],\"extra\":\"raw\ncontrol\"}",
+            "{\"version\":1,\x0b\"elements\":[]}",
         ] {
             assert!(from_str(bad).is_err(), "应拒绝 {bad:?}");
         }
+        let input = format!(
+            r#"{{"version":1,"elements":[],"extra":{}null{}}}"#,
+            "[".repeat(65),
+            "]".repeat(65)
+        );
+        assert!(from_str(&input).is_err(), "超出嵌套上限不得构造文档");
+    }
+
+    #[test]
+    fn legacy_colour_distinguishes_absent_null_and_transparency() -> Result<(), Error> {
+        let fixture = |style: &str, extra: &str| {
+            format!(
+                r#"{{"version":4,"elements":[{{"id":5,{extra}"style":{style},"kind":{{"stroke":[[0,0],[3,0]]}}}}]}}"#
+            )
+        };
+        let unset = from_str(&fixture("{}", ""))?;
+        let explicit = from_str(&fixture(r#"{"stroke":[23,42,99,0]}"#, r#""locked":false,"#))?;
+        assert_eq!(
+            unset.elements().get(ElementId(5)).map(|e| e.style.stroke),
+            Some(Style::default().stroke)
+        );
+        assert_eq!(
+            explicit
+                .elements()
+                .get(ElementId(5))
+                .map(|e| (e.style.stroke, e.locked)),
+            Some(([23, 42, 99, 0], false))
+        );
+        for style in [
+            r#"{"stroke":null}"#,
+            r#"{"stroke":[23,42,99]}"#,
+            r#"{"stroke":[23,42,99,256]}"#,
+        ] {
+            assert!(from_str(&fixture(style, "")).is_err());
+        }
+        assert!(from_str(&fixture("{}", r#""locked":null,"#)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_image_budget_counts_unique_decoded_pixels() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let image = |pixel: [u8; 4]| -> Result<Value, Box<dyn std::error::Error>> {
+            let mut data = Vec::new();
+            let mut encoder = png::Encoder::new(&mut data, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&pixel)?;
+            writer.finish()?;
+            Ok(Value::Str(format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(data)
+            )))
+        };
+        let first = image([5, 47, 81, 0])?;
+        let second = image([5, 47, 81, 255])?;
+        let table = [first.clone(), first, second];
+        let mut images = LegacyImages::new(&table);
+        images.remaining_pixels = 1;
+        let first = images.get(0)?;
+        assert_eq!(first.rgba(), [5, 47, 81, 0]);
+        assert!(std::sync::Arc::ptr_eq(&first, &images.get(1)?));
+        assert!(images.get(2).is_err());
+        assert!(images.get(3).is_err());
+        assert_eq!(images.cache.len(), 1);
+        assert_eq!(images.remaining_pixels, 0);
+        Ok(())
     }
 
     #[test]
