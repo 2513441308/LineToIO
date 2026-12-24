@@ -1231,14 +1231,14 @@ fn real_inline_editor_selects_text_applies_properties_and_confirms_once() {
     assert_eq!(app.session.doc().elements().get(id).cloned(), original);
 }
 #[test]
-fn toolbar_hub_retracts_wings_and_opens_them_again() {
+fn toolbar_hub_keeps_one_frame_when_retracting_and_reopening() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
     let mut time = 0.0;
     let mut frame = |app: &mut LineToIoApp, events| {
         time += 1.0 / 60.0;
-        ctx.run_ui(
+        let out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(time),
@@ -1246,15 +1246,24 @@ fn toolbar_hub_retracts_wings_and_opens_them_again() {
                 ..Default::default()
             },
             |_| app.top_toolbar(&ctx, screen),
-        )
-        .drop_without_applying_deltas();
+        );
+        if time > 0.04 {
+            let frames = painted_shapes(&out)
+                .into_iter()
+                .filter(|s| {
+                    matches!(s,
+                egui::Shape::Rect(r) if r.stroke.width == 1.0 && r.fill == Color32::WHITE
+                    && r.rect.height() >= 48.0 && r.rect.height() <= 50.0)
+                })
+                .count();
+            assert_eq!(frames, 1, "展开、动画和收起都只绘制一个连续外框");
+        }
+        out.drop_without_applying_deltas();
         ctx.data(|data| data.get_temp::<Rect>(egui::Id::new("top_tools_rect")))
             .unwrap_or(Rect::NOTHING)
     };
     let mut expanded = Rect::NOTHING;
-    for _ in 0..3 {
-        expanded = frame(&mut app, vec![]);
-    }
+    (0..3).for_each(|_| expanded = frame(&mut app, vec![]));
     assert!(expanded.width() > 400.0 && screen.contains_rect(expanded));
     let center = expanded.center();
     let click = |pressed| {
@@ -1268,30 +1277,21 @@ fn toolbar_hub_retracts_wings_and_opens_them_again() {
             },
         ]
     };
-
     frame(&mut app, click(true));
     frame(&mut app, click(false));
     assert!(!app.toolbar_expanded);
-    let moving = (0..12)
-        .map(|_| frame(&mut app, vec![]))
-        .next_back()
-        .unwrap_or(Rect::NOTHING);
-    assert!(moving.width() < expanded.width() && moving.width() > 64.0);
+    let moving = (0..12).fold(expanded, |_, _| frame(&mut app, vec![]));
+    assert!(moving.width() < expanded.width() && moving.width() > 50.0);
     let mut collapsed = moving;
-    for _ in 0..30 {
-        collapsed = frame(&mut app, vec![]);
-    }
-    assert_eq!(collapsed.size(), egui::Vec2::splat(64.0));
+    (0..30).for_each(|_| collapsed = frame(&mut app, vec![]));
+    assert_eq!(collapsed.size(), egui::Vec2::splat(50.0));
     assert_eq!(collapsed.center(), center);
     assert!(!collapsed.contains(egui::pos2(expanded.left() + 25.0, center.y)));
-
     frame(&mut app, click(true));
     frame(&mut app, click(false));
     assert!(app.toolbar_expanded);
     let mut reopened = collapsed;
-    for _ in 0..35 {
-        reopened = frame(&mut app, vec![]);
-    }
+    (0..35).for_each(|_| reopened = frame(&mut app, vec![]));
     assert_eq!(reopened, expanded);
 }
 

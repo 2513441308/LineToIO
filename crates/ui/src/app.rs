@@ -37,7 +37,8 @@ use settings_editor::SettingsEditor;
 
 /// 工具栏按钮边长，单位为逻辑像素。随系统缩放自动放大，触控也能按。
 const TOOL_BUTTON_SIZE: f32 = 40.0;
-const TOOLBAR_HUB_RADIUS: f32 = 32.0;
+const TOOLBAR_WING_WIDTH: f32 = 224.0;
+const TOOLBAR_HUB_GAP: f32 = 8.0;
 
 #[cfg(test)]
 type TestSavePicker =
@@ -565,110 +566,97 @@ impl LineToIoApp {
     /// 顶部居中工具栏。
     fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) {
         let theme = self.theme;
-        let center = screen.center_top() + Vec2::new(0.0, TOOLBAR_HUB_RADIUS);
         let progress = ctx.animate_bool_with_time(
             egui::Id::new("top_tools_extension"),
             self.toolbar_expanded,
-            0.42,
+            0.24,
         );
         let tools_enabled =
             self.pending_document_change.is_none() && !self.canvas.text_editor.is_open();
-        let mut bounds = Rect::NOTHING;
-        if progress > 0.0 {
-            bounds = toolbar_wing(ctx, screen, center, progress, true, tools_enabled, |ui| {
-                self.left_toolbar_tools(ui, ctx, &theme);
-            })
-            .union(toolbar_wing(
-                ctx,
-                screen,
-                center,
-                progress,
-                false,
-                tools_enabled,
-                |ui| {
-                    self.right_toolbar_tools(ui, ctx, &theme);
-                },
-            ));
-        }
-        let button = self.toolbar_hub(ctx, center, progress);
-        if button.clicked() {
-            self.toolbar_expanded = !self.toolbar_expanded;
-            egui::Popup::close_all(ctx);
-            ctx.request_repaint();
-        }
+        let width = TOOL_BUTTON_SIZE + 2.0 * (TOOLBAR_WING_WIDTH + TOOLBAR_HUB_GAP) * progress;
+        let area = egui::Area::new(egui::Id::new("top_tools"))
+            .fixed_pos(screen.center_top() + Vec2::new(0.0, theme.spacing.md))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                self.island_frame()
+                    .show(ui, |ui| {
+                        let (content, _) = ui.allocate_exact_size(
+                            Vec2::new(width, TOOL_BUTTON_SIZE),
+                            Sense::hover(),
+                        );
+                        let center = content.center();
+                        if progress > 0.0 {
+                            for left in [true, false] {
+                                let mut wing = toolbar_wing(ui, content, left, progress);
+                                if !tools_enabled || progress < 1.0 {
+                                    wing.disable();
+                                }
+                                if left {
+                                    self.left_toolbar_tools(&mut wing, ctx, &theme);
+                                } else {
+                                    self.right_toolbar_tools(&mut wing, ctx, &theme);
+                                }
+                            }
+                        }
+                        let button = self.toolbar_hub(ui, center);
+                        if button.clicked() {
+                            self.toolbar_expanded = !self.toolbar_expanded;
+                            egui::Popup::close_all(ctx);
+                            ctx.request_repaint();
+                        }
+                    })
+                    .response
+                    .rect
+            });
         ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::new("top_tools_rect"), bounds.union(button.rect));
+            data.insert_temp(egui::Id::new("top_tools_rect"), area.inner);
         });
     }
 
-    fn toolbar_hub(&mut self, ctx: &egui::Context, center: egui::Pos2, progress: f32) -> Response {
-        let theme = self.theme;
-        let diameter = 2.0 * TOOLBAR_HUB_RADIUS;
+    fn toolbar_hub(&mut self, ui: &mut egui::Ui, center: egui::Pos2) -> Response {
+        let rect = Rect::from_center_size(center, Vec2::splat(TOOL_BUTTON_SIZE));
+        let response = ui.interact(rect, ui.id().with("hub"), Sense::click());
         let tip = if self.toolbar_expanded {
             "收起工具栏"
         } else {
             "展开工具栏"
         };
-        egui::Area::new(egui::Id::new("top_tools_hub"))
-            .fixed_pos(center)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_size(Vec2::splat(diameter))
-            .fade_in(false)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
-                let radius = CornerRadius::same(TOOLBAR_HUB_RADIUS as u8);
-                let painter = ui.painter();
-                painter.add(crate::ui_style::shadow().as_shape(rect, radius));
-                painter.circle(
-                    rect.center(),
-                    TOOLBAR_HUB_RADIUS - 0.5,
-                    color32(if response.hovered() {
-                        theme.palette.surface_mid
-                    } else {
-                        theme.palette.island
-                    }),
-                    egui::Stroke::new(1.0, color32(theme.palette.border)),
-                );
-                if self.toolbar_logo.is_none()
-                    && let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
-                        "../../../assets/icon.png"
-                    ))
-                {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [icon.width as usize, icon.height as usize],
-                        &icon.rgba,
-                    );
-                    self.toolbar_logo =
-                        Some(ctx.load_texture("LineToIO", image, egui::TextureOptions::LINEAR));
-                }
-                if let Some(logo) = &self.toolbar_logo {
-                    painter.image(
-                        logo.id(),
-                        Rect::from_center_size(rect.center(), Vec2::splat(TOOL_BUTTON_SIZE)),
-                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                if progress > 0.0 && progress < 1.0 {
-                    let stroke = egui::Stroke::new(2.0, color32(theme.palette.brand));
-                    for tooth in 0..12 {
-                        let angle = (tooth as f32 / 12.0 + progress * 0.75) * std::f32::consts::TAU;
-                        let spoke = Vec2::angled(angle);
-                        painter.line_segment(
-                            [rect.center() + 25.0 * spoke, rect.center() + 29.0 * spoke],
-                            stroke,
-                        );
-                    }
-                }
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip)
-                });
-                response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(tip)
-            })
-            .inner
+        if response.hovered() || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(
+                rect,
+                self.theme.radius.md,
+                color32(self.theme.palette.surface_high),
+            );
+        }
+        if self.toolbar_logo.is_none()
+            && let Ok(icon) =
+                eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png"))
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            self.toolbar_logo = Some(ui.ctx().load_texture(
+                "LineToIO",
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        if let Some(logo) = &self.toolbar_logo {
+            ui.painter().image(
+                logo.id(),
+                Rect::from_center_size(center, Vec2::splat(32.0)),
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tip)
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip)
     }
 
     fn left_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
@@ -732,8 +720,8 @@ impl LineToIoApp {
     }
 
     fn right_toolbar_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: &Theme) {
-        // 两翼同宽；右侧较少的工具靠外排布，给中间图标留出空间。
-        ui.add_space(42.0);
+        // 两侧保持同宽，右侧工具与外框的留白和左侧一致。
+        ui.add_space(50.0);
         let connect_active = matches!(self.toolbar.active, Tool::Connect);
         let connect = tool_button(
             ui,
@@ -1149,80 +1137,37 @@ fn pen_icon(tool: Tool) -> ToolbarIcon {
     }
 }
 
-/// 工具栏图标按钮：自绘，拥有完整的悬停/按下/选中三态。
-///
-/// 不用 `egui::Button` 是因为 `frame(false)` 会连背景填充一起丢掉，
-/// 选中态和悬停态都没法表现。这里直接画圆角背景再画符号。
-/// 尺寸以逻辑像素给出，系统缩放（125%、150%）由 egui 自动折算，
-/// 因此高 DPI 屏上按钮会同步变大。
-fn toolbar_wing(
-    ctx: &egui::Context,
-    screen: Rect,
-    center: egui::Pos2,
-    progress: f32,
-    left: bool,
-    tools_enabled: bool,
-    add_tools: impl FnOnce(&mut egui::Ui),
-) -> Rect {
-    const WIDTH: f32 = 224.0;
-    const HEIGHT: f32 = TOOL_BUTTON_SIZE + 10.0;
-    let sign = if left { -1.0 } else { 1.0 };
-    // 每个链节的末段减速，左右同速向中心进出。
-    let step = progress * 10.0;
-    let within_step = step.fract();
-    let travel = (step.floor() + within_step * within_step * (3.0 - 2.0 * within_step)) / 10.0;
-    let edge = center.x + sign * egui::lerp(15.0..=TOOLBAR_HUB_RADIUS + 2.0, travel);
-    let outer = edge + sign * WIDTH * travel;
-    let y = center.y - HEIGHT / 2.0;
-    let x = if left { outer } else { outer - WIDTH };
+/// 两侧工具只负责内容与裁剪，外框统一由顶部工具栏绘制。
+fn toolbar_wing(ui: &mut egui::Ui, content: Rect, left: bool, progress: f32) -> egui::Ui {
+    let edge = content.center().x
+        + if left { -1.0 } else { 1.0 } * (TOOL_BUTTON_SIZE / 2.0 + TOOLBAR_HUB_GAP);
+    let x = if left {
+        edge - TOOLBAR_WING_WIDTH
+    } else {
+        edge
+    };
+    let rect = Rect::from_min_size(
+        egui::pos2(x, content.top()),
+        Vec2::new(TOOLBAR_WING_WIDTH, TOOL_BUTTON_SIZE),
+    );
     let clip = if left {
-        screen.with_max_x(edge)
+        content.with_max_x(edge)
     } else {
-        screen.with_min_x(edge)
+        content.with_min_x(edge)
     };
-    let interactive = travel == 1.0;
-    let label = if left {
-        "top_tools_left"
-    } else {
-        "top_tools_right"
-    };
-    let area = egui::Area::new(egui::Id::new(label))
-        .fixed_pos(egui::pos2(x, y))
-        .default_size(Vec2::new(WIDTH, HEIGHT))
-        .constrain(false)
-        .fade_in(false)
-        .interactable(interactive)
-        .show(ctx, |ui| {
-            ui.set_clip_rect(clip);
-            crate::ui_style::Card::new()
-                .width(WIDTH - 10.0)
-                .padding(4)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.add_enabled_ui(tools_enabled && interactive, add_tools);
-                    });
-                });
-            if !interactive {
-                // 链条沿着浮层底边回收，主按钮在运动结束后恢复响应。
-                let rail =
-                    crate::ui_style::color(Theme::light().palette.brand).gamma_multiply(0.45);
-                let rail_y = y + HEIGHT - 3.0;
-                let interval = 12.0;
-                let phase = (1.0 - travel) * WIDTH % interval;
-                for tooth in 0..(WIDTH / interval) as usize {
-                    let x = outer - sign * (interval * tooth as f32 + phase);
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(egui::pos2(x, rail_y), Vec2::new(7.0, 3.0)),
-                        CornerRadius::same(1),
-                        rail,
-                    );
-                }
-            }
-        });
-    area.response.rect.intersect(clip)
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(if left { "left" } else { "right" })
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(clip.intersect(ui.clip_rect()));
+    child.set_opacity(progress);
+    child.spacing_mut().item_spacing.x = 2.0;
+    child
 }
 
+/// 固定 40 点点击区，图标与选中背景共用同一中心。
 fn tool_button(
     ui: &mut egui::Ui,
     theme: &Theme,
