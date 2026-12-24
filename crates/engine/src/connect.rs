@@ -27,8 +27,8 @@ pub fn shared_arrow_start(
         .then(|| crate::snap_shape_at(doc, point, snap_radius))
         .flatten();
     let mut best = None::<(f64, ArrowEndpoint, Point, Option<ElementId>)>;
-    for element in elements.iter_rev() {
-        if element.locked {
+    for element in elements.visible_in_draw_order().rev() {
+        if elements.is_locked(element.id) {
             continue;
         }
         let ElementKind::Arrow { start, end, .. } = element.kind else {
@@ -83,8 +83,8 @@ pub fn shared_arrow_start(
     let source_id = source?;
     let mut nearest_shared = None::<(f64, ElementId, ArrowEndpoint, Point)>;
     let mut nearest_bound = None::<(f64, ElementId, ArrowEndpoint, Point)>;
-    for element in elements.iter_rev() {
-        if element.locked {
+    for element in elements.visible_in_draw_order().rev() {
+        if elements.is_locked(element.id) {
             continue;
         }
         let ElementKind::Arrow { start, end, .. } = element.kind else {

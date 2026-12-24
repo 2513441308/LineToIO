@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, ShapeKind};
+use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, LayerId, ShapeKind};
 use lineto_log::{DocVersion, current_op, with_new_op};
 
 use crate::{ChangeSet, Command, History, SessionId};
@@ -28,6 +28,20 @@ impl Selection {
 
     pub fn clear(&mut self) {
         self.ids.clear();
+    }
+}
+
+/// A clipboard snapshot. Layer IDs are deliberately not copied between documents.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DocumentFragment {
+    elements: Vec<Element>,
+    containers: Vec<(ElementId, ElementId)>,
+}
+
+impl std::ops::Deref for DocumentFragment {
+    type Target = [Element];
+    fn deref(&self) -> &[Element] {
+        &self.elements
     }
 }
 
@@ -137,6 +151,17 @@ impl Session {
 
     fn record_change(&mut self, mut change: ChangeSet) {
         change.after = self.doc_version();
+        if !change.layers_changed.is_empty()
+            || !change.layer_membership_changed.is_empty()
+            || !change.relations_changed.is_empty()
+        {
+            let store = self.doc.elements();
+            self.selection.ids.retain(|&id| {
+                store
+                    .get(id)
+                    .is_some_and(|element| store.is_visible(element))
+            });
+        }
         self.last_change = Some(change);
     }
 
@@ -213,7 +238,8 @@ impl Session {
             .elements()
             .get(id)
             .filter(|e| {
-                !e.locked
+                self.doc.elements().is_visible(e)
+                    && !self.doc.elements().is_locked(id)
                     && matches!(
                         e.kind,
                         lineto_doc::ElementKind::Shape { .. }
@@ -300,8 +326,8 @@ impl Session {
                         self.translation = None;
                     }
                 }
-                self.record_change(change);
                 self.apply_selection(selection);
+                self.record_change(change);
                 self.last_command_op = current_op();
                 let after = self.doc_version();
                 if merged {
@@ -389,8 +415,8 @@ impl Session {
         self.translation = None;
         let previous = std::mem::replace(&mut self.doc, working);
         self.record_command_history(previous, finalized);
-        self.record_change(change);
         self.apply_selection(selection);
+        self.record_change(change);
         self.last_command_op = current_op();
         let after = self.doc_version();
         tracing::event!(
@@ -419,7 +445,13 @@ impl Session {
     fn finalized_translation(&self) -> Option<Document> {
         let translation = self.translation.as_ref().filter(|drag| drag.recorded)?;
         let mut doc = self.doc.clone();
-        update_frame_assignments(&mut doc, &[translation.id]).then_some(doc)
+        let store = doc.elements();
+        let affected: Vec<_> = store
+            .with_descendants(&[translation.id])
+            .into_iter()
+            .filter(|&id| id == translation.id || store.container_of(id).is_some())
+            .collect();
+        update_frame_assignments(&mut doc, &affected).then_some(doc)
     }
 
     fn apply_selection(&mut self, change: SelectionChange) {
@@ -466,15 +498,25 @@ impl Session {
     /// 在源文档中把选区外的绑定转成复制当时的可见坐标。
     /// 无法确定可见坐标时保留原剪贴板，由界面提示。
     pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {
+        let fragment = self.copy_fragment(ids)?;
+        // The compatibility projection cannot preserve generic containment.
+        fragment.containers.is_empty().then_some(fragment.elements)
+    }
+
+    pub fn copy_fragment(&self, ids: &[ElementId]) -> Option<DocumentFragment> {
         let store = self.doc.elements();
-        let mut copied = ids.to_vec();
-        let mut seen: std::collections::HashSet<_> = copied.iter().copied().collect();
-        for id in ids {
-            if let ElementKind::Frame { members, .. } = &store.get(*id)?.kind {
-                copied.extend(members.iter().copied().filter(|id| seen.insert(*id)));
-            }
-        }
-        copied
+        let copied = store.with_descendants(ids);
+        let seen: HashSet<_> = copied.iter().copied().collect();
+        let containers = copied
+            .iter()
+            .filter_map(|&id| {
+                store
+                    .container_of(id)
+                    .filter(|p| seen.contains(p))
+                    .map(|p| (id, p))
+            })
+            .collect();
+        let elements: Option<Vec<_>> = copied
             .iter()
             .map(|id| {
                 let mut element = store.get(*id)?.clone();
@@ -494,7 +536,11 @@ impl Session {
                 }
                 Some(element)
             })
-            .collect()
+            .collect();
+        Some(DocumentFragment {
+            elements: elements?,
+            containers,
+        })
     }
 
     pub fn undo(&mut self) {
@@ -569,6 +615,21 @@ impl Session {
 /// 归属画框的对象编号；失败时返回固定原因码，`unchanged` 表示命令合法但没有变化。
 fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'static str> {
     use lineto_doc::ElementKind;
+    if matches!(
+        command,
+        Command::AddWebpage { .. }
+            | Command::AddFrame { .. }
+            | Command::AddImage { .. }
+            | Command::AddStroke { .. }
+            | Command::AddShape { .. }
+            | Command::AddText { .. }
+            | Command::Connect { .. }
+            | Command::AddArrow { .. }
+            | Command::AddArrowWithSharedStart { .. }
+            | Command::Paste { .. }
+    ) {
+        require_write_layer(doc, LayerId::DEFAULT)?;
+    }
     match command {
         Command::SetDocumentSettings(settings) => {
             let mut next = doc.clone();
@@ -577,6 +638,52 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 Ok(false) => Err("unchanged"),
                 Err(_) => Err("invalid_document_settings"),
             }
+        }
+        Command::CreateDocumentLayer { name } => {
+            let mut next = doc.clone();
+            next.elements_mut().create_layer(name.clone())?;
+            Ok(planned(next, SelectionChange::Keep, Vec::new()))
+        }
+        Command::UpdateDocumentLayer(layer) => {
+            let mut next = doc.clone();
+            next.elements_mut().set_layer(layer.clone())?;
+            Ok(planned(next, SelectionChange::Keep, Vec::new()))
+        }
+        Command::ReorderDocumentLayer { id, to } => {
+            let mut next = doc.clone();
+            next.elements_mut().reorder_layer(*id, *to)?;
+            Ok(planned(next, SelectionChange::Keep, Vec::new()))
+        }
+        Command::RemoveDocumentLayer { id } => {
+            let mut next = doc.clone();
+            next.elements_mut().remove_layer(*id)?;
+            Ok(planned(next, SelectionChange::Keep, Vec::new()))
+        }
+        Command::MoveToDocumentLayer { ids, layer } => {
+            let mut next = doc.clone();
+            let changed = next.elements_mut().move_to_layer(ids, *layer)?;
+            Ok(planned(next, SelectionChange::Keep, changed))
+        }
+        Command::SetContainer { child, parent } => {
+            let mut next = doc.clone();
+            next.elements_mut().set_container(*child, *parent)?;
+            Ok(planned(next, SelectionChange::Keep, vec![*child]))
+        }
+        Command::PasteFragment {
+            fragment,
+            layer,
+            dx,
+            dy,
+        } => {
+            require_write_layer(doc, *layer)?;
+            plan_paste_fragment(
+                doc,
+                &fragment.elements,
+                &fragment.containers,
+                *layer,
+                *dx,
+                *dy,
+            )
         }
         Command::AddWebpage { bounds, url } => {
             let size = ShapeKind::MIN_INTERACTIVE_SIZE;
@@ -621,6 +728,8 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 .filter_map(|element| {
                     (!matches!(element.kind, ElementKind::Frame { .. })
                         && !clips.contains_key(&element.id)
+                        && next.elements().container_of(element.id).is_none()
+                        && next.elements().element_layer(element.id) == LayerId::DEFAULT
                         && next
                             .elements()
                             .content_bounds(element)
@@ -693,7 +802,13 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             let targets: Vec<ElementId> = ids
                 .iter()
                 .copied()
-                .filter(|id| doc.elements().get(*id).is_some_and(|e| e.locked != *locked))
+                .filter(|id| {
+                    doc.elements().get(*id).is_some_and(|e| {
+                        e.locked != *locked
+                            && doc.elements().is_visible(e)
+                            && !doc.elements().has_inherited_lock(e.id)
+                    })
+                })
                 .collect();
             if targets.is_empty() {
                 return Err("unchanged");
@@ -864,14 +979,23 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
         }
         Command::MoveLayer { id, to } => {
             ensure_unlocked(doc, *id)?;
-            match doc.elements().position(*id) {
-                None => return Err("missing_target"),
-                Some(from) if from == *to => return Err("unchanged"),
-                Some(_) if *to >= doc.elements().len() => return Err("invalid_layer"),
-                Some(_) => {}
+            let store = doc.elements();
+            let from = store.position(*id).ok_or("missing_target")?;
+            let target = if store.layers().len() == 1 {
+                (*to < store.len()).then_some(*to)
+            } else {
+                store
+                    .iter()
+                    .filter(|e| store.element_layer(e.id) == store.element_layer(*id))
+                    .nth(*to)
+                    .and_then(|e| store.position(e.id))
+            }
+            .ok_or("invalid_layer")?;
+            if target == from {
+                return Err("unchanged");
             }
             let mut next = doc.clone();
-            next.elements_mut().move_to(*id, *to);
+            next.elements_mut().move_to(*id, target);
             Ok(planned(next, SelectionChange::Keep, vec![*id]))
         }
         Command::SetStyle { id, style } => {
@@ -1000,42 +1124,37 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             Ok(result)
         }
         Command::Delete { ids } => {
+            let ids: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|&id| ensure_unlocked(doc, id).is_ok())
+                .collect();
             if !ids.iter().any(|id| doc.can_delete(*id)) {
                 return Err("missing_target");
             }
-            let before_ids: Vec<ElementId> = doc.elements().iter().map(|e| e.id).collect();
             let mut next = doc.clone();
             for id in ids {
-                next.delete(*id);
+                next.delete(id);
             }
-            let changed = before_ids
-                .into_iter()
-                .filter(|id| next.elements().get(*id).is_none())
-                .collect();
+            let changed = doc.elements().iter()
+                .filter(|element| match next.elements().get(element.id) {
+                    None => true,
+                    Some(after) => matches!((&element.kind, &after.kind),
+                        (ElementKind::Arrow { start, end, .. }, ElementKind::Arrow { start: a, end: b, .. }) if (start, end) != (a, b)),
+                }).map(|element| element.id).collect();
             Ok(planned(next, SelectionChange::Clear, changed))
         }
         Command::Translate { ids, dx, dy } => {
             let (dx, dy) = (*dx, *dy);
-            let mut targets = ids.clone();
-            for id in ids {
-                if let Some(Element {
-                    kind: ElementKind::Frame { members, .. },
-                    locked: false,
-                    ..
-                }) = doc.elements().get(*id)
-                {
-                    if members
-                        .iter()
-                        .any(|member| doc.elements().get(*member).is_some_and(|e| e.locked))
-                    {
-                        return Err("locked_member");
-                    }
-                    for &member in members {
-                        if !targets.contains(&member) {
-                            targets.push(member);
-                        }
-                    }
-                }
+            let store = doc.elements();
+            let roots: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|&id| ensure_unlocked(doc, id).is_ok())
+                .collect();
+            let mut targets = store.with_descendants(&roots);
+            if targets.iter().any(|&id| store.is_locked(id)) {
+                return Err("locked_member");
             }
             if !dx.is_finite() || !dy.is_finite() {
                 return Err("invalid_parameters");
@@ -1046,21 +1165,17 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             let mut found = false;
             let mut changed = false;
             for id in &targets {
-                match doc
-                    .elements()
-                    .get(*id)
-                    .filter(|e| !e.locked)
-                    .map(|e| &e.kind)
-                {
+                match doc.elements().get(*id).map(|e| &e.kind) {
                     Some(ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. }) => {
                         found = true;
-                        if bounds.min_x + dx != bounds.min_x
-                            || bounds.min_y + dy != bounds.min_y
-                            || bounds.max_x + dx != bounds.max_x
-                            || bounds.max_y + dy != bounds.max_y
+                        let moved = offset_rect(*bounds, dx, dy);
+                        if ![moved.min_x, moved.min_y, moved.max_x, moved.max_y]
+                            .into_iter()
+                            .all(f64::is_finite)
                         {
-                            changed = true;
+                            return Err("invalid_geometry");
                         }
+                        changed |= moved != *bounds;
                     }
                     Some(ElementKind::Image { bounds, data }) => {
                         found = true;
@@ -1082,9 +1197,11 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                     }
                     Some(ElementKind::Arrow { start, end, .. }) => {
                         found = true;
-                        if start.translated(dx, dy) != *start || end.translated(dx, dy) != *end {
-                            changed = true;
+                        let (a, b) = (start.translated(dx, dy), end.translated(dx, dy));
+                        if [a,b].into_iter().any(|e| matches!(e, ArrowEndpoint::Free(p) if !p.x.is_finite() || !p.y.is_finite())) {
+                            return Err("invalid_geometry");
                         }
+                        changed |= a != *start || b != *end;
                     }
                     Some(ElementKind::Stroke { points }) => {
                         found = true;
@@ -1105,7 +1222,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             let mut next = doc.clone();
             let mut changed_arrows = Vec::new();
             for id in &targets {
-                if let Some(element) = next.elements_mut().get_mut(*id).filter(|e| !e.locked) {
+                if let Some(element) = next.elements_mut().get_mut(*id) {
                     match &mut element.kind {
                         ElementKind::Shape { bounds, .. }
                         | ElementKind::Text { bounds, .. }
@@ -1139,8 +1256,14 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 next.elements_mut().clear_shared_arrow_start(id);
             }
             targets.retain(|&id| next.elements().get(id) != doc.elements().get(id));
+            let mut frame_candidates = roots;
+            for &id in &targets {
+                if store.container_of(id).is_some() && !frame_candidates.contains(&id) {
+                    frame_candidates.push(id);
+                }
+            }
             let mut result = planned(next, SelectionChange::Keep, targets);
-            result.assign_frames_after = ids.clone();
+            result.assign_frames_after = frame_candidates;
             Ok(result)
         }
         Command::TranslateShapeAndSnap {
@@ -1172,19 +1295,23 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             if final_bounds == original_bounds {
                 return Err("unchanged");
             }
-            let Some(plan) =
-                crate::snap::plan_reverse_snap(doc, *shape_id, final_bounds, snap_threshold)
-            else {
+            let translated = plan_command(
+                doc,
+                &Command::Translate {
+                    ids: vec![*shape_id],
+                    dx,
+                    dy,
+                },
+            )?;
+            let Some(plan) = crate::snap::plan_reverse_snap(
+                &translated.doc,
+                *shape_id,
+                final_bounds,
+                snap_threshold,
+            ) else {
                 return Err("invalid_plan");
             };
-            let mut final_doc = doc.clone();
-            let Some(element) = final_doc.elements_mut().get_mut(*shape_id) else {
-                return Err("missing_target");
-            };
-            let ElementKind::Shape { bounds, .. } = &mut element.kind else {
-                return Err("missing_target");
-            };
-            *bounds = final_bounds;
+            let mut final_doc = translated.doc;
             if !crate::snap::apply_plan(&mut final_doc, &plan) {
                 return Err("apply_failed");
             }
@@ -1192,9 +1319,13 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             if !crate::snap::validate_affected_arrows(&final_doc, &affected) {
                 return Err("invalid_arrow");
             }
-            update_frame_assignments(&mut final_doc, &[*shape_id]);
-            let mut changed = vec![*shape_id];
-            changed.extend(affected);
+            update_frame_assignments(&mut final_doc, &translated.assign_frames_after);
+            let mut changed = translated.changed;
+            for id in affected {
+                if !changed.contains(&id) {
+                    changed.push(id);
+                }
+            }
             Ok(planned(final_doc, SelectionChange::Keep, changed))
         }
         Command::SetArrowEndpoints { id, start, end } => {
@@ -1213,14 +1344,18 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             result.assign_frames_after = vec![*existing_id, id];
             Ok(result)
         }
-        Command::Paste { elements, dx, dy } => plan_paste(doc, elements, *dx, *dy),
+        Command::Paste { elements, dx, dy } => {
+            plan_paste_fragment(doc, elements, &[], LayerId::DEFAULT, *dx, *dy)
+        }
     }
 }
 
 /// 在临时文档中重绑并验证一整批粘贴内容，失败不改变原文档。
-fn plan_paste(
+fn plan_paste_fragment(
     doc: &Document,
     elements: &[Element],
+    containers: &[(ElementId, ElementId)],
+    layer: LayerId,
     dx: f64,
     dy: f64,
 ) -> Result<PlannedCommand, &'static str> {
@@ -1308,10 +1443,16 @@ fn plan_paste(
         ids.push(element.id);
         next.add(element);
     }
+    let links: Option<Vec<_>> = containers
+        .iter()
+        .map(|(child, parent)| Some((*remap.get(child)?, *remap.get(parent)?)))
+        .collect();
+    next.elements_mut().restore_fragment_structure(
+        &ids,
+        &links.ok_or("invalid_container")?,
+        layer,
+    )?;
     let store = next.elements();
-    if !store.valid_frames() {
-        return Err("invalid_frame_members");
-    }
     for id in &ids {
         if let Some(ElementKind::Arrow { start, end, .. }) = store.get(*id).map(|e| &e.kind)
             && !store.valid_arrow_structure(*start, *end)
@@ -1385,6 +1526,7 @@ fn plan_shared_arrow(
     end: ArrowEndpoint,
     style: lineto_doc::Style,
 ) -> Result<(Document, ElementId), &'static str> {
+    require_write_layer(doc, LayerId::DEFAULT)?;
     ensure_unlocked(doc, existing_id)?;
     let current = doc.elements();
     let mut next = doc.clone();
@@ -1472,8 +1614,14 @@ fn validate_batch_targets(doc: &Document, command: &Command) -> Result<(), &'sta
             }
         }
         Command::SetLocked { ids, .. } => {
-            if ids.iter().any(|&id| doc.elements().get(id).is_none()) {
-                return Err("missing_target");
+            for &id in ids {
+                let element = doc.elements().get(id).ok_or("missing_target")?;
+                if doc.elements().has_inherited_lock(id) {
+                    return Err("locked");
+                }
+                if !doc.elements().is_visible(element) {
+                    return Err("hidden_target");
+                }
             }
         }
         _ => {}
@@ -1481,12 +1629,25 @@ fn validate_batch_targets(doc: &Document, command: &Command) -> Result<(), &'sta
     Ok(())
 }
 
-fn ensure_unlocked(doc: &Document, id: ElementId) -> Result<(), &'static str> {
-    match doc.elements().get(id) {
-        Some(e) if e.locked => Err("locked"),
+fn require_write_layer(doc: &Document, id: LayerId) -> Result<(), &'static str> {
+    match doc.elements().layer(id) {
+        Some(layer) if layer.locked => Err("locked_layer"),
+        Some(layer) if !layer.visible => Err("hidden_layer"),
         Some(_) => Ok(()),
-        None => Err("missing_target"),
+        None => Err("missing_layer"),
     }
+}
+
+fn ensure_unlocked(doc: &Document, id: ElementId) -> Result<(), &'static str> {
+    let store = doc.elements();
+    let element = store.get(id).ok_or("missing_target")?;
+    if store.is_locked(id) {
+        return Err("locked");
+    }
+    if !store.is_visible(element) {
+        return Err("hidden_target");
+    }
+    Ok(())
 }
 
 /// 把矩形整体平移给定距离。
@@ -1522,7 +1683,8 @@ fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) -> bool {
         .into_iter()
         .filter_map(|id| {
             let element = store.get(id)?;
-            if matches!(element.kind, ElementKind::Frame { .. }) {
+            if matches!(element.kind, ElementKind::Frame { .. }) || store.container_of(id).is_some()
+            {
                 return None;
             }
             let previous = store.frame_of(id);
@@ -1537,7 +1699,10 @@ fn update_frame_assignments(doc: &mut Document, moved: &[ElementId]) -> bool {
             }
             let owner = frames
                 .iter()
-                .find(|(_, frame)| frame.contains_rect(bounds))
+                .find(|(frame_id, frame)| {
+                    store.element_layer(*frame_id) == store.element_layer(id)
+                        && frame.contains_rect(bounds)
+                })
                 .map(|(id, _)| *id);
             (previous.map(|(id, _)| id) != owner).then_some((id, owner))
         })
@@ -1712,6 +1877,287 @@ mod tests {
             session.last_change().expect("restored objects").added,
             vec![a, arrow]
         );
+    }
+
+    #[test]
+    fn containers_move_copy_and_unparent_through_one_undo_each() -> Result<(), &'static str> {
+        use lineto_doc::ParentRelation;
+        let mut s = Session::new();
+        let parent = add_shape(&mut s, 0.0);
+        let child = add_shape(&mut s, 200.0);
+        let grandchild = add_shape(&mut s, 400.0);
+        s.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(parent),
+            end: ArrowEndpoint::Bound(grandchild),
+            style: Style::default(),
+        });
+        let arrow = s.selection().ids()[0];
+        assert!(matches!(
+            s.execute_batch(vec![
+                Command::SetContainer {
+                    child,
+                    parent: Some(parent)
+                },
+                Command::SetContainer {
+                    child: grandchild,
+                    parent: Some(child)
+                },
+                Command::SetContainer {
+                    child: arrow,
+                    parent: Some(parent)
+                },
+            ]),
+            CommandOutcome::Applied { .. }
+        ));
+        assert_eq!(
+            s.last_change()
+                .ok_or("relationship receipt")?
+                .relations_changed,
+            vec![parent, child, grandchild, arrow]
+        );
+        let before = s.doc_version();
+        s.execute(Command::Translate {
+            ids: vec![parent, child, grandchild, child],
+            dx: 50.0,
+            dy: 0.0,
+        });
+        for (id, x) in [(parent, 50.0), (child, 250.0), (grandchild, 450.0)] {
+            assert_eq!(
+                s.doc()
+                    .elements()
+                    .get(id)
+                    .ok_or("missing moved item")?
+                    .bounds()
+                    .min_x,
+                x
+            );
+        }
+        assert_eq!(
+            s.last_change().ok_or("move receipt")?.modified,
+            vec![parent, child, grandchild]
+        );
+        assert!(
+            s.last_change()
+                .ok_or("route invalidation")?
+                .invalidated
+                .contains(&arrow)
+        );
+        s.undo();
+        assert_eq!(s.doc_version(), before);
+        let fragment = s.copy_fragment(&[parent, child]).ok_or("copy failed")?;
+        assert_eq!(fragment.len(), 4);
+        let mut dest = Session::new();
+        dest.execute(Command::CreateDocumentLayer {
+            name: "副本".into(),
+        });
+        let layer = dest.last_change().ok_or("layer receipt")?.layers_changed[0];
+        let landing = add_shape(&mut dest, 900.0);
+        assert!(matches!(
+            dest.execute(Command::PasteFragment {
+                fragment,
+                layer,
+                dx: 12.0,
+                dy: 0.0
+            }),
+            CommandOutcome::Applied { .. }
+        ));
+        let p = dest.selection().ids();
+        let (new_parent, new_child) = (p[0], p[1]);
+        let store = dest.doc().elements();
+        assert_ne!(new_parent, landing);
+        assert_eq!(
+            store.parent_of(new_child),
+            Some(ParentRelation::Container(new_parent))
+        );
+        assert!(p.iter().all(|&id| store.element_layer(id) == layer));
+        let copied_arrow = p
+            .iter()
+            .find_map(|&id| match store.get(id)?.kind {
+                ElementKind::Arrow { start, end, .. } => Some((start, end)),
+                _ => None,
+            })
+            .ok_or("missing copied arrow")?;
+        assert_eq!(copied_arrow.0, ArrowEndpoint::Bound(new_parent));
+        assert_ne!(copied_arrow.1, ArrowEndpoint::Bound(grandchild));
+        assert!(
+            copied_arrow
+                .1
+                .binding()
+                .is_some_and(|id| store.container_of(id) == Some(new_child))
+        );
+        assert!(store.valid_relationships());
+        dest.undo();
+        assert_eq!(dest.doc().elements().len(), 1);
+        dest.redo();
+        assert_eq!(
+            dest.doc().elements().container_of(new_child),
+            Some(new_parent)
+        );
+        let external = s.execute(Command::AddArrow {
+            start: ArrowEndpoint::Bound(parent),
+            end: ArrowEndpoint::Free(Point::new(700.0, 132.0)),
+            style: Style::default(),
+        });
+        assert!(matches!(external, CommandOutcome::Applied { .. }));
+        let external = s.selection().ids()[0];
+        s.execute(Command::Delete { ids: vec![parent] });
+        let store = s.doc().elements();
+        assert!(store.get(parent).is_none() && store.get(external).is_none());
+        assert_eq!(store.parent_of(child), None);
+        assert_eq!(store.parent_of(arrow), None);
+        assert!(
+            matches!(store.get(arrow).map(|e| &e.kind), Some(ElementKind::Arrow { start: ArrowEndpoint::Free(p), end: ArrowEndpoint::Bound(id), .. }) if *p == Point::new(140.0,132.0) && *id == grandchild)
+        );
+        assert_eq!(
+            store.parent_of(grandchild),
+            Some(ParentRelation::Container(child))
+        );
+        s.undo();
+        assert_eq!(
+            s.doc().elements().parent_of(child),
+            Some(ParentRelation::Container(parent))
+        );
+        assert!(s.doc().elements().get(arrow).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn frame_keeps_legacy_ownership_while_nested_objects_inherit_its_clip()
+    -> Result<(), &'static str> {
+        use lineto_doc::ParentRelation;
+        let mut s = Session::new();
+        let parent = add_shape(&mut s, 0.0);
+        let child = add_shape(&mut s, 500.0);
+        let other = add_shape(&mut s, 1000.0);
+        let clip = Rect::new(-20.0, 80.0, 170.0, 185.0);
+        s.execute(Command::AddFrame { bounds: clip });
+        let frame = s.selection().ids()[0];
+        assert_eq!(
+            s.doc().elements().parent_of(parent),
+            Some(ParentRelation::Frame(frame))
+        );
+        assert_eq!(
+            s.execute(Command::SetContainer {
+                child: parent,
+                parent: Some(other)
+            }),
+            CommandOutcome::Rejected {
+                reason: "multiple_parents"
+            }
+        );
+        s.execute(Command::SetContainer {
+            child,
+            parent: Some(parent),
+        });
+        assert_eq!(s.doc().elements().clip_of(child), Some(clip));
+        assert!(s.doc().elements().frame_of(child).is_none());
+        let t = crate::HitTolerance::default();
+        assert_eq!(crate::hit_test(s.doc(), Point::new(560.0, 132.0), &t), None);
+        s.execute(Command::SetLocked {
+            ids: vec![parent],
+            locked: true,
+        });
+        assert!(s.doc().elements().is_locked(child));
+        assert_eq!(
+            s.execute(Command::SetText {
+                id: child,
+                text: "blocked".into()
+            }),
+            CommandOutcome::Rejected { reason: "locked" }
+        );
+        s.undo();
+        s.execute(Command::Translate {
+            ids: vec![frame, child],
+            dx: 20.0,
+            dy: 0.0,
+        });
+        let store = s.doc().elements();
+        assert_eq!(
+            store.get(child).ok_or("missing child")?.bounds().min_x,
+            520.0
+        );
+        assert_eq!(
+            store.clip_of(child),
+            Some(Rect::new(0.0, 80.0, 190.0, 185.0))
+        );
+        assert!(
+            s.last_change()
+                .ok_or("move receipt")?
+                .invalidated
+                .contains(&child)
+        );
+        s.execute(Command::Delete { ids: vec![frame] });
+        assert_eq!(s.doc().elements().parent_of(parent), None);
+        assert_eq!(
+            s.doc().elements().parent_of(child),
+            Some(ParentRelation::Container(parent))
+        );
+        assert_eq!(
+            crate::hit_test(s.doc(), Point::new(560.0, 132.0), &t),
+            Some(child)
+        );
+        s.undo();
+        assert_eq!(crate::hit_test(s.doc(), Point::new(560.0, 132.0), &t), None);
+        Ok(())
+    }
+
+    #[test]
+    fn locked_container_member_aborts_layer_batch_without_touching_saved_state_or_redo()
+    -> Result<(), &'static str> {
+        let mut s = Session::new();
+        let parent = add_shape(&mut s, 0.0);
+        let child = add_shape(&mut s, 200.0);
+        s.execute(Command::SetContainer {
+            child,
+            parent: Some(parent),
+        });
+        s.execute(Command::SetLocked {
+            ids: vec![child],
+            locked: true,
+        });
+        s.execute(Command::CreateDocumentLayer {
+            name: "对象".into(),
+        });
+        let layer = s.last_change().ok_or("layer receipt")?.layers_changed[0];
+        s.mark_saved();
+        s.execute(Command::Translate {
+            ids: vec![parent],
+            dx: 5.0,
+            dy: 0.0,
+        });
+        assert!(!s.has_unsaved_changes());
+        s.execute(Command::SetText {
+            id: parent,
+            text: "重做".into(),
+        });
+        s.undo();
+        s.selection_mut().set(vec![parent, child]);
+        let version = s.doc_version();
+        let receipt = s.last_change().cloned();
+        assert_eq!(
+            s.execute_batch(vec![
+                Command::SetText {
+                    id: parent,
+                    text: "临时".into()
+                },
+                Command::MoveToDocumentLayer {
+                    ids: vec![parent],
+                    layer
+                },
+            ]),
+            CommandOutcome::Rejected { reason: "locked" }
+        );
+        assert_eq!(s.doc_version(), version);
+        assert_eq!(s.last_change(), receipt.as_ref());
+        assert_eq!(s.selection().ids(), &[parent, child]);
+        assert!(!s.has_unsaved_changes() && s.history().can_redo());
+        assert_eq!(s.doc().elements().element_layer(parent), LayerId::DEFAULT);
+        assert_eq!(s.doc().elements().container_of(child), Some(parent));
+        s.redo();
+        assert!(
+            matches!(s.doc().elements().get(parent).map(|e| &e.kind), Some(ElementKind::Shape { text, .. }) if text == "重做")
+        );
+        Ok(())
     }
 
     #[test]

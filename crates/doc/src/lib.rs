@@ -15,6 +15,7 @@ mod id;
 mod raster;
 mod store;
 mod stroke;
+mod structure;
 
 pub use document::{Document, DocumentGrid, DocumentSettings, DocumentSettingsError};
 pub use element::{
@@ -48,6 +49,7 @@ pub fn webpage_url(input: &str) -> Option<url::Url> {
 }
 pub use store::ElementStore;
 pub use stroke::{stroke_closed, stroke_samples};
+pub use structure::{DocumentLayer, LayerId, ParentRelation};
 
 mod outline;
 pub use outline::{

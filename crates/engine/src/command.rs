@@ -8,6 +8,31 @@ use lineto_geom::{Point, Rect};
 pub enum Command {
     /// Update formal page, background and grid in one transaction.
     SetDocumentSettings(lineto_doc::DocumentSettings),
+    CreateDocumentLayer {
+        name: String,
+    },
+    UpdateDocumentLayer(lineto_doc::DocumentLayer),
+    ReorderDocumentLayer {
+        id: lineto_doc::LayerId,
+        to: usize,
+    },
+    RemoveDocumentLayer {
+        id: lineto_doc::LayerId,
+    },
+    MoveToDocumentLayer {
+        ids: Vec<ElementId>,
+        layer: lineto_doc::LayerId,
+    },
+    SetContainer {
+        child: ElementId,
+        parent: Option<ElementId>,
+    },
+    PasteFragment {
+        fragment: crate::DocumentFragment,
+        layer: lineto_doc::LayerId,
+        dx: f64,
+        dy: f64,
+    },
     AddWebpage {
         bounds: Rect,
         url: String,
@@ -131,6 +156,13 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::SetDocumentSettings(_) => "set_document_settings",
+            Command::CreateDocumentLayer { .. } => "create_document_layer",
+            Command::UpdateDocumentLayer(_) => "update_document_layer",
+            Command::ReorderDocumentLayer { .. } => "reorder_document_layer",
+            Command::RemoveDocumentLayer { .. } => "remove_document_layer",
+            Command::MoveToDocumentLayer { .. } => "move_to_document_layer",
+            Command::SetContainer { .. } => "set_container",
+            Command::PasteFragment { .. } => "paste_fragment",
             Command::AddWebpage { .. } => "add_webpage",
             Command::AddFrame { .. } => "add_frame",
             Command::RenameFrame { .. } => "rename_frame",

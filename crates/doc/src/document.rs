@@ -2,7 +2,7 @@
 
 use lineto_geom::{Point, Rect};
 
-use crate::{Element, ElementId, ElementStore, IdGen};
+use crate::{ArrowEndpoint, Element, ElementId, ElementKind, ElementStore, IdGen};
 
 /// A square grid, expressed in document units, not screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +32,11 @@ pub struct Document {
     elements: ElementStore,
     ids: IdGen,
     settings: DocumentSettings,
+}
+
+enum IncidentArrow {
+    Remove(ElementId),
+    Detach(ElementId, ArrowEndpoint, ArrowEndpoint),
 }
 
 impl Document {
@@ -94,28 +99,84 @@ impl Document {
         self.ids.ensure_above(id);
     }
 
-    /// 删除元素，同时删除引用它的箭头（避免悬空引用）。
+    /// External incident arrows cascade as before; a container's own children
+    /// survive, with any attachment to the removed parent frozen in place.
     pub fn delete(&mut self, id: ElementId) {
-        if !self.can_delete(id) {
+        let Some(plan) = self.plan_delete(id) else {
             return;
+        };
+        for edit in plan {
+            match edit {
+                IncidentArrow::Remove(arrow) => {
+                    self.elements.remove(arrow);
+                }
+                IncidentArrow::Detach(arrow, start, end) => {
+                    if let Some(Element {
+                        kind:
+                            ElementKind::Arrow {
+                                start: a, end: b, ..
+                            },
+                        ..
+                    }) = self.elements.get_mut(arrow)
+                    {
+                        (*a, *b) = (start, end);
+                    }
+                    self.elements.clear_shared_arrow_start(arrow);
+                }
+            }
         }
-        let orphaned: Vec<_> = self.elements.arrows_bound_to(id).collect();
         self.elements.remove(id);
-        for arrow in orphaned {
-            self.elements.remove(arrow);
-        }
     }
 
     pub fn can_delete(&self, id: ElementId) -> bool {
-        self.elements.get(id).is_some_and(|e| {
-            !e.locked
-                && (!e.is_shape()
-                    || !self.elements.arrows_bound_to(id).any(|arrow| {
-                        self.elements
-                            .get(arrow)
-                            .is_some_and(|element| element.locked)
-                    }))
-        })
+        self.plan_delete(id).is_some()
+    }
+
+    fn plan_delete(&self, id: ElementId) -> Option<Vec<IncidentArrow>> {
+        let store = self.elements();
+        let element = store.get(id)?;
+        if store.is_locked(id)
+            || store
+                .children_of(id)
+                .any(|child| store.container_of(child) == Some(id) && store.is_locked(child))
+        {
+            return None;
+        }
+        store
+            .arrows_bound_to(id)
+            .map(|arrow| {
+                if element.is_shape() && store.is_locked(arrow) {
+                    return None;
+                }
+                let mut parent = store.container_of(arrow);
+                while let Some(parent_id) = parent {
+                    if parent_id == id {
+                        let ElementKind::Arrow {
+                            mut start, mut end, ..
+                        } = store.get(arrow)?.kind
+                        else {
+                            return None;
+                        };
+                        let route = store.arrow_route_for(arrow, start, end)?;
+                        if start.binding() == Some(id) {
+                            start = ArrowEndpoint::Free(*route.first()?);
+                        } else if store.arrow_start_is_shared(arrow)
+                            && let Some(source) = start.binding()
+                        {
+                            start = store.fixed_endpoint_at(source, *route.first()?)?;
+                        }
+                        if end.binding() == Some(id) {
+                            end = ArrowEndpoint::Free(*route.last()?);
+                        }
+                        return store
+                            .valid_arrow_structure(start, end)
+                            .then_some(IncidentArrow::Detach(arrow, start, end));
+                    }
+                    parent = store.container_of(parent_id);
+                }
+                Some(IncidentArrow::Remove(arrow))
+            })
+            .collect()
     }
 
     /// 当前是否为空文档。

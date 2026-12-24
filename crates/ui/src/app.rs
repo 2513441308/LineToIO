@@ -105,7 +105,7 @@ pub struct LineToIoApp {
     pending_document_change: Option<(u64, DocumentChange)>,
     close_confirmed: bool,
     /// 剪贴板里暂存的元素快照。复制时整份拷贝，粘贴时分配新标识。
-    clipboard: Vec<lineto_doc::Element>,
+    clipboard: lineto_engine::DocumentFragment,
     /// Ctrl+V 组合键的跨帧状态，见 [`PasteChord`]。
     paste_chord: PasteChord,
     /// 最近一次文件操作的提示，显示在底栏并自动消失。
@@ -175,7 +175,7 @@ impl LineToIoApp {
             file_path: None,
             pending_document_change: None,
             close_confirmed: false,
-            clipboard: Vec::new(),
+            clipboard: Default::default(),
             paste_chord: PasteChord::default(),
             file_notice,
             layout_warning_shown: None,
@@ -464,7 +464,7 @@ impl LineToIoApp {
         if selected.is_empty() {
             return;
         }
-        if let Some(elements) = self.session.copy_elements(selected) {
+        if let Some(elements) = self.session.copy_fragment(selected) {
             self.clipboard = elements;
         } else {
             self.notify(ctx.input(|i| i.time), "复制失败：无法确定箭头端点的位置");
@@ -477,8 +477,9 @@ impl LineToIoApp {
             return;
         }
         let offset = self.preferences.canvas.paste_offset;
-        self.session.execute(lineto_engine::Command::Paste {
-            elements: self.clipboard.clone(),
+        self.session.execute(lineto_engine::Command::PasteFragment {
+            fragment: self.clipboard.clone(),
+            layer: lineto_doc::LayerId::DEFAULT,
             dx: offset,
             dy: offset,
         });
@@ -1513,7 +1514,13 @@ impl LineToIoApp {
             }
             if !smart_pen_draft && self.pending_document_change.is_none() && select_all {
                 self.canvas.cancel_drag_drafts();
-                let all: Vec<_> = self.session.doc().elements().iter().map(|e| e.id).collect();
+                let all: Vec<_> = self
+                    .session
+                    .doc()
+                    .elements()
+                    .visible_in_draw_order()
+                    .map(|e| e.id)
+                    .collect();
                 self.session.selection_mut().set(all);
             }
         }

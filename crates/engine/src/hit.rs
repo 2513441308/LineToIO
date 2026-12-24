@@ -84,7 +84,7 @@ pub fn hit_test_with_shape_mode(
     let clips = elements.frame_clips();
     hit_candidates(
         elements,
-        elements.iter_rev(),
+        elements.visible_in_draw_order().rev(),
         |id| clips.get(&id).copied(),
         point,
         tolerance,
@@ -195,7 +195,7 @@ pub fn elements_in_marquee_with_mode(
     let clips = elements.frame_clips();
     marquee_candidates(
         elements,
-        elements.iter(),
+        elements.visible_in_draw_order(),
         |id| clips.get(&id).copied(),
         area,
         mode,
@@ -328,10 +328,17 @@ pub fn strokes_in_sweep(
     tolerance: f64,
     already_hit: impl Fn(ElementId) -> bool,
 ) -> Vec<ElementId> {
-    sweep_candidates(doc.elements().iter(), sweep, tolerance, already_hit)
+    sweep_candidates(
+        doc.elements(),
+        doc.elements().visible_in_draw_order(),
+        sweep,
+        tolerance,
+        already_hit,
+    )
 }
 
 pub(crate) fn sweep_candidates<'a>(
+    elements: &ElementStore,
     candidates: impl IntoIterator<Item = &'a Element>,
     sweep: Segment,
     tolerance: f64,
@@ -339,7 +346,7 @@ pub(crate) fn sweep_candidates<'a>(
 ) -> Vec<ElementId> {
     candidates
         .into_iter()
-        .filter(|element| !element.locked && !already_hit(element.id))
+        .filter(|element| !elements.is_locked(element.id) && !already_hit(element.id))
         .filter_map(|element| {
             let ElementKind::Stroke { points } = &element.kind else {
                 return None;

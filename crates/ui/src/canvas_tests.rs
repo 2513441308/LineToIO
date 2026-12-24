@@ -3659,6 +3659,143 @@ fn creation_and_ink_drafts_do_not_commit_after_escape_modal_loss_or_replacement(
 }
 
 #[test]
+fn formal_layers_agree_in_scene_export_selection_and_index()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::LayerId;
+    use lineto_engine::{QueryIndex, ShapeHitMode};
+    let mut session = Session::new();
+    let parent = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let overlap = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let right = add_shape(&mut session, ShapeKind::Rect, 475.0);
+    for (id, text) in [
+        (parent, "layer-parent"),
+        (overlap, "layer-overlap"),
+        (right, "layer-right"),
+    ] {
+        session.execute(Command::SetText {
+            id,
+            text: text.into(),
+        });
+    }
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(parent),
+        end: ArrowEndpoint::Bound(right),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    session.execute(Command::CreateDocumentLayer {
+        name: "前景".into(),
+    });
+    let layer = session.last_change().ok_or("layer receipt")?.layers_changed[0];
+    let stale = QueryIndex::build(&session).ok_or("index unavailable")?;
+    session.execute(Command::MoveToDocumentLayer {
+        ids: vec![parent],
+        layer,
+    });
+    let moved = session.last_change().ok_or("move receipt")?;
+    assert_eq!(moved.layer_membership_changed, vec![parent]);
+    assert!(moved.modified.is_empty() && moved.invalidated.contains(&arrow));
+    let center = Point::new(170.0, 132.0);
+    let route = Point::new(350.0, 132.0);
+    let t = HitTolerance::default();
+    let point_hit = |s: &Session, p| lineto_engine::hit_test(s.doc(), p, &t);
+    let svg = |s: &Session| lineto_render::Scene::from_document(s.doc()).svg_sample();
+    assert_eq!(point_hit(&session, center), Some(parent));
+    assert_eq!(point_hit(&session, route), Some(arrow));
+    assert_eq!(
+        stale.hit_test(&session, center, &t, ShapeHitMode::Bounds),
+        Some(parent)
+    );
+    assert_eq!(
+        session.doc().elements().element_layer(arrow),
+        LayerId::DEFAULT
+    );
+    let art = svg(&session)?;
+    assert!(
+        art.find("layer-overlap").ok_or("missing overlay")?
+            < art.find("layer-parent").ok_or("missing parent")?
+    );
+    session.execute(Command::ReorderDocumentLayer { id: layer, to: 0 });
+    assert!(
+        session
+            .last_change()
+            .ok_or("order receipt")?
+            .layer_order_changed
+    );
+    assert_eq!(point_hit(&session, center), Some(overlap));
+    let rebuilt = QueryIndex::build(&session).ok_or("rebuilt index unavailable")?;
+    assert_eq!(
+        rebuilt.hit_test(&session, center, &t, ShapeHitMode::Bounds),
+        Some(overlap)
+    );
+    assert_eq!(rebuilt.snap_shape_at(&session, center, 4.0), Some(overlap));
+    let art = svg(&session)?;
+    assert!(
+        art.find("layer-parent").ok_or("missing parent")?
+            < art.find("layer-overlap").ok_or("missing overlay")?
+    );
+    let mut state = session
+        .doc()
+        .elements()
+        .layer(layer)
+        .ok_or("missing layer")?
+        .clone();
+    session.selection_mut().set(vec![parent, arrow, overlap]);
+    state.visible = false;
+    session.execute(Command::UpdateDocumentLayer(state.clone()));
+    assert_eq!(session.selection().ids(), &[overlap]);
+    assert_eq!(point_hit(&session, route), None);
+    assert_eq!(
+        rebuilt.hit_test(&session, route, &t, ShapeHitMode::Bounds),
+        None
+    );
+    let hidden = svg(&session)?;
+    assert!(!hidden.contains("layer-parent"));
+    assert!(!hidden.contains("class=\"arrow\""));
+    assert_eq!(
+        arrow_endpoints(&session, arrow),
+        (ArrowEndpoint::Bound(parent), ArrowEndpoint::Bound(right))
+    );
+    assert!(
+        session
+            .last_change()
+            .ok_or("hide receipt")?
+            .invalidated
+            .contains(&arrow)
+    );
+    assert_eq!(
+        session.execute(Command::SetText {
+            id: parent,
+            text: "must not edit".into()
+        }),
+        CommandOutcome::Rejected {
+            reason: "hidden_target"
+        }
+    );
+    session.undo();
+    assert_eq!(point_hit(&session, route), Some(arrow));
+    session.redo();
+    assert_eq!(point_hit(&session, route), None);
+    state.visible = true;
+    state.locked = true;
+    session.execute(Command::UpdateDocumentLayer(state));
+    assert_eq!(point_hit(&session, route), Some(arrow));
+    assert_eq!(
+        session.execute(Command::SetText {
+            id: parent,
+            text: "must not edit".into()
+        }),
+        CommandOutcome::Rejected { reason: "locked" }
+    );
+    let version = session.doc_version();
+    session.execute(Command::Delete { ids: vec![parent] });
+    assert_eq!(session.doc_version(), version);
+    assert!(session.doc().elements().is_locked(parent));
+    assert!(ResizeGesture::target_bounds(&session, parent).is_none());
+    Ok(())
+}
+
+#[test]
 fn query_index_matches_full_scan_after_reopening_a_bound_and_clipped_document()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_engine::{MarqueeMode, QueryIndex, ShapeHitMode};

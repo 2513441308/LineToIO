@@ -75,7 +75,9 @@ impl ArrowEditGesture {
             return None;
         }
         let elements = session.doc().elements();
-        let element = elements.get(id).filter(|e| !e.locked)?;
+        let element = elements
+            .get(id)
+            .filter(|e| elements.is_visible(e) && !elements.is_locked(id))?;
         let ElementKind::Arrow { start, end, .. } = element.kind else {
             return None;
         };

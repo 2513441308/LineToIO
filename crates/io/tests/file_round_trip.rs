@@ -31,6 +31,57 @@ fn legacy_save_refuses_document_settings_without_replacing_existing_file()
 }
 
 #[test]
+fn legacy_save_rejects_layer_and_container_state_without_overwriting_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::LayerId;
+    let path =
+        std::env::temp_dir().join(format!("lineto-structure-guard-{}.lto", std::process::id()));
+    let mut doc = lineto_io::json::from_str(include_str!("fixtures/v1.lto"))?;
+    assert_eq!(doc.elements().layers().len(), 1);
+    assert!(
+        doc.elements()
+            .iter()
+            .all(|e| doc.elements().element_layer(e.id) == LayerId::DEFAULT)
+    );
+    lineto_io::save(&path, &doc)?;
+    let prior = std::fs::read(&path)?;
+    let layer = doc.elements_mut().create_layer("无法用 v1 表达".into())?;
+    assert!(matches!(
+        lineto_io::save(&path, &doc),
+        Err(lineto_io::json::Error::UnsupportedDocumentStructure)
+    ));
+    assert_eq!(std::fs::read(&path)?, prior);
+    doc.elements_mut().remove_layer(layer)?;
+    assert_eq!(lineto_io::json::to_string(&doc)?.as_bytes(), prior);
+    let ids: Vec<_> = doc.elements().iter().map(|e| e.id).collect();
+    let parent = doc
+        .elements()
+        .iter()
+        .find(|e| e.is_shape())
+        .ok_or("fixture has no shape")?
+        .id;
+    let child = ids
+        .into_iter()
+        .find(|id| *id != parent)
+        .ok_or("fixture has one element")?;
+    doc.elements_mut().set_container(child, Some(parent))?;
+    assert!(matches!(
+        lineto_io::save(&path, &doc),
+        Err(lineto_io::json::Error::UnsupportedDocumentStructure)
+    ));
+    assert_eq!(std::fs::read(&path)?, prior);
+    assert!(
+        lineto_io::open(&path)?
+            .elements()
+            .container_links()
+            .next()
+            .is_none()
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn save_then_open_restores_the_same_document() {
     let dir = std::env::temp_dir().join(format!("lineto-io-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("建临时目录");

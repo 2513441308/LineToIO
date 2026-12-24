@@ -372,7 +372,7 @@ impl CanvasView {
         let card = self.screen_rect(viewport.min, bounds);
         let body = crate::webpage::body(card);
         let mut clip = body.intersect(viewport);
-        if let Some((_, frame)) = session.doc().elements().frame_of(id) {
+        if let Some(frame) = session.doc().elements().clip_of(id) {
             clip = clip.intersect(self.screen_rect(viewport.min, frame));
         }
         for control in [
@@ -956,13 +956,7 @@ impl CanvasView {
                             self.arrow_edit = Some(edit);
                         } else {
                             match self.hit_test(session, start_x, start_y) {
-                                Some(id)
-                                    if session
-                                        .doc()
-                                        .elements()
-                                        .get(id)
-                                        .is_some_and(|e| e.locked) =>
-                                {
+                                Some(id) if session.doc().elements().is_locked(id) => {
                                     session.selection_mut().set(vec![id]);
                                 }
                                 Some(id) => {
@@ -1251,7 +1245,7 @@ impl CanvasView {
             if let Some(element) = self
                 .hit_test(session, x, y)
                 .and_then(|id| session.doc().elements().get(id))
-                .filter(|e| !e.locked)
+                .filter(|e| !session.doc().elements().is_locked(e.id))
             {
                 match element.kind {
                     ElementKind::Frame { .. } => {
@@ -1517,7 +1511,7 @@ impl CanvasView {
         let hit = self.hit_test(session, x, y);
         let existing = hit
             .and_then(|id| session.doc().elements().get(id))
-            .filter(|e| !e.locked)
+            .filter(|e| !session.doc().elements().is_locked(e.id))
             .and_then(|e| match &e.kind {
                 ElementKind::Shape {
                     bounds,
@@ -1613,8 +1607,8 @@ impl CanvasView {
         if session
             .doc()
             .elements()
-            .frame_of(id)
-            .is_some_and(|(_, clip)| !self.screen_rect(origin, clip).contains(pointer))
+            .clip_of(id)
+            .is_some_and(|clip| !self.screen_rect(origin, clip).contains(pointer))
         {
             return None;
         }
@@ -1649,7 +1643,7 @@ impl CanvasView {
         };
         let bounds = self.edited_shape_bounds(id, original);
         let clipped;
-        let painter = if let Some((_, clip)) = session.doc().elements().frame_of(id) {
+        let painter = if let Some(clip) = session.doc().elements().clip_of(id) {
             clipped = painter.with_clip_rect(self.screen_rect(origin, clip));
             &clipped
         } else {

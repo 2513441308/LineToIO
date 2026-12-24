@@ -40,7 +40,7 @@ pub use marquee::MarqueeGesture;
 pub use placement::{PlacementGesture, PlacementKind};
 pub use query_index::QueryIndex;
 pub use resize::ResizeGesture;
-pub use session::{CommandOutcome, Selection, Session};
+pub use session::{CommandOutcome, DocumentFragment, Selection, Session};
 pub use shape_drag::ShapeDragGesture;
 pub use smart_pen::{SmartPenCandidate, SmartPenGesture};
 pub use snap::snap_shape_at;

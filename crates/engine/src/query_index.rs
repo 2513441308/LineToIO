@@ -40,7 +40,7 @@ impl QueryIndex {
             clips: store.frame_clips(),
         };
         let mut postings = 0;
-        for (order, element) in store.iter().enumerate() {
+        for (order, element) in store.visible_in_draw_order().enumerate() {
             let slot = (order, element.id);
             let Some(span) = envelope(store, element)
                 .and_then(CellSpan::new)
@@ -136,6 +136,7 @@ impl QueryIndex {
             && let Some(candidates) = self.candidates(session, outset(bounds, radius))
         {
             return crate::hit::sweep_candidates(
+                session.doc().elements(),
                 by_slot(session.doc().elements(), candidates).map(|(_, e)| e),
                 sweep,
                 tolerance,

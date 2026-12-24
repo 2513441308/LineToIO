@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use lineto_doc::{ArrowEndpoint, Document, ElementId, ElementKind};
+use lineto_doc::{ArrowEndpoint, Document, ElementId, ElementKind, ElementStore, LayerId};
 use lineto_log::DocVersion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +25,11 @@ pub struct ChangeSet {
     pub modified: Vec<ElementId>,
     /// A surviving object changed its position in the drawing sequence.
     pub order_changed: bool,
+    /// Layer definitions whose existence, properties or relative order changed.
+    pub layers_changed: Vec<LayerId>,
+    pub layer_order_changed: bool,
+    /// Objects moved between layers without changing their element records.
+    pub layer_membership_changed: Vec<ElementId>,
     pub settings_changed: bool,
     pub relations_changed: Vec<ElementId>,
     /// Includes objects with unchanged records whose derived route or clip may change.
@@ -42,6 +47,9 @@ impl ChangeSet {
             removed: Vec::new(),
             modified: Vec::new(),
             order_changed: false,
+            layers_changed: Vec::new(),
+            layer_order_changed: false,
+            layer_membership_changed: Vec::new(),
             settings_changed: false,
             relations_changed: Vec::new(),
             invalidated: Vec::new(),
@@ -61,6 +69,9 @@ impl ChangeSet {
             .changed_block_ids(new)
             .chain(shared_ids.iter().copied())
             .collect();
+        if !old.shares_structure_with(new) {
+            self.compare_structure(old, new, &mut relations, &mut invalidated);
+        }
         let endpoints = |kind: &ElementKind| match kind {
             ElementKind::Arrow { start, end, .. } => Some((*start, *end)),
             _ => None,
@@ -121,7 +132,13 @@ impl ChangeSet {
                 let new_members: BTreeSet<_> = new_members.iter().copied().collect();
                 relations.extend(old_members.symmetric_difference(&new_members).copied());
             }
-            invalidated.extend(old_members.iter().chain(new_members).copied());
+            if !old_members.is_empty() || !new_members.is_empty() {
+                invalidated.extend(old.with_descendants(old_members));
+                invalidated.extend(new.with_descendants(new_members));
+            }
+            if a.map(|e| e.locked) != b.map(|e| e.locked) {
+                invalidated.extend(new.with_descendants(&[id]));
+            }
         }
         for target in anchor_changes {
             for store in [old, new] {
@@ -146,11 +163,107 @@ impl ChangeSet {
         self.invalidated = invalidated.into_iter().collect();
     }
 
+    fn compare_structure(
+        &mut self,
+        old: &ElementStore,
+        new: &ElementStore,
+        relations: &mut BTreeSet<ElementId>,
+        invalidated: &mut BTreeSet<ElementId>,
+    ) {
+        let layers: BTreeSet<_> = old
+            .layers()
+            .iter()
+            .chain(new.layers())
+            .map(|layer| layer.id)
+            .collect();
+        let old_order: Vec<_> = old
+            .layers()
+            .iter()
+            .map(|layer| layer.id)
+            .filter(|&id| new.layer(id).is_some())
+            .collect();
+        let new_order: Vec<_> = new
+            .layers()
+            .iter()
+            .map(|layer| layer.id)
+            .filter(|&id| old.layer(id).is_some())
+            .collect();
+        self.layer_order_changed = old_order != new_order;
+        self.order_changed |= self.layer_order_changed;
+        let mut presentation = BTreeSet::new();
+        let reordered: BTreeSet<_> = old_order
+            .iter()
+            .zip(&new_order)
+            .filter(|(a, b)| a != b)
+            .flat_map(|(&a, &b)| [a, b])
+            .collect();
+        for id in layers {
+            let (before, after) = (old.layer(id), new.layer(id));
+            let reordered = reordered.contains(&id);
+            if before != after || reordered {
+                self.layers_changed.push(id);
+            }
+            let state = |layer: Option<&lineto_doc::DocumentLayer>| {
+                layer.map(|layer| (layer.visible, layer.locked))
+            };
+            if state(before) != state(after) || reordered {
+                presentation.insert(id);
+            }
+        }
+        let objects: BTreeSet<_> = old
+            .layer_assignments()
+            .chain(new.layer_assignments())
+            .map(|(id, _)| id)
+            .collect();
+        for id in objects {
+            if old.get(id).is_some()
+                && new.get(id).is_some()
+                && old.element_layer(id) != new.element_layer(id)
+            {
+                self.layer_membership_changed.push(id);
+                self.order_changed = true;
+                invalidated.insert(id);
+                invalidated.extend(old.arrows_bound_to(id));
+                invalidated.extend(new.arrows_bound_to(id));
+            }
+        }
+        if !presentation.is_empty() {
+            for store in [old, new] {
+                for element in store.iter() {
+                    let affected = presentation.contains(&store.element_layer(element.id))
+                        || matches!(element.kind, ElementKind::Arrow { start, end, .. }
+                            if [start, end].into_iter().filter_map(ArrowEndpoint::binding)
+                                .any(|id| presentation.contains(&store.element_layer(id))));
+                    if affected {
+                        invalidated.insert(element.id);
+                    }
+                }
+            }
+        }
+        let children: BTreeSet<_> = old
+            .container_links()
+            .chain(new.container_links())
+            .map(|(child, _)| child)
+            .collect();
+        for child in children {
+            let (before, after) = (old.container_of(child), new.container_of(child));
+            if before != after {
+                relations.insert(child);
+                relations.extend(before.into_iter().chain(after));
+                invalidated.extend(old.with_descendants(&[child]));
+                invalidated.extend(new.with_descendants(&[child]));
+            }
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.removed.is_empty()
             && self.modified.is_empty()
             && self.relations_changed.is_empty()
+            && self.layers_changed.is_empty()
+            && self.layer_membership_changed.is_empty()
+            && !self.layer_order_changed
             && !self.order_changed
             && !self.settings_changed
             && !self.replaced

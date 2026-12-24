@@ -36,7 +36,9 @@ impl ShapeDragGesture {
         let ElementKind::Shape { bounds, .. } = shape.kind else {
             return None;
         };
-        (!shape.locked).then_some(Self {
+        (session.doc().elements().is_visible(shape)
+            && !session.doc().elements().is_locked(shape_id))
+        .then_some(Self {
             session: session.id(),
             version: session.doc_version(),
             shape_id,

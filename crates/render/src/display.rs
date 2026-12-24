@@ -151,7 +151,7 @@ impl Scene {
         let mut items = Vec::with_capacity(doc.elements().len());
         let clip_by_id = doc.elements().frame_clips();
         let mut clips = Vec::with_capacity(doc.elements().len());
-        for element in doc.elements().iter() {
+        for element in doc.elements().visible_in_draw_order() {
             let selected = false;
             match &element.kind {
                 ElementKind::Webpage { bounds, url } => items.push(DisplayItem::Webpage {

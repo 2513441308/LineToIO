@@ -35,12 +35,14 @@ pub enum Error {
     UnsupportedVersion(u32),
     /// The current legacy writer cannot preserve formal document settings.
     UnsupportedDocumentSettings,
+    UnsupportedDocumentStructure,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Invalid(msg) => write!(f, "文件格式错误：{msg}"),
+            Error::UnsupportedDocumentStructure => write!(f, "当前文件格式无法保留图层或容器关系"),
             Error::UnsupportedDocumentSettings => {
                 write!(f, "当前文件格式无法保留页面、背景或文档网格设置")
             }
@@ -68,6 +70,9 @@ impl From<std::io::Error> for Error {
 pub fn to_string(doc: &Document) -> Result<String, Error> {
     if doc.settings() != lineto_doc::DocumentSettings::default() {
         return Err(Error::UnsupportedDocumentSettings);
+    }
+    if doc.elements().has_extended_structure() {
+        return Err(Error::UnsupportedDocumentStructure);
     }
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
     out.push_str("{\n  \"version\": ");

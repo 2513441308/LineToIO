@@ -73,12 +73,14 @@ impl CanvasView {
         press: Point,
     ) -> Option<ArrowEditGesture> {
         let id = *session.selection().ids().first()?;
-        let e = session.doc().elements().get(id).filter(|e| !e.locked)?;
+        let e = session.doc().elements().get(id).filter(|e| {
+            session.doc().elements().is_visible(e) && !session.doc().elements().is_locked(id)
+        })?;
         let ElementKind::Arrow { start, end, .. } = e.kind else {
             return None;
         };
         let route = session.doc().elements().arrow_route_for(id, start, end)?;
-        let clip = session.doc().elements().frame_of(id).map(|(_, clip)| clip);
+        let clip = session.doc().elements().clip_of(id);
         for (editing_start, p) in [(true, route.first()?), (false, route.last()?)] {
             let (x, y) = self.to_screen(p.x, p.y);
             let screen = origin + egui::vec2(x as f32, y as f32);
@@ -109,7 +111,7 @@ impl CanvasView {
             .ids()
             .first()
             .and_then(|id| elements.get(*id))
-            .filter(|e| !e.locked)
+            .filter(|e| elements.is_visible(e) && !elements.is_locked(e.id))
         else {
             return;
         };
@@ -120,7 +122,7 @@ impl CanvasView {
             return;
         };
         let clipped;
-        let painter = if let Some((_, clip)) = elements.frame_of(e.id) {
+        let painter = if let Some(clip) = elements.clip_of(e.id) {
             clipped = painter.with_clip_rect(self.screen_rect(origin, clip));
             &clipped
         } else {

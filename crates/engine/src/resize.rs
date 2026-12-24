@@ -103,11 +103,9 @@ impl ResizeGesture {
 }
 
 fn resize_target(session: &Session, id: ElementId) -> Option<(Rect, bool)> {
-    let element = session
-        .doc()
-        .elements()
-        .get(id)
-        .filter(|element| !element.locked)?;
+    let element = session.doc().elements().get(id).filter(|e| {
+        session.doc().elements().is_visible(e) && !session.doc().elements().is_locked(id)
+    })?;
     let (bounds, preserve_ratio) = match element.kind {
         ElementKind::Shape { kind, bounds, .. } => (bounds, kind == ShapeKind::Circle),
         ElementKind::Image { bounds, .. } => (bounds, true),

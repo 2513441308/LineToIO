@@ -70,7 +70,7 @@ pub fn snap_shape_at(doc: &Document, point: Point, threshold: f64) -> Option<Ele
 
 fn shape_candidates(doc: &Document) -> impl Iterator<Item = ShapeCandidate> + '_ {
     doc.elements()
-        .iter()
+        .visible_in_draw_order()
         .enumerate()
         .filter_map(|(order, element)| shape_candidate(order, element))
 }
@@ -114,7 +114,7 @@ pub(crate) fn plan_reverse_snap(
         return None;
     }
     let moved = doc.elements().get(moved_shape)?;
-    if !moved.is_shape() || moved.locked {
+    if !moved.is_shape() || doc.elements().is_locked(moved.id) {
         return None;
     }
 
@@ -131,8 +131,8 @@ pub(crate) fn plan_reverse_snap(
 
     let arrows: Vec<(ElementId, ArrowEndpoint, ArrowEndpoint)> = doc
         .elements()
-        .iter()
-        .filter(|element| !element.locked)
+        .visible_in_draw_order()
+        .filter(|element| !doc.elements().is_locked(element.id))
         .filter_map(|element| match &element.kind {
             ElementKind::Arrow { start, end, .. } => Some((element.id, *start, *end)),
             _ => None,

@@ -81,6 +81,7 @@ impl Block {
 #[derive(Clone, Debug, Default)]
 pub struct ElementStore {
     blocks: Vec<Arc<Block>>,
+    pub(crate) structure: Arc<crate::structure::Structure>,
     index: Arc<HashMap<ElementId, usize>>,
     /// 共享起点的运行时成员关系，只用于当前文档会话，不写入 `.lto`。
     shared_start_arrows: HashSet<ElementId>,
@@ -99,7 +100,7 @@ impl ElementStore {
         self.index.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Element> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Element> {
         self.blocks.iter().flat_map(|block| block.iter())
     }
 
@@ -283,6 +284,9 @@ impl ElementStore {
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let i = self.position(id)?;
         self.set_frame_owner(id, None);
+        if self.has_extended_structure() {
+            Arc::make_mut(&mut self.structure).forget(id);
+        }
         let removed = Arc::make_mut(&mut self.blocks[i / BLOCK]).remove(i % BLOCK);
         let last = self.blocks.len() - 1;
         self.shift_gap(i / BLOCK, last);
@@ -321,19 +325,39 @@ impl ElementStore {
             .find_map(|block| block.relations().owners.get(&id).copied())
     }
 
+    /// Effective clip: a nested container inherits a legacy frame's rectangle.
+    /// `frame_of` remains the direct ownership lookup used by frame editing.
+    pub fn clip_of(&self, mut id: ElementId) -> Option<Rect> {
+        while let Some(parent) = self.container_of(id) {
+            id = parent;
+        }
+        self.frame_of(id).map(|(_, bounds)| bounds)
+    }
+
     pub fn frame_clips(&self) -> HashMap<ElementId, Rect> {
-        self.blocks
+        let mut clips: HashMap<_, _> = self
+            .blocks
             .iter()
             .flat_map(|block| block.relations().owners.iter())
             .map(|(&id, &(_, bounds))| (id, bounds))
-            .collect()
+            .collect();
+        if !clips.is_empty() {
+            for (id, _) in self.container_links() {
+                if let Some(clip) = self.clip_of(id) {
+                    clips.insert(id, clip);
+                }
+            }
+        }
+        clips
     }
 
     pub fn set_frame_owner(&mut self, id: ElementId, owner: Option<ElementId>) {
         if let Some(owner) = owner
-            && (!self
-                .get(id)
-                .is_some_and(|element| !matches!(element.kind, ElementKind::Frame { .. }))
+            && (self.container_of(id).is_some()
+                || self.element_layer(id) != self.element_layer(owner)
+                || !self
+                    .get(id)
+                    .is_some_and(|element| !matches!(element.kind, ElementKind::Frame { .. }))
                 || !self
                     .get(owner)
                     .is_some_and(|element| matches!(element.kind, ElementKind::Frame { .. })))
@@ -389,8 +413,8 @@ impl ElementStore {
 
     pub fn visible_bounds(&self, element: &Element) -> Option<lineto_geom::Rect> {
         let bounds = self.content_bounds(element)?;
-        match self.frame_of(element.id) {
-            Some((_, clip)) => bounds.intersection(clip),
+        match self.clip_of(element.id) {
+            Some(clip) => bounds.intersection(clip),
             None => Some(bounds),
         }
     }
