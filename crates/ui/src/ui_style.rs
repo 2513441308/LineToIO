@@ -7,6 +7,7 @@ pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WorkspaceControls {
     pub tools: Rect,
+    pub tools_hub: Rect,
     pub menu: Rect,
     pub zoom: Rect,
     pub history: Rect,
@@ -16,6 +17,7 @@ pub(crate) struct WorkspaceControls {
 impl WorkspaceControls {
     pub const EMPTY: Self = Self {
         tools: Rect::NOTHING,
+        tools_hub: Rect::NOTHING,
         menu: Rect::NOTHING,
         zoom: Rect::NOTHING,
         history: Rect::NOTHING,
@@ -23,14 +25,23 @@ impl WorkspaceControls {
     };
 
     pub fn contains(self, point: egui::Pos2) -> bool {
-        [self.tools, self.menu, self.zoom, self.history, self.panel]
-            .iter()
-            .any(|r| r.contains(point))
+        self.rects().iter().any(|r| r.contains(point))
+    }
+
+    pub fn rects(self) -> [Rect; 6] {
+        [
+            self.tools,
+            self.tools_hub,
+            self.menu,
+            self.history,
+            self.zoom,
+            self.panel,
+        ]
     }
 
     /// 每帧按已布局的控件计算可用区域，单位为界面逻辑点。
     pub fn property_space(self, screen: Rect, gap: f32) -> Rect {
-        let top = self.tools.union(self.menu);
+        let top = self.tools.union(self.tools_hub).union(self.menu);
         let bottom = self.zoom.union(self.history);
         let available = screen.shrink(gap);
         let start = egui::pos2(available.left(), top.bottom() + gap);

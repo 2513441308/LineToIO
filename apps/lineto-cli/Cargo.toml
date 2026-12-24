@@ -1,0 +1,17 @@
+[package]
+name = "lineto-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lineto-automation = { path = "../../crates/automation" }
+lineto-log.workspace = true
+serde_json = "1"
+serde = "1"
+tracing.workspace = true
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["rt", "io-util", "net", "time"] }

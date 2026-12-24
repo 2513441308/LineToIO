@@ -16,7 +16,7 @@ const FILES: &[(Action, Icon, &str)] = &[
         "画框工具",
     ),
     (Action::ImportMermaid, Icon::Flowchart, "导入 Mermaid…"),
-    (Action::EmbedWebpage, Icon::Webpage, "嵌入网页…"),
+    (Action::EmbedWebpage, Icon::Webpage, "放置网页"),
 ];
 
 const VIEW: [(Icon, &str, Option<&str>); 3] = [

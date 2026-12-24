@@ -36,6 +36,7 @@ pub(super) struct PropertyPanel {
 pub(super) enum PanelKind {
     Brush,
     Eraser,
+    Webpage,
     Standard { side_width: f32, bottom_width: f32 },
 }
 
@@ -44,6 +45,7 @@ impl PanelKind {
         egui::Id::new(match self {
             Self::Brush => "brush_properties",
             Self::Eraser => "eraser_properties",
+            Self::Webpage => "webpage_properties",
             Self::Standard { .. } => "object_properties",
         })
     }
@@ -54,10 +56,12 @@ impl PanelKind {
             (Bottom, _, true) => COMPACT_BOTTOM_WIDTH,
             (Bottom, Self::Eraser, false) => brush_controls::BOTTOM_ERASER_WIDTH,
             (Bottom, Self::Brush, false) => brush_controls::BOTTOM_PEN_WIDTH,
+            (Bottom, Self::Webpage, false) => WIDE_WIDTH,
             (Bottom, Self::Standard { bottom_width, .. }, false) => bottom_width,
             (_, _, true) => SLIM_WIDTH,
             (_, Self::Eraser, false) => ERASER_WIDTH,
             (_, Self::Brush, false) => WIDE_WIDTH,
+            (_, Self::Webpage, false) => WIDE_WIDTH,
             (_, Self::Standard { side_width, .. }, false) => side_width,
         }
     }

@@ -193,6 +193,16 @@ fn write_atomic_with<E: From<io::Error>>(
     saved
 }
 
+/// Publish fully written bytes without replacing a concurrent writer's destination.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (temporary, mut file) = create_save_file(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::hard_link(&temporary, path));
+    let _ = std::fs::remove_file(&temporary);
+    result
+}
+
 fn create_save_file(path: &Path) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {

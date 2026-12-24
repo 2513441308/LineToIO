@@ -135,6 +135,12 @@ pub struct Item {
     source_bounds: Option<Rect>,
 }
 
+impl Item {
+    pub fn painted_bounds(&self) -> Option<Rect> {
+        self.paint_bounds
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct ExportScene {
     items: Vec<Item>,
@@ -302,6 +308,15 @@ impl ExportScene {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+    /// Filter prepared marks while retaining each item's inherited clipping.
+    pub fn retain_items(&mut self, mut keep: impl FnMut(ElementId) -> bool) {
+        self.items.retain(|item| keep(item.id));
+        self.bounds = self
+            .items
+            .iter()
+            .filter_map(Item::painted_bounds)
+            .reduce(Rect::union);
     }
     pub fn has_font_fallback(&self) -> bool {
         self.fallback_text

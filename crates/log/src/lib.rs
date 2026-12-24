@@ -14,6 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata, Subscriber};
 
+mod trace;
+pub use trace::{Trace, TraceId};
+pub mod writer;
+
 /// 日志格式版本，写入每条记录的 `v` 字段。
 pub const FORMAT_VERSION: u32 = 1;
 /// 单个字符串字段的最大长度，超出或含非法字符时脱敏。
@@ -56,6 +60,15 @@ const ALLOWED_FIELDS: &[&str] = &[
     "endpoint_drag",
     "shape_count",
     "arrow_count",
+    "backend",
+    "bytes",
+    "item",
+    "attempt",
+    "queue_us",
+    "commit_count",
+    "publish_count",
+    "artifact_id",
+    "receipt_id",
 ];
 
 // ---------------------------------------------------------------- 编号
@@ -329,6 +342,7 @@ pub fn capture_event(event: &Event<'_>) -> CapturedEvent {
     {
         fields.push(("parent_op".to_owned(), FieldValue::U64(parent)));
     }
+    trace::capture_fields(&mut fields);
     CapturedEvent {
         seq: next_seq(),
         level: *metadata.level(),
@@ -382,11 +396,12 @@ fn format_value(value: &FieldValue) -> String {
 
 /// 可读文本格式。字段顺序保持调用时的顺序，`doc_before` 与 `doc` 合并显示为迁移箭头。
 pub fn format_text(event: &CapturedEvent, timestamp: &str) -> String {
+    let version = event_version(event);
     let mut out = String::with_capacity(160);
     let name = event.name().unwrap_or("unknown");
     let _ = write!(
         out,
-        "{timestamp} {} {} {name} v={FORMAT_VERSION} seq={} session={}",
+        "{timestamp} {} {} {name} v={version} seq={} session={}",
         event.level,
         event.target,
         event.seq,
@@ -452,10 +467,11 @@ fn write_json_string(out: &mut String, text: &str) {
 
 /// 每行一个 JSON 对象，字段与文本格式共用同一份允许清单。
 pub fn format_json(event: &CapturedEvent, timestamp: &str) -> String {
+    let version = event_version(event);
     let mut out = String::with_capacity(200);
     let _ = write!(
         out,
-        "{{\"v\":{FORMAT_VERSION},\"ts\":\"{timestamp}\",\"seq\":{},\"session\":\"{}\",\"level\":\"{}\",\"target\":",
+        "{{\"v\":{version},\"ts\":\"{timestamp}\",\"seq\":{},\"session\":\"{}\",\"level\":\"{}\",\"target\":",
         event.seq,
         session_id(),
         event.level
@@ -490,6 +506,14 @@ pub fn format_json(event: &CapturedEvent, timestamp: &str) -> String {
     let _ = doc_before;
     out.push('}');
     out
+}
+
+fn event_version(event: &CapturedEvent) -> u32 {
+    if event.field("trace_id").is_some() {
+        2
+    } else {
+        FORMAT_VERSION
+    }
 }
 
 // ---------------------------------------------------------------- 内存收集

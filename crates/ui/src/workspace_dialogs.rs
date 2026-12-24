@@ -5,8 +5,6 @@ use lineto_doc::ShapeKind;
 use lineto_engine::Session;
 use lineto_io::settings::ToolKeys;
 
-#[path = "workspace_dialogs/webpage.rs"]
-mod webpage;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Tool(Tool),
@@ -311,7 +309,7 @@ const OTHER_ENTRIES: &[Entry] = &[
     },
     Entry {
         action: Action::EmbedWebpage,
-        label: "嵌入网页",
+        label: "放置网页",
         icon: Icon::Webpage,
         group: "文件",
         keywords: "网址 链接 url http https web html 卡片",
@@ -399,7 +397,6 @@ pub(super) enum Dialog {
     Settings,
     RenameFrame(lineto_doc::ElementId),
     ImportMermaid,
-    EmbedWebpage,
     Export,
 }
 #[derive(Default)]
@@ -413,12 +410,6 @@ pub(super) struct WorkspaceDialogs {
     frame_rename: Option<(lineto_doc::ElementId, String)>,
     mermaid_preview: Option<Result<(lineto_doc::Document, lineto_render::Display), String>>,
     mermaid_import: Option<lineto_doc::Document>,
-    webpage_result: Option<(Option<lineto_doc::ElementId>, lineto_doc::WebpageSource)>,
-    webpage_target: Option<lineto_doc::ElementId>,
-    webpage_html_mode: bool,
-    webpage_direct: bool,
-    webpage_html: String,
-    webpage_import_error: Option<&'static str>,
     export: ExportDialog,
 }
 impl WorkspaceDialogs {
@@ -469,32 +460,6 @@ impl WorkspaceDialogs {
         self.mermaid_import.take()
     }
 
-    pub fn take_webpage(
-        &mut self,
-    ) -> Option<(Option<lineto_doc::ElementId>, lineto_doc::WebpageSource)> {
-        self.webpage_result.take()
-    }
-
-    pub fn edit_webpage(
-        &mut self,
-        ctx: &egui::Context,
-        id: lineto_doc::ElementId,
-        source: &lineto_doc::WebpageSource,
-    ) {
-        self.open(ctx, Dialog::EmbedWebpage, None);
-        self.webpage_target = Some(id);
-        match source {
-            lineto_doc::WebpageSource::Url { url, direct } => {
-                self.query.clone_from(url);
-                self.webpage_direct = *direct;
-            }
-            lineto_doc::WebpageSource::Html(html) => {
-                self.webpage_html_mode = true;
-                self.webpage_html = html.to_string();
-            }
-        }
-    }
-
     pub fn is_open(&self) -> bool {
         self.active.is_some()
     }
@@ -502,13 +467,6 @@ impl WorkspaceDialogs {
         self.restore = return_focus;
         self.composing = false;
         self.active = Some(dialog);
-        if matches!(dialog, Dialog::EmbedWebpage) {
-            self.webpage_target = None;
-            self.webpage_html_mode = false;
-            self.webpage_direct = false;
-            self.webpage_html.clear();
-            self.webpage_import_error = None;
-        }
         self.query.clear();
         self.mermaid_preview = None;
         self.selected = 0;
@@ -524,8 +482,6 @@ impl WorkspaceDialogs {
             m.surrender_focus(egui::Id::new("workspace_command_query"));
             m.surrender_focus(egui::Id::new("workspace_frame_name"));
             m.surrender_focus(egui::Id::new("workspace_mermaid_input"));
-            m.surrender_focus(egui::Id::new("workspace_webpage_url"));
-            m.surrender_focus(egui::Id::new("workspace_webpage_html"));
         });
     }
     pub fn restore_focus(&mut self, ctx: &egui::Context, editing: bool) {
@@ -588,13 +544,6 @@ impl WorkspaceDialogs {
             Dialog::RenameFrame(_) => 112.0,
             Dialog::Export => (screen.height() - 64.0).clamp(264.0, 540.0),
             Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
-            Dialog::EmbedWebpage => {
-                if self.webpage_html_mode {
-                    272.0
-                } else {
-                    199.0
-                }
-            }
         }
         .min(screen.height() - margins.y - spacing.sm * 2.0);
         let outer = egui::vec2(width, height) + margins;
@@ -622,9 +571,6 @@ impl WorkspaceDialogs {
                                 height,
                             );
                         });
-                }
-                Dialog::EmbedWebpage => {
-                    close = self.show_webpage(ui, width, composing_this_frame);
                 }
                 Dialog::ImportMermaid => {
                     close = self.show_mermaid(ui, width, height);

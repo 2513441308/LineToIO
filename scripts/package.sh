@@ -3,7 +3,7 @@
 source "$(dirname -- "${BASH_SOURCE[0]}")/build.sh"
 
 package_main() {
-  local profile executable output
+  local profile executable cli output
   if (( $# == 1 )) && [[ $1 == --help || $1 == -h ]]; then
     printf '用法：bash scripts/package.sh [debug|release]\n无参数时打开菜单，默认选中 Release。\n'
     return
@@ -16,8 +16,9 @@ package_main() {
   esac
   prepare_build
   executable=$(build_executable "$profile")
+  cli=$(build_executable "$profile" lineto-cli)
   status 33 提示 '正在收集程序、字体和 Visual C++ 运行库。'
-  if output=$(python -I -X utf8 - "$executable" "$profile" <<'PY'
+  if output=$(python -I -X utf8 - "$executable" "$profile" "$cli" <<'PY'
 from datetime import datetime
 import os
 from pathlib import Path
@@ -71,6 +72,7 @@ try:
     with TemporaryDirectory(dir=".tmp", prefix=f"LineToIO-{sys.argv[2]}-{timestamp}-") as folder:
         stage = Path(folder)
         shutil.copy2(exe, stage / "LineToIO.exe")
+        shutil.copy2(Path(sys.argv[3]), stage / "lineto-cli.exe")
         shutil.copytree(Path("assets") / fonts, stage / fonts)
         for dll in runtime:
             shutil.copy2(dll, stage / dll.name)
@@ -82,6 +84,7 @@ PY
   ); then
     status 32 成功 "打包目录：$output"
     status 33 提示 '打开目录里的 LineToIO.exe 即可启动。'
+    status 33 提示 '在终端运行 lineto-cli.exe --help 可查看自动化用法。'
   else
     status 31 失败 '打包未完成，请查看上方报错。'
     return 1

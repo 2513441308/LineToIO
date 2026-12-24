@@ -17,6 +17,8 @@ use lineto_render::{DisplayItem, SceneGeometry};
 
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
+#[path = "canvas/webpage_placement.rs"]
+mod webpage_placement;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -393,24 +395,8 @@ impl CanvasView {
     /// 文档，则记 `aborted_kept_changes`，避免把已落盘到文档的修改误报为取消。
     pub(crate) fn cancel_drag_drafts(&mut self) {
         self.image_placement = None;
-        self.webpage.placement = None;
+        self.webpage.placement = false;
         self.cancel_drag_drafts_with("user_action");
-    }
-
-    pub(crate) fn begin_webpage_placement(&mut self, source: lineto_doc::WebpageSource) {
-        self.webpage.placement = Some(source);
-        self.cancel_placement_until_release = true;
-    }
-
-    fn webpage_placement_bounds(&self, center: Point) -> Rect {
-        let half_width = (self.viewport_size.0 * 0.36).min(330.0) / self.zoom;
-        let half_height = (self.viewport_size.1 * 0.34).min(222.0) / self.zoom;
-        Rect::new(
-            center.x - half_width,
-            center.y - half_height,
-            center.x + half_width,
-            center.y + half_height,
-        )
     }
 
     pub(crate) fn webpage_previews<'a>(
@@ -441,6 +427,9 @@ impl CanvasView {
         let ElementKind::Webpage { bounds, source } = &element.kind else {
             return None;
         };
+        if crate::webpage::is_empty(source) {
+            return None;
+        }
         let bounds = self.edited_shape_bounds(id, *bounds);
         let card = self.screen_rect(viewport.min, bounds);
         let body = crate::webpage::body(card);
@@ -448,13 +437,7 @@ impl CanvasView {
         if let Some(frame) = session.doc().elements().clip_of(id) {
             clip = clip.intersect(self.screen_rect(viewport.min, frame));
         }
-        for control in [
-            self.controls.tools,
-            self.controls.menu,
-            self.controls.history,
-            self.controls.zoom,
-            self.controls.panel,
-        ] {
+        for control in self.controls.rects() {
             clip = subtract_clip_rect(clip, control);
         }
         // 原生网页视图在画布上方，需按层级裁掉位于网页卡之上的对象区域，
@@ -541,6 +524,7 @@ impl CanvasView {
         self.shape_drag = None;
         self.resizing = None;
         self.placement = None;
+        self.webpage.placement_drag = None;
         self.frame_creation = None;
         self.ink = None;
         self.smart_pen = None;
@@ -854,7 +838,7 @@ impl CanvasView {
             !(popup_open || popup_was_open) && ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escape {
             self.image_placement = None;
-            self.webpage.placement = None;
+            self.webpage.placement = false;
             if let [id] = session.selection().ids() {
                 self.webpage.cards.remove(id);
             }
@@ -948,26 +932,19 @@ impl CanvasView {
             self.suppress_click = true;
             repaint = true;
         }
-        if self.webpage.placement.is_some()
-            && !interrupted
-            && !self.suppress_click
-            && !self.cancel_placement_until_release
-            && response.clicked_by(egui::PointerButton::Primary)
-            && let Some(pointer) = pointer_pos.filter(|&pos| on_canvas(pos))
-            && let Some(source) = self.webpage.placement.take()
+        if self.webpage.placement && toolbar.active != Tool::Select {
+            self.webpage.placement = false;
+            self.webpage.placement_drag = None;
+        }
+        let placing_webpage = self.webpage.placement;
+        if placing_webpage && !interrupted && !self.panning && !self.cancel_placement_until_release
         {
-            let (x, y) = self.to_doc(
-                f64::from(pointer.x - origin.x),
-                f64::from(pointer.y - origin.y),
-            );
-            let bounds = self.webpage_placement_bounds(Point::new(x, y));
-            commit_gesture(session, Command::AddWebpage { bounds, source });
-            self.suppress_click = true;
-            repaint = true;
+            repaint |=
+                self.update_webpage_placement(ui, session, origin, press.filter(|&p| on_canvas(p)));
         }
         let release_pointer = pointer_pos
             .or(self.last_pointer)
-            .filter(|_| self.image_placement.is_none() && self.webpage.placement.is_none());
+            .filter(|_| self.image_placement.is_none() && !placing_webpage);
         if !interrupted
             && !self.panning
             && let Some(pointer) = release_pointer
@@ -1282,16 +1259,12 @@ impl CanvasView {
                                 lineto_doc::WebpageSource::Html(_) => None,
                             };
                             let (primary, browser) = crate::webpage::buttons(rect, url.is_some());
-                            if primary.contains(pointer) {
+                            if primary.contains(pointer) && !crate::webpage::is_empty(source) {
                                 self.webpage.toggle(id);
                             } else if let Some(url) = url
                                 && browser.is_some_and(|button| button.contains(pointer))
                             {
                                 self.webpage.open_external = Some(url.clone());
-                            } else if crate::webpage::settings_button(rect).contains(pointer)
-                                && !session.doc().elements().is_locked(id)
-                            {
-                                self.webpage.edit = Some(id);
                             }
                         }
                         match hit {
@@ -1415,22 +1388,17 @@ impl CanvasView {
         if let Some(draft) = &self.frame_creation {
             self.paint_frame(&painter, origin, draft.bounds(), "画框", true);
         }
-        if !interrupted
-            && let Some(source) = &self.webpage.placement
-            && let Some(pointer) = pointer_hover.filter(|&pos| on_canvas(pos))
-        {
-            let (x, y) = self.to_doc(
-                f64::from(pointer.x - origin.x),
-                f64::from(pointer.y - origin.y),
-            );
+        if let Some(draft) = &self.webpage.placement_drag {
             self.paint_webpage(
                 &painter,
                 origin,
-                self.webpage_placement_bounds(Point::new(x, y)),
-                source,
+                draft.bounds(),
+                &crate::webpage::empty_source(),
                 None,
                 true,
             );
+        }
+        if self.webpage.placement && !interrupted && top_layer_owns_pointer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         if let Some(marquee) = &self.marquee {
@@ -1445,7 +1413,7 @@ impl CanvasView {
         }
         if matches!(toolbar.active, Tool::Select)
             && self.image_placement.is_none()
-            && self.webpage.placement.is_none()
+            && !self.webpage.placement
         {
             self.draw_resize_handles(&painter, origin, session, pointer_hover);
             self.draw_arrow_handles(&painter, origin, session, edited_arrow.as_ref());
@@ -1475,7 +1443,7 @@ impl CanvasView {
         self.placement.is_some()
             || self.frame_creation.is_some()
             || self.image_placement.is_some()
-            || self.webpage.placement.is_some()
+            || self.webpage.placement
     }
 
     pub(crate) fn has_smart_pen_draft(&self) -> bool {

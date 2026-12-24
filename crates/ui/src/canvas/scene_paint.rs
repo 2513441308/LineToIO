@@ -320,13 +320,17 @@ impl CanvasView {
         );
         let painter = painter.with_clip_rect(rect.shrink(1.0));
         let font = crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size);
-        let settings = crate::webpage::settings_button(rect);
+        let empty = crate::webpage::is_empty(source);
         painter
-            .with_clip_rect(rect.with_max_x(settings.left() - 4.0))
+            .with_clip_rect(rect.shrink2(Vec2::new(10.0, 0.0)))
             .text(
                 rect.min + Vec2::new(10.0, 7.0),
                 egui::Align2::LEFT_TOP,
-                source.label(),
+                if empty {
+                    "网页卡片"
+                } else {
+                    source.label()
+                },
                 font.clone(),
                 foreground,
             );
@@ -344,6 +348,16 @@ impl CanvasView {
         );
 
         let Some(id) = id else { return };
+        if empty {
+            painter.with_clip_rect(body).text(
+                body.center(),
+                egui::Align2::CENTER_CENTER,
+                "在左侧设置网址或 HTML",
+                font,
+                Color32::from_rgb(231, 234, 244),
+            );
+            return;
+        }
         let active = self.webpage.is_open(id);
         let has_url = matches!(source, lineto_doc::WebpageSource::Url { .. });
         let (primary, browser) = crate::webpage::buttons(rect, has_url);
@@ -356,7 +370,6 @@ impl CanvasView {
                     "开启卡片"
                 },
             ),
-            (Some(settings), "设置"),
             (browser, browser.map_or("", crate::webpage::browser_label)),
         ] {
             if let Some(button) = button {

@@ -3,6 +3,7 @@ use super::*;
 impl eframe::App for LineToIoApp {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_storage(ctx);
+        self.tick_session_bridge(ctx);
         if !self.close_confirmed && ctx.input(|i| i.viewport().close_requested()) {
             let op = lineto_log::next_op();
             if self.disk.writing()

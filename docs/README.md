@@ -2,6 +2,11 @@
 
 按 `project-development` v9 的文档体系组织，所有文档为 UTF-8 Markdown。
 
+## 使用说明
+
+- [命令行 API](API.md) · 无窗口与桌面命令、参数、返回值、错误码和日志。
+- [MCP 使用说明](MCP.md) · AI 客户端配置、工具参数、调用示例和排错。
+
 | 目录 | 放什么 | 命名 | 对应模板 |
 |---|---|---|---|
 | `proposals/` | 开发草案、需求确认单 | `YYYY-MM-DD-<主题>.md` | `assets/proposal.md`、`assets/intent.md` |
@@ -45,7 +50,7 @@
 | `proposals/` | [`2026-12-22-full-chain-logging.md`](proposals/2026-12-22-full-chain-logging.md) 全链路日志方案 | 已确认并实施第一批，真实桌面复验待补 |
 | `proposals/` | [`2026-12-23-architecture-optimization.md`](proposals/2026-12-23-architecture-optimization.md) 编辑器架构诊断、优化方案与变更记录 | 第 1–6 阶段已实施，自动化与 Windows 桌面启动通过 |
 | `proposals/` | [`2026-12-24-foundation-completion.md`](proposals/2026-12-24-foundation-completion.md) 基础设施补齐草案 | 草案已确认，B0 已验，B1 已实施 |
-| `proposals/` | [`2026-12-24-mcp-cli.md`](proposals/2026-12-24-mcp-cli.md) MCP、CLI 与全链路日志 | 设计草案待评审，未实施 |
+| `proposals/` | [`2026-12-24-mcp-cli.md`](proposals/2026-12-24-mcp-cli.md) MCP、CLI 与全链路日志 | 首批实现与使用方式 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |

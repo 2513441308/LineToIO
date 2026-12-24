@@ -10,6 +10,8 @@ mod brush_controls;
 mod controls;
 #[path = "property_panel.rs"]
 mod property_panel;
+#[path = "webpage_properties.rs"]
+pub(crate) mod webpage_properties;
 use lineto_engine::{Command, Session};
 use property_panel::{PanelKind, PropertyPanel};
 
@@ -262,6 +264,7 @@ impl StyleEditor {
                 PanelKind::Brush => {
                     brush_controls::pen(ui, style, shortcuts, true, Some(placement))
                 }
+                PanelKind::Webpage => unreachable!(),
                 PanelKind::Standard { .. } => {
                     let mut contents = |ui: &mut egui::Ui| {
                         match kind {
