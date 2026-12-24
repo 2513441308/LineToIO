@@ -1,5 +1,9 @@
 //! 编辑会话：持有文档、选择状态与历史。
 
+mod save;
+use save::SaveRequests;
+pub use save::{SaveSnapshot, SaveStamp};
+
 use std::collections::HashSet;
 
 use lineto_doc::{ArrowEndpoint, Document, Element, ElementId, ElementKind, LayerId, ShapeKind};
@@ -96,6 +100,7 @@ pub struct Session {
     selection: Selection,
     translation: Option<Translation>,
     saved_revision: u64,
+    save_requests: SaveRequests,
     document_generation: u64,
     /// 最近一次真正改变文档的命令或历史操作编号，供绘制入队等阶段引用。
     last_command_op: Option<u64>,
@@ -123,6 +128,7 @@ impl Session {
             selection: Selection::default(),
             translation: None,
             saved_revision: 0,
+            save_requests: SaveRequests::default(),
             document_generation: 0,
             last_command_op: None,
         }
@@ -211,23 +217,6 @@ impl Session {
 
     pub fn history(&self) -> &History {
         &self.history
-    }
-
-    pub fn has_unsaved_changes(&self) -> bool {
-        self.history.revision() != self.saved_revision
-    }
-
-    /// 必须在写盘成功后调用。撤销或重做到这一版会恢复已保存状态。
-    pub fn mark_saved(&mut self) {
-        self.saved_revision = self.history.revision();
-        self.end_translation();
-        let version = self.doc_version();
-        tracing::event!(
-            target: "engine",
-            tracing::Level::INFO,
-            event = "session.mark_saved",
-            doc = version.packed()
-        );
     }
 
     /// 开始单个形状的拖动。首次有效位移才记录快照；未移动不影响重做。
