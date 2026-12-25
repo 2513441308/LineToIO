@@ -59,7 +59,7 @@ mod arrow_edit;
 #[path = "placement.rs"]
 mod placement;
 #[path = "resize.rs"]
-mod resize;
+pub(crate) mod resize;
 #[path = "smart_pen.rs"]
 mod smart_pen;
 #[path = "text_editor.rs"]
@@ -439,7 +439,7 @@ impl CanvasView {
         }
         let bounds = self.edited_shape_bounds(id, *bounds);
         let card = self.screen_rect(viewport.min, bounds);
-        let body = crate::webpage::body(card);
+        let body = crate::webpage::live_body(card);
         let mut clip = body.intersect(viewport);
         if let Some(frame) = session.doc().elements().clip_of(id) {
             clip = clip.intersect(self.screen_rect(viewport.min, frame));

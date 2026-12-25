@@ -360,7 +360,12 @@ impl CanvasView {
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
-        let body = crate::webpage::body(rect);
+        let active = id.is_some_and(|id| self.webpage.is_open(id));
+        let body = if active {
+            crate::webpage::live_body(rect)
+        } else {
+            crate::webpage::body(rect)
+        };
         if !body.is_positive() {
             return;
         }
@@ -371,6 +376,13 @@ impl CanvasView {
             Stroke::new(1.0, Color32::from_rgb(46, 49, 58)),
             StrokeKind::Inside,
         );
+        if active && body.top() - rect.top() >= 16.0 && body.width() >= 24.0 {
+            let x = body.center().x;
+            let y = (rect.top() + body.top()) / 2.0;
+            let stroke = Stroke::new(1.0, color32(palette.text_muted));
+            painter.hline(x - 9.0..=x + 9.0, y - 2.0, stroke);
+            painter.hline(x - 9.0..=x + 9.0, y + 2.0, stroke);
+        }
         if let Some(CardStatus::Error(message)) = id.and_then(|id| self.webpage.cards.get(&id)) {
             paint_webpage_error(painter, body.shrink(1.0), message);
             return;
@@ -394,7 +406,6 @@ impl CanvasView {
             painter.add(egui::Shape::mesh(reflection));
         }
         let Some(id) = id else { return };
-        let active = self.webpage.is_open(id);
         let progress = painter.ctx().animate_bool_with_time(
             egui::Id::new(("webpage_power", id)),
             active,

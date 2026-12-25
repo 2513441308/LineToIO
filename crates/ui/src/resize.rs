@@ -12,6 +12,7 @@ pub(super) const HANDLES: [(i8, i8); 8] = [
     (-1, 0),
 ];
 pub(super) const HANDLE_SIZE: f32 = 8.0;
+pub(crate) const HANDLE_HIT_RADIUS: f32 = 6.0;
 
 pub(super) fn handle_position(r: egui::Rect, h: (i8, i8)) -> Pos2 {
     egui::pos2(
@@ -29,7 +30,11 @@ pub(super) fn handle_position(r: egui::Rect, h: (i8, i8)) -> Pos2 {
 }
 pub(super) fn hit(r: egui::Rect, p: Pos2) -> Option<(i8, i8)> {
     HANDLES.into_iter().find(|&h| {
-        egui::Rect::from_center_size(handle_position(r, h), egui::Vec2::splat(12.0)).contains(p)
+        egui::Rect::from_center_size(
+            handle_position(r, h),
+            egui::Vec2::splat(2.0 * HANDLE_HIT_RADIUS),
+        )
+        .contains(p)
     })
 }
 pub(super) fn cursor(h: (i8, i8)) -> CursorIcon {

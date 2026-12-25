@@ -79,6 +79,13 @@ pub(crate) fn body(rect: Rect) -> Rect {
     rect.shrink(bezel)
 }
 
+/// 原生网页让出手柄的整个命中区，并在顶部留出拖动条。
+pub(crate) fn live_body(rect: Rect) -> Rect {
+    let inset = crate::canvas::resize::HANDLE_HIT_RADIUS + 2.0;
+    let top = (rect.height() * 0.45).clamp(inset, 24.0);
+    rect.shrink(inset).with_min_y(rect.top() + top)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

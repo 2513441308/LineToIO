@@ -23,8 +23,15 @@ use webview2_com::{
 };
 use windows::{
     Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
-        UI::Input::KeyboardAndMouse::VK_ESCAPE,
+        UI::{
+            Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus, VK_ESCAPE},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                GetParent, IsChild, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NCDESTROY, WM_RBUTTONDOWN,
+            },
+        },
     },
     core::{BOOL, Interface, PWSTR},
 };
@@ -168,6 +175,7 @@ impl Active {
         let wrapper_pending = Cell::new(true);
         let view = WebViewBuilder::new()
             .with_visible(false)
+            .with_focused(false)
             .with_incognito(true)
             .with_additional_browser_args("")
             .with_devtools(false)
@@ -189,6 +197,7 @@ impl Active {
             .build_as_child(frame)
             .map_err(|error| format!("无法启动 WebView2：{error}"))?;
         let state = Rc::new(Cell::new(State::Loading));
+        attach_parent_pointer(&view).map_err(|error| format!("无法接入画布输入：{error}"))?;
         attach_native_events(&view, &state, ctx, embedded, static_html)
             .map_err(|error| format!("无法接入网页视图：{error}"))?;
         match &source {
@@ -242,7 +251,39 @@ impl Active {
         if !applied {
             return Err(());
         }
-        self.view.set_visible(true).map_err(|_| ())
+        if !self.visible {
+            self.view.set_visible(true).map_err(|_| ())?;
+        }
+        Ok(())
+    }
+}
+
+fn attach_parent_pointer(view: &WebView) -> windows::core::Result<()> {
+    // SAFETY: the view and its parent belong to the current UI thread. Re-registering
+    // the same callback and ID updates the existing subclass; there is no borrowed data.
+    unsafe { SetWindowSubclass(GetParent(view.hwnd())?, Some(parent_pointer), 0, 0).ok() }
+}
+
+unsafe extern "system" fn parent_pointer(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: Windows calls this on the owning window thread. Restore focus before
+    // winit handles the press, or egui cancels the canvas gesture as unfocused.
+    unsafe {
+        if matches!(message, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN)
+            && GetActiveWindow() == hwnd
+            && IsChild(hwnd, GetFocus()).as_bool()
+        {
+            let _ = SetFocus(Some(hwnd));
+        } else if message == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(parent_pointer), id);
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
     }
 }
 

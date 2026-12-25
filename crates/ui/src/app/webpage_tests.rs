@@ -747,39 +747,11 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
             .is_none()
     );
 
-    let delta = egui::vec2(40.0, 20.0);
-    let bezel = start + egui::vec2(60.0, -148.0);
-    drag(ctx, app, bezel, bezel + delta);
-    let moved = app
-        .session
-        .doc()
-        .elements()
-        .get(id)
-        .ok_or("网页卡片丢失")?
-        .bounds();
-    assert_eq!(
-        (moved.min_x, moved.min_y),
-        (
-            initial_bounds.min_x + f64::from(delta.x),
-            initial_bounds.min_y + f64::from(delta.y)
-        )
-    );
-    let corner =
-        start + delta - egui::vec2(moved.width() as f32 / 2.0, moved.height() as f32 / 2.0);
-    drag(ctx, app, corner, corner - egui::vec2(32.0, 28.0));
-    let bounds = app
-        .session
-        .doc()
-        .elements()
-        .get(id)
-        .ok_or("网页卡片丢失")?
-        .bounds();
-    assert!(bounds.width() > initial_bounds.width() && bounds.height() > initial_bounds.height());
+    let bounds = edit_live_webpage(ctx, app, id, start, initial_bounds)?;
 
     let path = app_temp_save_path("webpage-round-trip");
     lineto_io::save(&path, app.session.doc())?;
     app.session.mark_saved();
-    click_label(ctx, app, "开启预览");
     app.open_with_picker(ctx, || Some(path.clone()));
     std::fs::remove_file(path)?;
     assert!(
@@ -803,6 +775,85 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
     workspace_label(ctx, app, "开启预览");
 
     Ok(())
+}
+
+fn edit_live_webpage(
+    ctx: &egui::Context,
+    app: &mut LineToIoApp,
+    id: ElementId,
+    start: egui::Pos2,
+    initial_bounds: lineto_geom::Rect,
+) -> TestResult<lineto_geom::Rect> {
+    click_label(ctx, app, "开启预览");
+    app.canvas
+        .webpage
+        .cards
+        .insert(id, crate::webpage::CardStatus::Loaded);
+    let preview_clip = |app: &LineToIoApp| {
+        app.canvas
+            .webpage_previews(&app.session, ctx)
+            .into_iter()
+            .find(|preview| preview.id == id && preview.clip.is_positive())
+            .map(|preview| preview.clip)
+            .ok_or("活动网页不应因画布操作关闭")
+    };
+    let delta = egui::vec2(40.0, 20.0);
+    let grip = start + egui::vec2(0.0, -138.0);
+    let clip = preview_clip(app)?;
+    assert!(!clip.contains(grip) && clip.contains(start));
+    drag(ctx, app, grip, grip + delta);
+    assert_eq!(preview_clip(app)?, clip.translate(delta));
+    let moved = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("网页卡片丢失")?
+        .bounds();
+    assert_eq!(
+        (moved.min_x, moved.min_y),
+        (
+            initial_bounds.min_x + f64::from(delta.x),
+            initial_bounds.min_y + f64::from(delta.y)
+        )
+    );
+    let corner =
+        start + delta - egui::vec2(moved.width() as f32 / 2.0, moved.height() as f32 / 2.0);
+    let inside_handle = corner + egui::vec2(6.0, 6.0);
+    assert!(!preview_clip(app)?.contains(inside_handle));
+    drag(
+        ctx,
+        app,
+        inside_handle,
+        inside_handle - egui::vec2(32.0, 28.0),
+    );
+    let bounds = app
+        .session
+        .doc()
+        .elements()
+        .get(id)
+        .ok_or("网页卡片丢失")?
+        .bounds();
+    assert!(bounds.width() > initial_bounds.width() && bounds.height() > initial_bounds.height());
+    let resized_clip = preview_clip(app)?;
+    assert!(resized_clip.width() > clip.width() && resized_clip.height() > clip.height());
+
+    app.execute_action(ctx, Action::Tool(Tool::Place(ShapeKind::Ellipse)));
+    workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    drag(ctx, app, egui::pos2(800.0, 160.0), egui::pos2(880.0, 240.0));
+    assert!(app.session.doc().elements().iter().any(|element| {
+        matches!(
+            element.kind,
+            ElementKind::Shape {
+                kind: ShapeKind::Ellipse,
+                ..
+            }
+        )
+    }));
+    assert_eq!(app.toolbar.active, Tool::Select);
+    assert_eq!(preview_clip(app)?, resized_clip);
+
+    Ok(bounds)
 }
 
 #[test]
