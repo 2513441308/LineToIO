@@ -8,10 +8,37 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from urllib.parse import quote
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+
+class GitCommandError(RuntimeError):
+    def __init__(self, result):
+        super().__init__(result.stderr.strip() or result.stdout.strip() or 'git command failed')
+        self.returncode = result.returncode
+
+
+def github_remote_tip(target, ref):
+    """仅对明确的 GitHub HTTPS 仓库，通过只读 API 查询完整分支引用。"""
+    match = re.fullmatch(r'https://github\.com/([\w-]+/[\w.-]+?)(?:\.git)?/?', target, re.ASCII)
+    if not match or not ref.startswith('refs/heads/'):
+        raise RuntimeError('目标不是可用 GitHub API 核对的 HTTPS 分支')
+    endpoint = 'repos/' + match[1] + '/git/ref/' + quote(ref.removeprefix('refs/'), safe='/')
+    try:
+        result = subprocess.run(
+            ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', endpoint, '--jq', '.object.sha'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15,
+            env=dict(os.environ, GH_PROMPT_DISABLED='1'),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError('GitHub API 无法运行或查询超时') from error
+    tip = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', tip):
+        raise RuntimeError('GitHub API 未返回可用的分支提交号')
+    return tip
 
 def find_bash():
     """在 Windows/PowerShell 环境中也能找到 Git Bash。"""
@@ -49,7 +76,7 @@ class Automation:
     def git(self, *args):
         p = subprocess.run(['git', *args], cwd=self.root, capture_output=True, text=True, encoding='utf-8', errors='replace')
         if p.returncode:
-            raise RuntimeError(p.stderr.strip() or p.stdout.strip() or 'git command failed')
+            raise GitCommandError(p)
         return p.stdout
 
     @staticmethod
@@ -116,9 +143,20 @@ class Automation:
                 or self.git('rev-parse', 'HEAD').strip() != head:
             raise RuntimeError('分支或 HEAD 已变化，暂停自动推送；计数未清零')
         self.git('push', '--set-upstream', 'origin', ref + ':' + ref)
-        remote = self.git('ls-remote', '--exit-code', '--', actual, ref).split()
+        try:
+            remote = self.git('ls-remote', '--exit-code', '--refs', '--', actual, ref).split()
+        except GitCommandError as error:
+            if error.returncode in (2, 130, -2):
+                raise
+            try:
+                remote = [github_remote_tip(actual, ref), ref]
+            except RuntimeError as fallback:
+                raise RuntimeError(f'远端核对失败：{error}；备用查询：{fallback}') from fallback
         if remote != [head, ref]:
             raise RuntimeError('推送后远端提交号不一致，计数未清零')
+        if (self.git('symbolic-ref', '--quiet', '--short', 'HEAD').strip() != self.branch
+                or self.git('rev-parse', 'HEAD').strip() != head or self.push_url() != actual):
+            raise RuntimeError('分支、提交号或推送地址已变化，计数未清零')
         state['base'] = head
         self.save(self.state, state)
         self.save(self.receipt, dict(report, status='verified', pending=0, remote_head=head))
@@ -207,7 +245,7 @@ class Automation:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'sync-receipt', 'hook'])
+    parser.add_argument('action', choices=['init', 'prepare', 'finish', 'complete', 'after-commit', 'sync-receipt', 'hook', 'github-remote-tip'])
     parser.add_argument('--message', default='')
     parser.add_argument('--co-author', metavar='NAME <EMAIL>')
     parser.add_argument('--head', help='查询同步回执时预期的提交号')
@@ -227,6 +265,11 @@ def main():
         print(json.dumps(output, ensure_ascii=False))
         return 0
     try:
+        if args.action == 'github-remote-tip':
+            if len(args.files) != 2:
+                parser.error('github-remote-tip 需要远端地址和完整分支引用')
+            print(github_remote_tip(*args.files))
+            return 0
         root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], check=True, capture_output=True, text=True).stdout.strip()
         auto = Automation(root)
         if args.action == 'init':

@@ -7,8 +7,10 @@ import sys
 sys.dont_write_bytecode = True
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('auto-version.py').resolve()
+GITHUB = 'https://github.com/example/LineToIO.git'
 
 
 class AutoVersionTests(unittest.TestCase):
@@ -103,6 +105,97 @@ class AutoVersionTests(unittest.TestCase):
         head = self.finish('two')
         self.assertEqual(self.remote_head(), [])
         self.assertEqual(self.auto.sync_receipt(head)['remote_head'], head)
+
+    def test_automatic_readback_preserves_count_until_api_matches(self):
+        self.git('config', 'lineto.local-only', 'true')
+        self.finish('one')
+        head = self.finish('two')
+        self.git('config', 'lineto.local-only', 'false')
+        ref = 'refs/heads/fix/test'
+        git = self.auto.git
+
+        def git_with_unavailable_readback(*args):
+            if args == ('ls-remote', '--exit-code', '--refs', '--', str(self.remote), ref):
+                result = subprocess.CompletedProcess(args, 128, '', 'Empty reply from server')
+                raise self.module.GitCommandError(result)
+            return git(*args)
+
+        with patch.object(self.auto, 'git', side_effect=git_with_unavailable_readback), \
+             patch.object(self.module, 'github_remote_tip') as fallback:
+            fallback.side_effect = RuntimeError('API unavailable')
+            with self.assertRaisesRegex(RuntimeError, 'Empty reply from server'):
+                self.auto.after_commit()
+            self.assertEqual(self.remote_head()[0], head)
+            self.assertEqual(self.auto.pending(), 2)
+            self.assertEqual(self.auto.sync_receipt(head)['status'], 'unverified')
+            fallback.side_effect = None
+            fallback.return_value = self.base
+            with self.assertRaisesRegex(RuntimeError, '远端提交号不一致'):
+                self.auto.after_commit()
+            self.assertEqual(self.auto.pending(), 2)
+            fallback.return_value = head
+            self.auto.after_commit()
+            fallback.assert_called_with(str(self.remote), ref)
+            self.assertEqual(self.auto.pending(), 0)
+            self.assertEqual(self.auto.sync_receipt(head)['remote_head'], head)
+
+    def test_github_fallback_queries_exact_branch_on_explicit_host(self):
+        head = 'a' * 40
+        with patch.object(self.module.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, head + '\n', '')
+            self.assertEqual(self.module.github_remote_tip(GITHUB, 'refs/heads/feat/issue#1'), head)
+            self.assertEqual(run.call_args.args[0], [
+                'gh', 'api', '--hostname', 'github.com', '--method', 'GET',
+                'repos/example/LineToIO/git/ref/heads/feat/issue%231', '--jq', '.object.sha',
+            ])
+            run.reset_mock()
+            with self.assertRaises(RuntimeError):
+                self.module.github_remote_tip(GITHUB.replace('github.com', 'github.com.example'), 'refs/heads/test')
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0, 'invalid sha', '')
+            with self.assertRaises(RuntimeError):
+                self.module.github_remote_tip(GITHUB, 'refs/heads/test')
+
+    def test_menu_push_readback_reports_verified_or_partial_result(self):
+        script = r"""
+source scripts/git-menu.sh
+set -e
+target=https://github.com/example/LineToIO.git
+ref=refs/heads/feat/test
+head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+check_target() { return 0; }
+result_menu() { return 0; }
+show_commit_line() { return 0; }
+report_git_error() { printf 'query_error=%s\n' "$4"; }
+git() { printf '%s\n' "$target"; }
+sleep() { return 0; }
+invoke_git() {
+  if [[ $1 == push ]]; then return 0; fi
+  if [[ $scenario == normal ]]; then printf '%s\t%s\n' "$head" "$ref"; return 0; fi
+  printf 'fatal: Empty reply from server\n' >&2
+  return 128
+}
+python() {
+  [[ $scenario == api && $* == "-I scripts/auto-version.py github-remote-tip -- $target $ref" ]] || return 1
+  printf '%s\n' "$head"
+}
+for scenario in normal api unavailable; do
+  printf '\nmode=%s\n' "$scenario"
+  push_head feat/test "$target" "$head" ''
+done
+"""
+        output = subprocess.run(
+            [self.module.find_bash(), '-s'], input=script.encode(), cwd=SCRIPT.parent.parent,
+            capture_output=True, check=True,
+        ).stdout.decode()
+        normal, api, unavailable = output.split('mode=')[1:]
+        self.assertIn('已同步到 origin/feat/test', normal)
+        self.assertNotIn('GitHub API', normal)
+        self.assertIn('已通过 GitHub API 核对远端分支', api)
+        self.assertIn('已同步到 origin/feat/test', api)
+        self.assertIn('query_error=disconnect', unavailable)
+        self.assertIn('推送命令成功，暂时无法核实', unavailable)
+        self.assertNotIn('已同步到 origin/feat/test', unavailable)
 
     def test_multiple_push_destinations_block_push_and_keep_pending_commits(self):
         other = self.remote.with_name('extra.git')

@@ -43,7 +43,8 @@ classify_git_error() {
     *'could not resolve host'*|*'could not resolve hostname'*|*'name or service not known'*) error_kind=dns ;;
     *'timed out'*|*'operation too slow'*|*'timeout was reached'*) error_kind=timeout ;;
     *'connection was reset'*|*'connection reset'*|*'connection was closed'*|*'connection closed by'*|\
-    *'broken pipe'*|*'remote end hung up unexpectedly'*|*'unexpected disconnect'*) error_kind=disconnect ;;
+    *'broken pipe'*|*'remote end hung up unexpectedly'*|*'unexpected disconnect'*|\
+    *'empty reply from server'*) error_kind=disconnect ;;
     *'failed to connect'*|*'could not connect to server'*|*'connection refused'*|\
     *'network is unreachable'*|*'no route to host'*) error_kind=connect ;;
     *'returned error: 429'*|*'returned error: 500'*|*'returned error: 502'*|\
@@ -563,7 +564,7 @@ check_target() {
 }
 
 probe_remote_tip() {
-  local target=$1 ref=$2 shown
+  local target=$1 ref=$2 shown fallback
   remote_tip=''
   query_output='' query_code=1 query_kind=query_target
   shown=$(safe_url "$target")
@@ -582,7 +583,16 @@ probe_remote_tip() {
     local error_kind
     classify_git_error "$query_output"
     query_kind=$error_kind
-    if (( query_code == 130 )); then query_kind=cancelled; fi
+    if (( query_code == 130 )); then
+      query_kind=cancelled
+    elif [[ $target =~ ^https://github\.com/ ]] &&
+         fallback=$(python -I scripts/auto-version.py github-remote-tip -- "$target" "$ref" 2>/dev/null) &&
+         [[ $fallback =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]; then
+      info 'Git 查询未成功，已通过 GitHub API 核对远端分支。'
+      remote_tip=$fallback
+      query_code=0
+      return 0
+    fi
     return 1
   fi
 }
@@ -1079,4 +1089,4 @@ main() {
   done
 }
 
-main
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
