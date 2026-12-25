@@ -497,27 +497,24 @@ fn webpage_card_paints_centered_power_and_signal_noise_for_failed_loads() -> Tes
     }));
     output.drop_without_applying_deltas();
 
-    for error in ["HTTP 404", "HTTP 502", "连接失败，请检查网络"] {
+    for error in ["HTTP 404", "网页加载超时", "连接失败，请检查网络"] {
         app.canvas
             .webpage
             .cards
             .insert(id, CardStatus::Error(error.into()));
         let output = workspace_frame(&ctx, &mut app, vec![]);
-        assert!(output.shapes.iter().any(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) => {
-                rect.fill_texture_id() != egui::TextureId::default()
-                    && rect.rect.center().distance(center) < 0.5
-                    && rect.rect.width() > 300.0
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default()
+                && rect.rect.center().distance(center) < 0.5 && rect.rect.width() > 300.0)));
+        let mut sidebar_error = false;
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert!((text.pos + text.galley.size() / 2.0).distance(center) > 20.0);
+                sidebar_error |=
+                    text.galley.text() == error && app.canvas.controls.panel.contains(text.pos);
             }
-            _ => false,
-        }));
-        assert!(output.shapes.iter().any(|shape| match &shape.shape {
-            egui::Shape::Text(text) => {
-                text.galley.text() == error
-                    && (text.pos + text.galley.size() / 2.0).distance(center) < 0.5
-            }
-            _ => false,
-        }));
+        }
+        assert!(sidebar_error);
         output.drop_without_applying_deltas();
         assert!(app.canvas.webpage_previews(&app.session, &ctx).is_empty());
     }

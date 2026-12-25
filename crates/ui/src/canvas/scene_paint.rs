@@ -383,8 +383,11 @@ impl CanvasView {
             painter.hline(x - 9.0..=x + 9.0, y - 2.0, stroke);
             painter.hline(x - 9.0..=x + 9.0, y + 2.0, stroke);
         }
-        if let Some(CardStatus::Error(message)) = id.and_then(|id| self.webpage.cards.get(&id)) {
-            paint_webpage_error(painter, body.shrink(1.0), message);
+        if matches!(
+            id.and_then(|id| self.webpage.cards.get(&id)),
+            Some(CardStatus::Error(_))
+        ) {
+            paint_webpage_error(painter, body.shrink(1.0));
             return;
         }
         if body.width() >= 20.0 && body.height() >= 16.0 {
@@ -539,7 +542,7 @@ fn paint_webpage_power(painter: &egui::Painter, body: ERect) {
     painter.line_segment([center - Vec2::Y * radius, center], stroke);
 }
 
-fn paint_webpage_error(painter: &egui::Painter, screen: ERect, message: &str) {
+fn paint_webpage_error(painter: &egui::Painter, screen: ERect) {
     if !screen.is_positive() || !painter.clip_rect().intersects(screen) {
         return;
     }
@@ -552,9 +555,10 @@ fn paint_webpage_error(painter: &egui::Painter, screen: ERect, message: &str) {
         let pixels = (0..size[0] * size[1])
             .map(|index| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let grain = (seed >> 25) as u8;
-                let line = if (index / size[0]) % 3 == 0 { 12 } else { 29 };
-                Color32::from_gray(line + grain)
+                let [r, g, b, _] = seed.to_be_bytes();
+                let lift = if (index / size[0]) % 3 == 0 { 12 } else { 35 };
+                let channel = |value: u8| lift + (value / 4) * 3;
+                Color32::from_rgb(channel(r), channel(g), channel(b))
             })
             .collect();
         let texture = ctx.load_texture(
@@ -569,26 +573,40 @@ fn paint_webpage_error(painter: &egui::Painter, screen: ERect, message: &str) {
     painter.add(
         egui::epaint::RectShape::filled(screen, 8.0, Color32::WHITE).with_texture(noise.id(), uv),
     );
-
-    let font = crate::ui_style::font(ctx, Theme::light().typography.ui_size);
-    let color = Color32::from_rgb(240, 242, 248);
-    let padding = Vec2::new(10.0, 5.0);
-    let available = screen.size() - 2.0 * (padding + Vec2::splat(3.0));
-    let mut label = painter.layout_no_wrap(message.to_owned(), font.clone(), color);
-    if label.size().x > available.x {
-        label = painter.layout_no_wrap("加载失败".into(), font, color);
-    }
-    if label.size().x > available.x || label.size().y > available.y {
-        return;
-    }
-    let rect = ERect::from_center_size(screen.center(), label.size());
-    painter.rect_filled(rect.expand2(padding), 5.0, Color32::from_rgb(18, 21, 27));
-    painter.galley(rect.min, label, color);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webpage_error_texture_contains_color_noise() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let screen = ERect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 240.0));
+            paint_webpage_error(ui.painter(), screen);
+        });
+        let texture = ctx
+            .data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new("webpage_signal_noise")))
+            .ok_or("缺少花屏纹理")?;
+        let delta = output
+            .textures_delta
+            .set
+            .get(&texture.id())
+            .and_then(|updates| updates.first())
+            .ok_or("缺少花屏像素")?;
+        let egui::ImageData::Color(image) = &delta.image;
+        assert!(
+            image
+                .pixels
+                .iter()
+                .filter(|p| p.r().abs_diff(p.b()) > 32)
+                .count()
+                > 1000
+        );
+        output.drop_without_applying_deltas();
+        Ok(())
+    }
 
     #[test]
     fn formal_export_ignores_selection_laser_and_unconfirmed_text()
