@@ -1,6 +1,94 @@
 use super::*;
 
 #[test]
+fn canvas_group_marquee_click_drag_reopen_and_undo() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 310.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(a),
+        end: ArrowEndpoint::Bound(b),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    let mut input = |session: &mut Session, events| {
+        frame(&ctx, &mut view, session, Tool::Select, events);
+    };
+    let start = egui::pos2(80.0, 80.0);
+    let end = egui::pos2(470.0, 185.0);
+    input(&mut session, vec![]);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    input(&mut session, vec![egui::Event::PointerMoved(end)]);
+    input(&mut session, vec![button(end, false)]);
+    let ids = session.selection().ids().to_vec();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&arrow));
+    assert!(matches!(
+        session.execute(Command::Group { ids }),
+        lineto_engine::CommandOutcome::Applied { .. }
+    ));
+
+    let before = session.doc().elements().bounds().ok_or("missing bounds")?;
+    let grab = egui::pos2(160.0, 129.0);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(grab), button(grab, true)],
+    );
+    input(&mut session, vec![button(grab, false)]);
+    assert_eq!(session.selection().ids().len(), 3);
+    input(&mut session, vec![button(grab, true)]);
+    let middle = grab + egui::vec2(20.0, 12.0);
+    let moved = grab + egui::vec2(40.0, 24.0);
+    input(&mut session, vec![egui::Event::PointerMoved(middle)]);
+    input(&mut session, vec![egui::Event::PointerMoved(moved)]);
+    input(&mut session, vec![button(moved, false)]);
+    let after = session.doc().elements().bounds().ok_or("missing bounds")?;
+    assert_eq!(
+        after,
+        Rect::new(
+            before.min_x + 40.,
+            before.min_y + 24.,
+            before.max_x + 40.,
+            before.max_y + 24.
+        )
+    );
+    session.undo();
+    assert_eq!(session.doc().elements().bounds(), Some(before));
+    assert_eq!(
+        session.doc().elements().group_of(b).map(<[_]>::len),
+        Some(3)
+    );
+    session.redo();
+
+    let reopened = lineto_io::json::from_str(&lineto_io::json::to_string(session.doc())?)?;
+    session.load(reopened);
+    assert_eq!(
+        session.doc().elements().group_of(a).map(<[_]>::len),
+        Some(3)
+    );
+    input(&mut session, vec![]);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(moved), button(moved, true)],
+    );
+    input(&mut session, vec![button(moved, false)]);
+    assert_eq!(session.selection().ids().len(), 3);
+    session.execute(Command::Ungroup { ids: vec![a] });
+    assert!(session.doc().elements().group_of(a).is_none());
+    session.undo();
+    let store = session.doc().elements();
+    assert_eq!(store.group_of(a).map(<[_]>::len), Some(3));
+    assert!(matches!(store.get(arrow).map(|e| &e.kind),
+        Some(ElementKind::Arrow { start, end, .. }) if start.binding() == Some(a) && end.binding() == Some(b)));
+    Ok(())
+}
+
+#[test]
 fn scene_cache_matches_full_walk_across_edits_history_and_document_identity() -> Result<(), String>
 {
     let mut session = Session::new();

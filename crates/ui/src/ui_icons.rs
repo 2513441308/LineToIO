@@ -93,6 +93,7 @@ pub(crate) enum Icon {
     Pen,
     Eraser,
     Lock(bool),
+    Group(bool),
     Delete,
     File,
     Open,
@@ -115,6 +116,7 @@ impl Icon {
             ));
         };
         match self {
+            Self::Group(joined) => paint_group(p, c, s, joined),
             Self::Pen => {
                 path(&[
                     (-8., 8.),
@@ -270,9 +272,7 @@ impl Icon {
                 line((-4.0, 4.0), (4.0, -4.0));
             }
             Self::Select => paint_cursor(p, c, s, 0.75),
-            Self::Shape(kind) => {
-                crate::shape_paint::paint_icon(p, kind, c, color);
-            }
+            Self::Shape(kind) => crate::shape_paint::paint_icon(p, kind, c, color),
             Self::Arrow => {
                 line((-6.0, 0.0), (6.0, 0.0));
                 path(&[(1.0, -5.0), (6.0, 0.0), (1.0, 5.0)]);
@@ -351,5 +351,24 @@ impl Icon {
                 path(&[(-2.0, -4.0), (-2.0, -6.0), (2.0, -6.0), (2.0, -4.0)]);
             }
         }
+    }
+}
+
+fn paint_group(p: &egui::Painter, c: Pos2, s: Stroke, joined: bool) {
+    let draw = |offset: Vec2, size: f32| {
+        p.rect_stroke(
+            egui::Rect::from_center_size(c + offset, Vec2::splat(size)),
+            1.0,
+            s,
+            egui::StrokeKind::Inside,
+        );
+    };
+    if joined {
+        draw(Vec2::ZERO, 19.0);
+        draw(Vec2::splat(-3.0), 5.0);
+        draw(Vec2::splat(3.0), 5.0);
+    } else {
+        draw(Vec2::splat(-5.0), 7.0);
+        draw(Vec2::splat(5.0), 7.0);
     }
 }

@@ -25,6 +25,7 @@ mod canvas_drop;
 mod export_dialog;
 #[path = "main_menu.rs"]
 mod main_menu;
+mod selection_actions;
 #[path = "app/session_bridge.rs"]
 mod session_bridge;
 #[path = "app/top_toolbar.rs"]
@@ -600,7 +601,12 @@ impl LineToIoApp {
             || (self.canvas.has_smart_pen_draft()
                 && matches!(
                     action,
-                    Action::Undo | Action::Redo | Action::Delete | Action::ToggleLock
+                    Action::Undo
+                        | Action::Redo
+                        | Action::Delete
+                        | Action::ToggleLock
+                        | Action::Group
+                        | Action::Ungroup
                 ))
             || !action.enabled(&self.session, self.canvas.text_editor.is_open())
         {
@@ -627,16 +633,8 @@ impl LineToIoApp {
             }
             Action::Undo => self.session.undo(),
             Action::Redo => self.session.redo(),
-            Action::Delete => {
-                self.session.execute(lineto_engine::Command::Delete {
-                    ids: self.session.selection().ids().to_vec(),
-                });
-            }
-            Action::ToggleLock => {
-                self.session.execute(lineto_engine::Command::SetLocked {
-                    ids: self.session.selection().ids().to_vec(),
-                    locked: !self.selection_is_locked(),
-                });
+            Action::Delete | Action::Group | Action::Ungroup | Action::ToggleLock => {
+                self.execute_selection_action(action);
             }
             Action::ZoomIn => self.canvas.nudge_zoom(1.25),
             Action::ZoomOut => self.canvas.nudge_zoom(0.8),
@@ -1125,19 +1123,7 @@ impl LineToIoApp {
             {
                 self.execute_action(&ctx, Action::Tool(tool));
             }
-            let (history, delete) = ctx.input(|i| {
-                (
-                    workspace_dialogs::history_shortcut(i),
-                    Action::Delete.shortcut_pressed(i).then_some(Action::Delete),
-                )
-            });
-            for action in [history, delete].into_iter().flatten() {
-                // 禁用的快捷键仍须中断拖动，避免松手误提交。
-                if !self.canvas.has_smart_pen_draft() && !action.enabled(&self.session, false) {
-                    self.canvas.cancel_drag_drafts();
-                }
-                self.execute_action(&ctx, action);
-            }
+            self.handle_selection_shortcuts(&ctx);
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
             let mut chord = self.paste_chord;
             let (

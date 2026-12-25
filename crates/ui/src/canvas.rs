@@ -18,6 +18,8 @@ use lineto_render::{DisplayItem, SceneGeometry};
 mod asset_placement;
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
+#[path = "select_drag.rs"]
+mod select_drag;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -988,63 +990,7 @@ impl CanvasView {
                             log_arrow_begin(edit.op, edit.label(), toolbar.active);
                             self.arrow_edit = Some(edit);
                         } else {
-                            match self.hit_test(session, start_x, start_y) {
-                                Some(id) if session.doc().elements().is_locked(id) => {
-                                    session.selection_mut().set(vec![id]);
-                                }
-                                Some(id) => {
-                                    if session
-                                        .doc()
-                                        .elements()
-                                        .get(id)
-                                        .is_some_and(|e| e.is_shape())
-                                    {
-                                        self.dragging = None;
-                                        self.shape_drag = ShapeDragGesture::begin(
-                                            session,
-                                            id,
-                                            Point::new(start_x, start_y),
-                                            self.preferences.snap_radius / self.zoom,
-                                        );
-                                    } else if let Some(draft) = ArrowEditGesture::begin(
-                                        session,
-                                        id,
-                                        ArrowEditTarget::Body,
-                                        Point::new(start_x, start_y),
-                                    ) {
-                                        let edit = arrow_edit::ArrowEdit {
-                                            draft,
-                                            op: next_op(),
-                                        };
-                                        log_arrow_begin(edit.op, edit.label(), toolbar.active);
-                                        self.arrow_edit = Some(edit);
-                                    } else {
-                                        self.shape_drag = None;
-                                        self.dragging = Some((id, start_x, start_y));
-                                        let op = next_op();
-                                        self.live_drag = Some((op, session.doc_version()));
-                                        tracing::event!(
-                                            target: "ui",
-                                            tracing::Level::INFO,
-                                            event = "translate.drag.begin",
-                                            op = op,
-                                            kind = "live_translate",
-                                            tool = toolbar.active.label(),
-                                            doc = session.doc_version().packed()
-                                        );
-                                        session.begin_translation(id);
-                                    }
-                                    session.selection_mut().set(vec![id]);
-                                }
-                                None => {
-                                    // 空白处拖动改为框选；平移仍可用中键或空格+左键。
-                                    self.marquee = MarqueeGesture::begin(
-                                        session,
-                                        Point::new(start_x, start_y),
-                                    );
-                                    session.selection_mut().clear();
-                                }
-                            }
+                            self.begin_select_drag(session, start_x, start_y);
                         }
                     }
                     Tool::Connect if focused && !self.cancel_placement_until_release => {
@@ -1229,7 +1175,7 @@ impl CanvasView {
                 match toolbar.active {
                     Tool::Select => {
                         match hit {
-                            Some(id) => session.selection_mut().set(vec![id]),
+                            Some(id) => session.select(vec![id]),
                             None => session.selection_mut().clear(),
                         }
                         repaint = true;
@@ -1263,7 +1209,10 @@ impl CanvasView {
             if let Some(element) = self
                 .hit_test(session, x, y)
                 .and_then(|id| session.doc().elements().get(id))
-                .filter(|e| !session.doc().elements().is_locked(e.id))
+                .filter(|e| {
+                    let store = session.doc().elements();
+                    !store.is_locked(e.id) && store.group_of(e.id).is_none()
+                })
             {
                 match element.kind {
                     ElementKind::Frame { .. } => {

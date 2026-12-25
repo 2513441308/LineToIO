@@ -8,6 +8,10 @@ use lineto_log::{DocVersion, current_op, with_new_op};
 use crate::{ChangeSet, Command, History, SessionId};
 
 mod batch;
+mod fragment;
+mod translate;
+pub use fragment::DocumentFragment;
+use fragment::plan_paste_fragment;
 
 /// 当前选中的元素集合。
 #[derive(Clone, Debug, Default)]
@@ -30,20 +34,6 @@ impl Selection {
 
     pub fn clear(&mut self) {
         self.ids.clear();
-    }
-}
-
-/// A clipboard snapshot. Layer IDs are deliberately not copied between documents.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct DocumentFragment {
-    elements: Vec<Element>,
-    containers: Vec<(ElementId, ElementId)>,
-}
-
-impl std::ops::Deref for DocumentFragment {
-    type Target = [Element];
-    fn deref(&self) -> &[Element] {
-        &self.elements
     }
 }
 
@@ -211,6 +201,10 @@ impl Session {
         &mut self.selection
     }
 
+    pub fn select(&mut self, ids: Vec<ElementId>) {
+        self.selection.set(self.doc.elements().expand_groups(&ids));
+    }
+
     pub fn history(&self) -> &History {
         &self.history
     }
@@ -242,23 +236,24 @@ impl Session {
             .filter(|e| {
                 self.doc.elements().is_visible(e)
                     && !self.doc.elements().is_locked(id)
-                    && matches!(
-                        e.kind,
-                        lineto_doc::ElementKind::Shape { .. }
-                            | lineto_doc::ElementKind::Text { .. }
-                            | lineto_doc::ElementKind::Stroke { .. }
-                            | lineto_doc::ElementKind::Image { .. }
-                            | lineto_doc::ElementKind::Frame { .. }
-                            | lineto_doc::ElementKind::Webpage { .. }
-                            | lineto_doc::ElementKind::Arrow {
-                                start: ArrowEndpoint::Free(_),
-                                ..
-                            }
-                            | lineto_doc::ElementKind::Arrow {
-                                end: ArrowEndpoint::Free(_),
-                                ..
-                            }
-                    )
+                    && (self.doc.elements().group_of(id).is_some()
+                        || matches!(
+                            e.kind,
+                            lineto_doc::ElementKind::Shape { .. }
+                                | lineto_doc::ElementKind::Text { .. }
+                                | lineto_doc::ElementKind::Stroke { .. }
+                                | lineto_doc::ElementKind::Image { .. }
+                                | lineto_doc::ElementKind::Frame { .. }
+                                | lineto_doc::ElementKind::Webpage { .. }
+                                | lineto_doc::ElementKind::Arrow {
+                                    start: ArrowEndpoint::Free(_),
+                                    ..
+                                }
+                                | lineto_doc::ElementKind::Arrow {
+                                    end: ArrowEndpoint::Free(_),
+                                    ..
+                                }
+                        ))
             })
             .map(|_| Translation {
                 id,
@@ -385,9 +380,13 @@ impl Session {
         let mut doc = self.doc.clone();
         let store = doc.elements();
         let affected: Vec<_> = store
-            .with_descendants(&[translation.id])
+            .groups_with_descendants(&[translation.id])
             .into_iter()
-            .filter(|&id| id == translation.id || store.container_of(id).is_some())
+            .filter(|&id| {
+                id == translation.id
+                    || store.container_of(id).is_some()
+                    || store.group_of(id).is_some()
+            })
             .collect();
         update_frame_assignments(&mut doc, &affected).then_some(doc)
     }
@@ -396,7 +395,7 @@ impl Session {
         match change {
             SelectionChange::Keep => {}
             SelectionChange::Clear => self.selection.clear(),
-            SelectionChange::Set(ids) => self.selection.set(ids),
+            SelectionChange::Set(ids) => self.select(ids),
         }
     }
 
@@ -431,54 +430,6 @@ impl Session {
             } => plan_shared_arrow(&self.doc, *existing_id, *start, *end, style.clone()),
             _ => Err("unsupported"),
         }
-    }
-
-    /// 在源文档中把选区外的绑定转成复制当时的可见坐标。
-    /// 无法确定可见坐标时保留原剪贴板，由界面提示。
-    pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {
-        let fragment = self.copy_fragment(ids)?;
-        // The compatibility projection cannot preserve generic containment.
-        fragment.containers.is_empty().then_some(fragment.elements)
-    }
-
-    pub fn copy_fragment(&self, ids: &[ElementId]) -> Option<DocumentFragment> {
-        let store = self.doc.elements();
-        let copied = store.with_descendants(ids);
-        let seen: HashSet<_> = copied.iter().copied().collect();
-        let containers = copied
-            .iter()
-            .filter_map(|&id| {
-                store
-                    .container_of(id)
-                    .filter(|p| seen.contains(p))
-                    .map(|p| (id, p))
-            })
-            .collect();
-        let elements: Option<Vec<_>> = copied
-            .iter()
-            .map(|id| {
-                let mut element = store.get(*id)?.clone();
-                if let ElementKind::Arrow { start, end, .. } = &mut element.kind {
-                    let external = |endpoint: ArrowEndpoint| {
-                        endpoint.binding().is_some_and(|id| !seen.contains(&id))
-                    };
-                    if external(*start) || external(*end) {
-                        let route = store.arrow_route_for(*id, *start, *end)?;
-                        if external(*start) {
-                            *start = ArrowEndpoint::Free(*route.first()?);
-                        }
-                        if external(*end) {
-                            *end = ArrowEndpoint::Free(*route.last()?);
-                        }
-                    }
-                }
-                Some(element)
-            })
-            .collect();
-        Some(DocumentFragment {
-            elements: elements?,
-            containers,
-        })
     }
 
     pub fn undo(&mut self) {
@@ -607,6 +558,15 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             next.elements_mut().set_container(*child, *parent)?;
             Ok(planned(next, SelectionChange::Keep, vec![*child]))
         }
+        Command::Group { ids } | Command::Ungroup { ids } => {
+            let mut next = doc.clone();
+            let elements = next.elements_mut();
+            let changed = match command {
+                Command::Group { .. } => elements.group(ids)?,
+                _ => elements.ungroup(ids)?,
+            };
+            Ok(planned(next, SelectionChange::Set(ids.clone()), changed))
+        }
         Command::PasteFragment {
             fragment,
             layer,
@@ -616,8 +576,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             require_write_layer(doc, *layer)?;
             plan_paste_fragment(
                 doc,
-                &fragment.elements,
+                fragment,
                 &fragment.containers,
+                &fragment.groups,
                 *layer,
                 *dx,
                 *dy,
@@ -1102,128 +1063,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 }).map(|element| element.id).collect();
             Ok(planned(next, SelectionChange::Clear, changed))
         }
-        Command::Translate { ids, dx, dy } => {
-            let (dx, dy) = (*dx, *dy);
-            let store = doc.elements();
-            let roots: Vec<_> = ids
-                .iter()
-                .copied()
-                .filter(|&id| ensure_unlocked(doc, id).is_ok())
-                .collect();
-            let mut targets = store.with_descendants(&roots);
-            if targets.iter().any(|&id| store.is_locked(id)) {
-                return Err("locked_member");
-            }
-            if !dx.is_finite() || !dy.is_finite() {
-                return Err("invalid_parameters");
-            }
-            if targets.is_empty() {
-                return Err("missing_target");
-            }
-            let mut found = false;
-            let mut changed = false;
-            for id in &targets {
-                match doc.elements().get(*id).map(|e| &e.kind) {
-                    Some(ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. }) => {
-                        found = true;
-                        let moved = offset_rect(*bounds, dx, dy);
-                        if ![moved.min_x, moved.min_y, moved.max_x, moved.max_y]
-                            .into_iter()
-                            .all(f64::is_finite)
-                        {
-                            return Err("invalid_geometry");
-                        }
-                        changed |= moved != *bounds;
-                    }
-                    Some(ElementKind::Image { bounds, data }) => {
-                        found = true;
-                        let next = offset_rect(*bounds, dx, dy);
-                        if !lineto_doc::valid_image_bounds(next, data) {
-                            return Err("invalid_geometry");
-                        }
-                        changed |= next != *bounds;
-                    }
-                    Some(
-                        ElementKind::Frame { bounds, .. } | ElementKind::Webpage { bounds, .. },
-                    ) => {
-                        found = true;
-                        let next = offset_rect(*bounds, dx, dy);
-                        if !valid_frame_bounds(next) {
-                            return Err("invalid_geometry");
-                        }
-                        changed |= next != *bounds;
-                    }
-                    Some(ElementKind::Arrow { start, end, .. }) => {
-                        found = true;
-                        let (a, b) = (start.translated(dx, dy), end.translated(dx, dy));
-                        if [a,b].into_iter().any(|e| matches!(e, ArrowEndpoint::Free(p) if !p.x.is_finite() || !p.y.is_finite())) {
-                            return Err("invalid_geometry");
-                        }
-                        changed |= a != *start || b != *end;
-                    }
-                    Some(ElementKind::Stroke { points }) => {
-                        found = true;
-                        for point in points {
-                            let moved = lineto_geom::Point::new(point.x + dx, point.y + dy);
-                            if !moved.x.is_finite() || !moved.y.is_finite() {
-                                return Err("invalid_geometry");
-                            }
-                            changed |= moved != *point;
-                        }
-                    }
-                    None => {}
-                }
-            }
-            if !changed {
-                return Err(if found { "unchanged" } else { "missing_target" });
-            }
-            let mut next = doc.clone();
-            let mut changed_arrows = Vec::new();
-            for id in &targets {
-                if let Some(element) = next.elements_mut().get_mut(*id) {
-                    match &mut element.kind {
-                        ElementKind::Shape { bounds, .. }
-                        | ElementKind::Text { bounds, .. }
-                        | ElementKind::Image { bounds, .. }
-                        | ElementKind::Frame { bounds, .. }
-                        | ElementKind::Webpage { bounds, .. } => {
-                            bounds.min_x += dx;
-                            bounds.max_x += dx;
-                            bounds.min_y += dy;
-                            bounds.max_y += dy;
-                        }
-                        ElementKind::Arrow { start, end, .. } => {
-                            let next_start = start.translated(dx, dy);
-                            let next_end = end.translated(dx, dy);
-                            if next_start != *start || next_end != *end {
-                                *start = next_start;
-                                *end = next_end;
-                                changed_arrows.push(*id);
-                            }
-                        }
-                        ElementKind::Stroke { points } => {
-                            for point in points {
-                                point.x += dx;
-                                point.y += dy;
-                            }
-                        }
-                    }
-                }
-            }
-            for id in changed_arrows {
-                next.elements_mut().clear_shared_arrow_start(id);
-            }
-            targets.retain(|&id| next.elements().get(id) != doc.elements().get(id));
-            let mut frame_candidates = roots;
-            for &id in &targets {
-                if store.container_of(id).is_some() && !frame_candidates.contains(&id) {
-                    frame_candidates.push(id);
-                }
-            }
-            let mut result = planned(next, SelectionChange::Keep, targets);
-            result.assign_frames_after = frame_candidates;
-            Ok(result)
-        }
+        Command::Translate { ids, dx, dy } => translate::plan(doc, ids, *dx, *dy),
         Command::TranslateShapeAndSnap {
             shape_id,
             dx,
@@ -1303,124 +1143,9 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             Ok(result)
         }
         Command::Paste { elements, dx, dy } => {
-            plan_paste_fragment(doc, elements, &[], LayerId::DEFAULT, *dx, *dy)
+            plan_paste_fragment(doc, elements, &[], &[], LayerId::DEFAULT, *dx, *dy)
         }
     }
-}
-
-/// 在临时文档中重绑并验证一整批粘贴内容，失败不改变原文档。
-fn plan_paste_fragment(
-    doc: &Document,
-    elements: &[Element],
-    containers: &[(ElementId, ElementId)],
-    layer: LayerId,
-    dx: f64,
-    dy: f64,
-) -> Result<PlannedCommand, &'static str> {
-    use std::collections::HashMap;
-
-    if elements.is_empty() {
-        return Err("empty_selection");
-    }
-    if !dx.is_finite() || !dy.is_finite() {
-        return Err("invalid_parameters");
-    }
-    let mut next = doc.clone();
-    let mut remap = HashMap::with_capacity(elements.len());
-    for element in elements {
-        if remap.insert(element.id, next.alloc_id()).is_some() {
-            return Err("duplicate_id");
-        }
-    }
-    let place = |endpoint| match endpoint {
-        ArrowEndpoint::Bound(old) => remap.get(&old).copied().map(ArrowEndpoint::Bound),
-        ArrowEndpoint::Fixed { target, direction } => remap
-            .get(&target)
-            .map(|&target| ArrowEndpoint::Fixed { target, direction }),
-        free => Some(free.translated(dx, dy)),
-    };
-    let mut ids = Vec::with_capacity(elements.len());
-    for source in elements {
-        let mut element = source.clone();
-        element.id = remap[&element.id];
-        match &mut element.kind {
-            ElementKind::Webpage { bounds, source } => {
-                *bounds = offset_rect(*bounds, dx, dy);
-                if !valid_frame_bounds(*bounds) || source.normalized().is_none() {
-                    return Err("invalid_webpage");
-                }
-            }
-            ElementKind::Frame { bounds, members } => {
-                *bounds = offset_rect(*bounds, dx, dy);
-                if !valid_frame_bounds(*bounds) {
-                    return Err("invalid_geometry");
-                }
-                *members = members
-                    .iter()
-                    .filter_map(|id| remap.get(id).copied())
-                    .collect();
-            }
-            ElementKind::Image { bounds, data } => {
-                *bounds = offset_rect(*bounds, dx, dy);
-                if !lineto_doc::valid_image_bounds(*bounds, data) {
-                    return Err("invalid_geometry");
-                }
-            }
-            ElementKind::Shape { bounds, .. } | ElementKind::Text { bounds, .. } => {
-                *bounds = offset_rect(*bounds, dx, dy);
-                if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
-                    .into_iter()
-                    .all(f64::is_finite)
-                {
-                    return Err("invalid_geometry");
-                }
-            }
-            ElementKind::Arrow { start, end, .. } => {
-                let (Some(a), Some(b)) = (place(*start), place(*end)) else {
-                    return Err("invalid_geometry");
-                };
-                (*start, *end) = (a, b);
-            }
-            ElementKind::Stroke { points } => {
-                if !element.style.brush.is_persistent() {
-                    return Err("invalid_style");
-                }
-                for point in points.iter_mut() {
-                    point.x += dx;
-                    point.y += dy;
-                }
-                if !lineto_doc::valid_stroke_points(points) {
-                    return Err("invalid_geometry");
-                }
-            }
-        }
-        if !matches!(element.kind, ElementKind::Frame { .. }) {
-            element.name = next.next_name(element.type_name());
-        }
-        element.z = 0;
-        ids.push(element.id);
-        next.add(element);
-    }
-    let links: Option<Vec<_>> = containers
-        .iter()
-        .map(|(child, parent)| Some((*remap.get(child)?, *remap.get(parent)?)))
-        .collect();
-    next.elements_mut().restore_fragment_structure(
-        &ids,
-        &links.ok_or("invalid_container")?,
-        layer,
-    )?;
-    let store = next.elements();
-    for id in &ids {
-        if let Some(ElementKind::Arrow { start, end, .. }) = store.get(*id).map(|e| &e.kind)
-            && !store.valid_arrow_structure(*start, *end)
-        {
-            return Err("invalid_arrow");
-        }
-    }
-    let mut result = planned(next, SelectionChange::Set(ids.clone()), ids.clone());
-    result.assign_frames_after = ids;
-    Ok(result)
 }
 
 /// 生成箭头端点修改后的文档及箭头编号，不改变会话。
@@ -1705,6 +1430,105 @@ mod tests {
             style: Style::default(),
         });
         session.selection().ids()[0]
+    }
+
+    #[test]
+    fn canvas_group_copy_remaps_bindings_and_delete_prunes_members() {
+        let mut source = Session::new();
+        let (a, b, c, ab, ac) = shared_group(&mut source);
+        assert!(matches!(
+            source.execute(Command::Group {
+                ids: vec![a, b, ab]
+            }),
+            CommandOutcome::Applied { .. }
+        ));
+        let fragment = source.copy_fragment(&[b]).expect("complete group");
+        assert_eq!(fragment.len(), 3);
+        assert!(source.copy_elements(&[b]).is_none());
+        let mut target = Session::new();
+        add_shape(&mut target, 0.0);
+        add_shape(&mut target, 200.0);
+        add_shape(&mut target, 400.0);
+        target.execute(Command::PasteFragment {
+            fragment,
+            layer: LayerId::DEFAULT,
+            dx: 10.0,
+            dy: 20.0,
+        });
+        let store = target.doc().elements();
+        let ids = target.selection().ids();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.iter().all(|id| id.0 > c.0));
+        let pasted = store.get(ids[2]).expect("pasted arrow");
+        assert!(matches!(pasted.kind, ElementKind::Arrow { start, end, .. }
+            if start.binding() == Some(ids[1]) && end.binding() == Some(ids[0])));
+        target.undo();
+        assert_eq!(target.doc().elements().groups().count(), 0);
+        assert_eq!(target.doc().elements().len(), 3);
+
+        source.execute(Command::Delete { ids: vec![ab] });
+        assert_eq!(source.doc().elements().group_of(a), Some([a, b].as_slice()));
+        source.execute(Command::Delete { ids: vec![b] });
+        assert!(source.doc().elements().group_of(a).is_none());
+        assert!(source.doc().elements().get(ac).is_some());
+        source.undo();
+        assert_eq!(source.doc().elements().group_of(a), Some([a, b].as_slice()));
+    }
+
+    #[test]
+    fn canvas_group_rejects_locked_and_cross_layer_members() {
+        let mut session = Session::new();
+        let a = add_shape(&mut session, 0.0);
+        let b = add_shape(&mut session, 200.0);
+        let c = add_shape(&mut session, 400.0);
+        session.execute(Command::CreateDocumentLayer {
+            name: "附注".into(),
+        });
+        let layer = session.doc().elements().layers()[1].id;
+        session.execute(Command::MoveToDocumentLayer {
+            ids: vec![c],
+            layer,
+        });
+        assert!(matches!(
+            session.execute(Command::Group { ids: vec![a, c] }),
+            CommandOutcome::Rejected { .. }
+        ));
+        session.execute(Command::SetLocked {
+            ids: vec![b],
+            locked: true,
+        });
+        assert!(matches!(
+            session.execute(Command::Group { ids: vec![a, b] }),
+            CommandOutcome::Rejected { .. }
+        ));
+        session.execute(Command::SetLocked {
+            ids: vec![b],
+            locked: false,
+        });
+        session.execute(Command::Group { ids: vec![a, b] });
+        session.execute(Command::MoveToDocumentLayer {
+            ids: vec![b],
+            layer,
+        });
+        assert_eq!(session.doc().elements().element_layer(a), layer);
+        session.execute(Command::SetLocked {
+            ids: vec![b],
+            locked: true,
+        });
+        let version = session.doc_version();
+        assert!(matches!(
+            session.execute(Command::Translate {
+                ids: vec![a],
+                dx: 5.0,
+                dy: 0.0
+            }),
+            CommandOutcome::Rejected { .. }
+        ));
+        assert!(matches!(
+            session.execute(Command::Ungroup { ids: vec![a] }),
+            CommandOutcome::Rejected { .. }
+        ));
+        assert_eq!(session.doc_version(), version);
     }
 
     /// 创建共享起点的两根箭头，返回源形状、两个目标形状和两根箭头。

@@ -2,6 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+#[path = "groups.rs"]
+mod groups;
+
 use crate::{Element, ElementId, ElementKind, ElementStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,6 +49,7 @@ impl ParentRelation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Structure {
+    groups: groups::Groups,
     layers: Vec<DocumentLayer>,
     next_layer: u64,
     membership: BTreeMap<ElementId, LayerId>,
@@ -56,6 +60,7 @@ pub(crate) struct Structure {
 impl Default for Structure {
     fn default() -> Self {
         Self {
+            groups: groups::Groups::default(),
             layers: vec![DocumentLayer::default_layer()],
             next_layer: 1,
             membership: BTreeMap::new(),
@@ -82,6 +87,7 @@ impl Structure {
     }
 
     pub(crate) fn forget(&mut self, id: ElementId) {
+        self.groups.forget(id);
         self.membership.remove(&id);
         self.link(id, None);
         if let Some(children) = self.children.remove(&id) {
@@ -236,13 +242,28 @@ impl ElementStore {
 
     /// Breadth-first expansion preserves the caller's roots and never visits an object twice.
     pub fn with_descendants(&self, roots: &[ElementId]) -> Vec<ElementId> {
+        self.expand_relationships(roots, false)
+    }
+
+    pub fn groups_with_descendants(&self, roots: &[ElementId]) -> Vec<ElementId> {
+        self.expand_relationships(roots, true)
+    }
+
+    fn expand_relationships(&self, roots: &[ElementId], include_groups: bool) -> Vec<ElementId> {
         let mut queue: VecDeque<_> = roots.iter().copied().collect();
         let mut seen = BTreeSet::new();
+        let mut groups_seen = BTreeSet::new();
         let mut result = Vec::new();
         while let Some(id) = queue.pop_front() {
             if seen.insert(id) {
                 result.push(id);
                 queue.extend(self.children_of(id));
+                if include_groups
+                    && let Some(group) = self.group_of(id)
+                    && groups_seen.insert(group[0])
+                {
+                    queue.extend(group.iter().copied());
+                }
             }
         }
         result
@@ -315,7 +336,7 @@ impl ElementStore {
         if roots.is_empty() {
             return Err("missing_target");
         }
-        let targets = self.with_descendants(roots);
+        let targets = self.groups_with_descendants(roots);
         let selected: BTreeSet<_> = targets.iter().copied().collect();
         for &id in &targets {
             if self.get(id).is_none() {

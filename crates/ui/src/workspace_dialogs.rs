@@ -12,6 +12,8 @@ pub(super) enum Action {
     Redo,
     Delete,
     ToggleLock,
+    Group,
+    Ungroup,
     ZoomIn,
     ZoomOut,
     ResetView,
@@ -28,72 +30,9 @@ pub(super) enum Action {
     ImportMermaid,
     EmbedWebpage,
 }
-#[derive(Clone, Copy)]
-struct Shortcut {
-    key: egui::Key,
-    modifiers: egui::Modifiers,
-    text: &'static str,
-}
-
-impl Action {
-    fn shortcut(self) -> Option<Shortcut> {
-        use egui::{Key, Modifiers};
-        let (key, modifiers, text) = match self {
-            Self::New => (Key::N, Modifiers::COMMAND, "Ctrl+N"),
-            Self::Open => (Key::O, Modifiers::COMMAND, "Ctrl+O"),
-            Self::Save => (Key::S, Modifiers::COMMAND, "Ctrl+S"),
-            Self::SaveAs => (
-                Key::S,
-                Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                "Ctrl+Shift+S",
-            ),
-            Self::Undo | Self::Redo => {
-                return HISTORY
-                    .iter()
-                    .find(|item| item.entry.action == self)
-                    .map(|item| item.shortcut);
-            }
-            Self::Delete => (Key::Delete, Modifiers::NONE, "Delete"),
-            Self::Commands => (Key::K, Modifiers::COMMAND, "Ctrl+K"),
-            _ => return None,
-        };
-        Some(Shortcut {
-            key,
-            modifiers,
-            text,
-        })
-    }
-
-    pub fn shortcut_text(self) -> Option<&'static str> {
-        self.shortcut().map(|shortcut| shortcut.text)
-    }
-
-    fn display_shortcut(self, keys: &ToolKeys, tools: &[Tool]) -> Option<&'static str> {
-        match self {
-            Self::Tool(tool) if tools.contains(&tool) => tool.shortcut_text(keys),
-            _ => self.shortcut_text(),
-        }
-    }
-
-    pub fn shortcut_pressed(self, input: &egui::InputState) -> bool {
-        self.shortcut().is_some_and(|shortcut| {
-            if shortcut.modifiers.command
-                && (!input.modifiers.command
-                    || (matches!(self, Self::Save | Self::SaveAs | Self::Undo | Self::Redo)
-                        && input.modifiers.shift != shortcut.modifiers.shift))
-            {
-                return false;
-            }
-            input.key_pressed(shortcut.key)
-                || (self == Self::Delete && input.key_pressed(egui::Key::Backspace))
-        })
-    }
-
-    pub fn consume_shortcut(self, input: &mut egui::InputState) -> bool {
-        self.shortcut()
-            .is_some_and(|shortcut| input.consume_key(shortcut.modifiers, shortcut.key))
-    }
-}
+#[path = "workspace_dialogs/action_shortcuts.rs"]
+mod action_shortcuts;
+use action_shortcuts::Shortcut;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -235,6 +174,20 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "eraser",
     },
     Entry {
+        action: Action::Group,
+        label: "编组",
+        icon: Icon::Group(true),
+        group: "编辑",
+        keywords: "合并 组合 group",
+    },
+    Entry {
+        action: Action::Ungroup,
+        label: "解组",
+        icon: Icon::Group(false),
+        group: "编辑",
+        keywords: "分离 取消组合 ungroup",
+    },
+    Entry {
         action: Action::ToggleLock,
         label: "锁定或解锁所选对象",
         icon: Icon::Lock(true),
@@ -370,6 +323,20 @@ impl Action {
                         .ids()
                         .iter()
                         .any(|id| session.doc().can_delete(*id))
+            }
+            Self::Group => {
+                !editing
+                    && session
+                        .doc()
+                        .elements()
+                        .can_group(session.selection().ids())
+            }
+            Self::Ungroup => {
+                !editing
+                    && session
+                        .doc()
+                        .elements()
+                        .can_ungroup(session.selection().ids())
             }
             Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
             Self::InsertImage | Self::Export => cfg!(windows) && !editing,

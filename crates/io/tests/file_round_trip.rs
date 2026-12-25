@@ -4,6 +4,36 @@ use lineto_doc::{ArrowEndpoint, Document, Element, ElementKind, ShapeKind, Style
 use lineto_geom::Rect;
 
 #[test]
+fn canvas_group_version_ten_round_trip_and_invalid_members()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = lineto_io::json::from_str(include_str!("fixtures/v1.lto"))?;
+    let original = lineto_io::json::to_string(&doc)?;
+    let ids: Vec<_> = doc.elements().iter().map(|e| e.id).take(2).collect();
+    let members = doc.elements_mut().group(&ids)?;
+    let path = std::env::temp_dir().join(format!("lineto-group-{}.lto", std::process::id()));
+    lineto_io::save(&path, &doc)?;
+    let text = std::fs::read_to_string(&path)?;
+    assert!(text.contains("\"version\": 10"));
+    let mut opened = lineto_io::open(&path)?;
+    assert_eq!(opened.elements().group_of(ids[0]), Some(members.as_slice()));
+    opened.elements_mut().ungroup(&ids)?;
+    assert_eq!(lineto_io::json::to_string(&opened)?, original);
+    std::fs::remove_file(path)?;
+
+    let group = format!("[[{},{}]]", members[0].0, members[1].0);
+    for invalid in [
+        format!("[[{},{}]]", ids[0].0, ids[0].0),
+        format!("[[{}]]", ids[0].0),
+        format!("[[{},{}]]", ids[0].0, u64::MAX),
+        format!("[{0},{0}]", &group[1..group.len() - 1]),
+    ] {
+        assert!(lineto_io::json::from_str(&text.replace(&group, &invalid)).is_err());
+    }
+    assert!(lineto_io::json::from_str(&text.replace("\"version\": 10", "\"version\": 9")).is_err());
+    Ok(())
+}
+
+#[test]
 fn legacy_save_refuses_document_settings_without_replacing_existing_file()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::DocumentSettings;

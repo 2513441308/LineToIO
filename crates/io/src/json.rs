@@ -25,6 +25,8 @@ use lineto_doc::{
 use lineto_geom::{Point, Rect};
 
 use crate::FORMAT_VERSION;
+mod groups;
+use groups::get_unsigned;
 
 /// 序列化错误。
 #[derive(Debug)]
@@ -135,7 +137,9 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
             _ => None,
         })
         .max();
-    out.push_str(if let Some(version) = webpage_version {
+    out.push_str(if doc.elements().groups().next().is_some() {
+        "10"
+    } else if let Some(version) = webpage_version {
         version
     } else if has_frames {
         "7"
@@ -162,6 +166,7 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         }
         out.push(']');
     }
+    groups::write(&mut out, doc);
     out.push_str(",\n  \"elements\": [");
     for (i, element) in doc.elements().iter().enumerate() {
         if i > 0 {
@@ -657,6 +662,8 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
             }
         }
     }
+    groups::read(root.get("groups"), version, &mut doc)
+        .map_err(|error| fail(FailureKind::Structure, error))?;
     Ok(doc)
 }
 
@@ -1065,16 +1072,6 @@ fn opt_f32(obj: &Object, key: &str) -> Result<Option<f32>, Error> {
             }
         })
         .transpose()
-}
-
-fn get_unsigned<T: std::str::FromStr>(obj: &Object, key: &str) -> Result<T, Error> {
-    if let Some(Value::Number(raw)) = obj.get(key)
-        && raw.bytes().all(|digit| digit.is_ascii_digit())
-        && let Ok(number) = raw.parse()
-    {
-        return Ok(number);
-    }
-    Err(invalid(&format!("字段 {key} 必须是范围内的非负整数")))
 }
 
 fn get_number(obj: &Object, key: &str) -> Result<f64, Error> {

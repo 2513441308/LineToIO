@@ -27,6 +27,12 @@ pub enum Command {
         child: ElementId,
         parent: Option<ElementId>,
     },
+    Group {
+        ids: Vec<ElementId>,
+    },
+    Ungroup {
+        ids: Vec<ElementId>,
+    },
     PasteFragment {
         fragment: crate::DocumentFragment,
         layer: lineto_doc::LayerId,
@@ -166,6 +172,8 @@ impl Command {
             Command::RemoveDocumentLayer { .. } => "remove_document_layer",
             Command::MoveToDocumentLayer { .. } => "move_to_document_layer",
             Command::SetContainer { .. } => "set_container",
+            Command::Group { .. } => "group",
+            Command::Ungroup { .. } => "ungroup",
             Command::PasteFragment { .. } => "paste_fragment",
             Command::AddWebpage { .. } => "add_webpage",
             Command::SetWebpageSource { .. } => "set_webpage_source",
