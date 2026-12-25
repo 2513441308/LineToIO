@@ -1370,7 +1370,7 @@ impl LineToIoApp {
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if !editing
             && self.canvas.confirm_tool_style_on_blank
-            && matches!(property_tool, Tool::Pen | Tool::Text)
+            && matches!(property_tool, Tool::Pen | Tool::Text | Tool::Fill)
         {
             self.style_editor
                 .apply(&mut self.session, &mut self.canvas.new_style);

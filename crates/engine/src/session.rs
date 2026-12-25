@@ -8,7 +8,9 @@ use lineto_log::{DocVersion, current_op, with_new_op};
 use crate::{ChangeSet, Command, History, SessionId};
 
 mod batch;
+mod fill;
 mod fragment;
+mod stroke;
 mod translate;
 pub use fragment::DocumentFragment;
 use fragment::plan_paste_fragment;
@@ -558,6 +560,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             next.elements_mut().set_container(*child, *parent)?;
             Ok(planned(next, SelectionChange::Keep, vec![*child]))
         }
+        Command::FillRegion { point, color } => fill::plan(doc, *point, *color),
         Command::Group { ids } | Command::Ungroup { ids } => {
             let mut next = doc.clone();
             let elements = next.elements_mut();
@@ -693,30 +696,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             }
             Ok(planned(next, SelectionChange::Keep, vec![*id]))
         }
-        Command::AddStroke { points, style } => {
-            if !lineto_doc::valid_stroke_points(points) {
-                return Err("invalid_geometry");
-            }
-            if !style.brush.is_persistent() {
-                return Err("invalid_style");
-            }
-            let mut next = doc.clone();
-            let id = next.alloc_id();
-            let name = next.next_name("笔迹");
-            next.add(Element {
-                id,
-                name,
-                kind: ElementKind::Stroke {
-                    points: points.clone(),
-                },
-                style: style.clone(),
-                locked: false,
-                z: 0,
-            });
-            let mut result = planned(next, SelectionChange::Clear, vec![id]);
-            result.assign_frames_after = vec![id];
-            Ok(result)
-        }
+        Command::AddStroke { points, style } => stroke::plan(doc, points, style),
         Command::SetLocked { ids, locked } => {
             let targets: Vec<ElementId> = ids
                 .iter()

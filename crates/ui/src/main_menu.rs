@@ -15,6 +15,11 @@ const FILES: &[(Action, Icon, &str)] = &[
         Icon::Frame,
         "画框工具",
     ),
+    (
+        Action::Tool(crate::toolbar::Tool::Fill),
+        Icon::Fill,
+        "区域填色",
+    ),
     (Action::ImportMermaid, Icon::Flowchart, "导入 Mermaid…"),
     (Action::EmbedWebpage, Icon::Webpage, "放置网页"),
 ];

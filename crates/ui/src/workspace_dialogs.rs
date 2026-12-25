@@ -240,6 +240,13 @@ const OTHER_ENTRIES: &[Entry] = &[
     },
     HISTORY[1].entry,
     Entry {
+        action: Action::Tool(Tool::Fill),
+        label: "区域填色",
+        icon: Icon::Fill,
+        group: "绘图",
+        keywords: "填充 油漆桶 闭合 fill",
+    },
+    Entry {
         action: Action::Tool(Tool::Frame),
         label: "画框工具",
         icon: Icon::Frame,
@@ -310,42 +317,6 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "配置 偏好 预设 settings",
     },
 ];
-impl Action {
-    pub fn enabled(self, session: &Session, editing: bool) -> bool {
-        match self {
-            Self::Commands | Self::Help => true,
-            Self::Undo => !editing && session.history().can_undo(),
-            Self::Redo => !editing && session.history().can_redo(),
-            Self::Delete => {
-                !editing
-                    && session
-                        .selection()
-                        .ids()
-                        .iter()
-                        .any(|id| session.doc().can_delete(*id))
-            }
-            Self::Group => {
-                !editing
-                    && session
-                        .doc()
-                        .elements()
-                        .can_group(session.selection().ids())
-            }
-            Self::Ungroup => {
-                !editing
-                    && session
-                        .doc()
-                        .elements()
-                        .can_ungroup(session.selection().ids())
-            }
-            Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
-            Self::InsertImage | Self::Export => cfg!(windows) && !editing,
-            Self::RenameFrame => !editing && selected_frame(session).is_some(),
-            // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
-            _ => !editing,
-        }
-    }
-}
 fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
     let [id] = session.selection().ids() else {
         return None;

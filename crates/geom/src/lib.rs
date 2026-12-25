@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![forbid(unsafe_code)]
 
+mod enclosure;
 mod path;
 mod point;
 mod polygon;
@@ -13,6 +14,7 @@ mod rect;
 mod segment;
 mod transform;
 
+pub use enclosure::{MAX_ENCLOSURE_SEGMENTS, enclosing_face};
 pub use path::{Path, PathCommand, PathError};
 pub use point::{Point, Vec2};
 pub use polygon::polygon_contains;

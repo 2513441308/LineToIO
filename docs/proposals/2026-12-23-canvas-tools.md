@@ -138,4 +138,6 @@ Excalidraw 的许可证为 [MIT](https://github.com/excalidraw/excalidraw/blob/m
 
 SP1 已接入 `geom` 轮廓匹配、`engine` 手势和 `ui` 样式取值。`cargo test -p lineto-engine smart_pen_recognizes_curved_native_shapes_and_small_gaps` 覆盖新形状、样式、噪声和缺口；`cargo test -p lineto-ui smart_pen_previews_and_commits_once_on_release` 通过现有画布入口覆盖预览、松手、拒识、恢复和保存往返。真实手绘样本待实测。
 
-SP2 已接入命令查找和快捷键。框选后用 `Ctrl+G` 编组，`Ctrl+Shift+G` 解组。再次编组会合成一个组。`cargo test -p lineto-engine -p lineto-io -p lineto-ui canvas_group` 对应框选、整体拖动与撤销、连线绑定、锁定与图层规则、复制、删除清理和 v10 保存往返。已有图层或容器关系的文档仍受当前本地文件格式的保存限制。SP3–SP5 待落地。
+SP2 已接入命令查找和快捷键。框选后用 `Ctrl+G` 编组，`Ctrl+Shift+G` 解组。再次编组会合成一个组。`cargo test -p lineto-engine -p lineto-io -p lineto-ui canvas_group` 对应框选、整体拖动与撤销、连线绑定、锁定与图层规则、复制、删除清理和 v10 保存往返。已有图层或容器关系的文档仍受当前本地文件格式的保存限制。
+
+SP3 已接入主菜单和命令查找的「区域填色」。在属性卡选择颜色后，点封闭区域生成独立可选的闭合笔迹，沿用笔迹的保存和样式编辑。首版以可见笔迹、连线、矩形和菱形作为边界，支持共用边。分离内环需要可保存多轮廓的对象，首版会拒绝这类区域。`cargo test -p lineto-ui fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries` 覆盖开放缺口、共用边、缩放、撤销和文件内容往返。SP4–SP5 待落地。

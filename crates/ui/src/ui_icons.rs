@@ -94,6 +94,7 @@ pub(crate) enum Icon {
     Eraser,
     Lock(bool),
     Group(bool),
+    Fill,
     Delete,
     File,
     Open,
@@ -116,6 +117,7 @@ impl Icon {
             ));
         };
         match self {
+            Self::Fill => paint_fill(p, c, s),
             Self::Group(joined) => paint_group(p, c, s, joined),
             Self::Pen => {
                 path(&[
@@ -232,27 +234,7 @@ impl Icon {
                 ]);
                 p.circle_filled(c + Vec2::new(0.0, 3.8), 0.8, color);
             }
-            Self::Undo | Self::Redo => {
-                let dir = if matches!(self, Self::Undo) {
-                    1.0
-                } else {
-                    -1.0
-                };
-                let point = |x, y| c + Vec2::new(x * dir, y);
-                line((-6.5 * dir, -1.5), (1.5 * dir, -1.5));
-                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    [
-                        point(1.5, -1.5),
-                        point(8.0, -1.5),
-                        point(8.0, 6.0),
-                        point(1.5, 6.0),
-                    ],
-                    false,
-                    Color32::TRANSPARENT,
-                    s,
-                ));
-                path(&[(-2.5 * dir, -5.5), (-6.5 * dir, -1.5), (-2.5 * dir, 2.5)]);
-            }
+            Self::Undo | Self::Redo => paint_history(p, c, s, matches!(self, Self::Undo)),
             Self::ZoomIn | Self::ZoomOut => {
                 p.circle_stroke(c - Vec2::splat(1.0), 5.0, s);
                 line((3.0, 3.0), (6.5, 6.5));
@@ -371,4 +353,40 @@ fn paint_group(p: &egui::Painter, c: Pos2, s: Stroke, joined: bool) {
         draw(Vec2::splat(-5.0), 7.0);
         draw(Vec2::splat(5.0), 7.0);
     }
+}
+
+fn paint_fill(p: &egui::Painter, c: Pos2, s: Stroke) {
+    let point = |x, y| c + Vec2::new(x, y);
+    p.add(egui::Shape::closed_line(
+        vec![
+            point(-8., 0.),
+            point(-1., -7.),
+            point(6., 0.),
+            point(-1., 7.),
+        ],
+        s,
+    ));
+    p.line_segment([point(-7., 0.), point(6., 0.)], s);
+    p.circle_filled(point(7., 6.), 1.8, s.color);
+}
+
+fn paint_history(p: &egui::Painter, c: Pos2, s: Stroke, undo: bool) {
+    let dir = if undo { 1.0 } else { -1.0 };
+    let point = |x: f32, y: f32| c + Vec2::new(x * dir, y);
+    p.line_segment([point(-6.5, -1.5), point(1.5, -1.5)], s);
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+        [
+            point(1.5, -1.5),
+            point(8., -1.5),
+            point(8., 6.),
+            point(1.5, 6.),
+        ],
+        false,
+        Color32::TRANSPARENT,
+        s,
+    ));
+    p.add(egui::Shape::line(
+        vec![point(-2.5, -5.5), point(-6.5, -1.5), point(-2.5, 2.5)],
+        s,
+    ));
 }

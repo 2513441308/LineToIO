@@ -1,6 +1,85 @@
 use super::*;
 
 #[test]
+fn fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let corners = [
+        Point::new(100., 100.),
+        Point::new(300., 100.),
+        Point::new(300., 200.),
+        Point::new(100., 200.),
+    ];
+    for (a, b) in corners.windows(2).map(|pair| (pair[0], pair[1])) {
+        session.execute(Command::AddStroke {
+            points: vec![a, b],
+            style: Style::default(),
+        });
+    }
+    let mut view = CanvasView::new();
+    let color = [78, 104, 220, 220];
+    view.new_style.fill = color;
+    let click = |view: &mut CanvasView, session: &mut Session, point: Point| {
+        let (x, y) = view.to_screen(point.x, point.y);
+        let pos = egui::pos2(x as f32, y as f32);
+        frame(
+            &ctx,
+            view,
+            session,
+            Tool::Fill,
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        );
+        frame(&ctx, view, session, Tool::Fill, vec![button(pos, false)]);
+    };
+    frame(&ctx, &mut view, &mut session, Tool::Fill, vec![]);
+    let left = Point::new(150., 150.);
+    let version = session.doc_version();
+    click(&mut view, &mut session, left);
+    assert_eq!(session.doc_version(), version, "开放边界不能提交");
+
+    for points in [
+        vec![corners[3], corners[0]],
+        vec![Point::new(200., 100.), Point::new(200., 200.)],
+    ] {
+        session.execute(Command::AddStroke {
+            points,
+            style: Style::default(),
+        });
+    }
+    click(&mut view, &mut session, left);
+    let fill = session
+        .doc()
+        .elements()
+        .iter()
+        .last()
+        .ok_or("missing fill")?
+        .clone();
+    assert_eq!(fill.style.fill, color);
+    assert_eq!(fill.bounds(), Rect::new(100., 100., 200., 200.));
+    session.undo();
+    assert_eq!(session.doc().elements().len(), 5);
+    view.nudge_zoom(1.25);
+    click(&mut view, &mut session, left);
+    assert_eq!(session.doc().elements().iter().last(), Some(&fill));
+
+    let reopened = lineto_io::json::from_str(&lineto_io::json::to_string(session.doc())?)?;
+    assert_eq!(reopened.elements().get(fill.id), Some(&fill));
+    click(&mut view, &mut session, Point::new(250., 150.));
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .iter()
+            .last()
+            .ok_or("missing right fill")?
+            .bounds(),
+        Rect::new(200., 100., 300., 200.)
+    );
+    Ok(())
+}
+
+#[test]
 fn canvas_group_marquee_click_drag_reopen_and_undo() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = egui::Context::default();
     let mut view = CanvasView::new();

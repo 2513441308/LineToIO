@@ -16,6 +16,8 @@ use lineto_render::Scene;
 use lineto_render::{DisplayItem, SceneGeometry};
 
 mod asset_placement;
+#[path = "canvas/primary_click.rs"]
+mod primary_click;
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
 #[path = "select_drag.rs"]
@@ -1032,6 +1034,7 @@ impl CanvasView {
                     | Tool::Connect
                     | Tool::Pen
                     | Tool::SmartPen
+                    | Tool::Fill
                     | Tool::Eraser => {}
                 }
             }
@@ -1170,31 +1173,8 @@ impl CanvasView {
                 && !self.suppress_click
                 && !self.cancel_placement_until_release
             {
-                let hit = self.hit_test(session, doc_x, doc_y);
-                self.blank_clicked = hit.is_none();
-                match toolbar.active {
-                    Tool::Select => {
-                        match hit {
-                            Some(id) => session.select(vec![id]),
-                            None => session.selection_mut().clear(),
-                        }
-                        repaint = true;
-                    }
-                    Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
-                    Tool::Place(kind) => {
-                        PlacementGesture::place_centered(
-                            session,
-                            kind,
-                            Point::new(doc_x, doc_y),
-                            self.shape_sizes.size(kind),
-                            self.new_style.clone(),
-                        );
-                    }
-                    Tool::Text => {
-                        self.begin_text(session, doc_x, doc_y);
-                    }
-                    Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
-                }
+                repaint |=
+                    self.handle_primary_click(session, toolbar.active, Point::new(doc_x, doc_y));
             }
         }
         if !interrupted

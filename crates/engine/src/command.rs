@@ -30,6 +30,10 @@ pub enum Command {
     Group {
         ids: Vec<ElementId>,
     },
+    FillRegion {
+        point: Point,
+        color: [u8; 4],
+    },
     Ungroup {
         ids: Vec<ElementId>,
     },
@@ -173,6 +177,7 @@ impl Command {
             Command::MoveToDocumentLayer { .. } => "move_to_document_layer",
             Command::SetContainer { .. } => "set_container",
             Command::Group { .. } => "group",
+            Command::FillRegion { .. } => "fill_region",
             Command::Ungroup { .. } => "ungroup",
             Command::PasteFragment { .. } => "paste_fragment",
             Command::AddWebpage { .. } => "add_webpage",
