@@ -2,6 +2,99 @@ use super::super::tests::{painted_shapes, workspace_click, workspace_frame, work
 use super::*;
 
 #[test]
+fn tool_entries_cancel_pending_image_before_the_next_canvas_click() -> Result<(), String> {
+    use lineto_doc::{ElementKind, ShapeKind};
+    let image = lineto_io::raster::from_bytes(include_bytes!("../../../../assets/icon.png"))?;
+    let rectangle = Tool::Place(ShapeKind::Rect);
+    let rounded = Tool::Place(ShapeKind::RoundedRect);
+    for (button, variant, key, expected) in [
+        (Some(Tool::Select), None, None, Tool::Select),
+        (Some(rectangle), None, None, rectangle),
+        (Some(Tool::Connect), None, None, Tool::Connect),
+        (Some(Tool::Text), None, None, Tool::Text),
+        (Some(Tool::Pen), None, None, Tool::Pen),
+        (Some(Tool::Eraser), None, None, Tool::Eraser),
+        (Some(rectangle), Some("圆角矩形"), None, rounded),
+        (Some(Tool::Connect), Some("双头箭头"), None, Tool::Connect),
+        (Some(Tool::Pen), Some("智能画笔"), None, Tool::SmartPen),
+        (None, None, Some(Tool::Select), Tool::Select),
+        (None, None, Some(rectangle), rectangle),
+        (None, Some("圆角矩形工具"), None, rounded),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.ensure_fonts(&ctx);
+        for _ in 0..4 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        app.canvas.begin_image_placement(image.clone());
+        if let Some(tool) = button {
+            let shortcut = tool
+                .shortcut_text(&app.preferences.tool_keys)
+                .ok_or("缺少快捷键")?;
+            let point = workspace_label(&ctx, &mut app, shortcut) - vec2(10.0, 10.0);
+            if let Some(label) = variant {
+                for pressed in [true, false] {
+                    workspace_frame(
+                        &ctx,
+                        &mut app,
+                        vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Secondary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    )
+                    .drop_without_applying_deltas();
+                }
+                let row = workspace_label(&ctx, &mut app, label);
+                workspace_click(&ctx, &mut app, row);
+            } else {
+                workspace_click(&ctx, &mut app, point);
+            }
+        } else if let Some(tool) = key {
+            let key = tool
+                .shortcut(&app.preferences.tool_keys)
+                .ok_or("缺少快捷键")?;
+            let events = super::super::tests::app_key(egui::Modifiers::NONE, key);
+            workspace_frame(&ctx, &mut app, events).drop_without_applying_deltas();
+        } else if let Some(label) = variant {
+            app.execute_action(&ctx, Action::Commands);
+            for _ in 0..3 {
+                workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+            }
+            workspace_frame(&ctx, &mut app, vec![egui::Event::Text("圆角矩形".into())])
+                .drop_without_applying_deltas();
+            let row = workspace_label(&ctx, &mut app, label);
+            workspace_click(&ctx, &mut app, row);
+        }
+        assert_eq!(
+            app.toolbar.active, expected,
+            "{button:?} {variant:?} {key:?}"
+        );
+        if variant == Some("双头箭头") {
+            assert_eq!(
+                app.tool_styles.get(Tool::Connect).arrow_head,
+                lineto_doc::ArrowHead::Both
+            );
+        }
+        workspace_click(&ctx, &mut app, pos2(720.0, 450.0));
+        assert!(
+            !app.session
+                .doc()
+                .elements()
+                .iter()
+                .any(|e| matches!(e.kind, ElementKind::Image { .. })),
+            "{button:?} {variant:?} {key:?} 仍插入了图片"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn toolbar_settings_save_reorder_hide_and_move_tools_across_the_hub()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::app::SettingsEditor;

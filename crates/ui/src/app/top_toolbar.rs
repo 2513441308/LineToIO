@@ -141,8 +141,9 @@ impl LineToIoApp {
             Rect::NOTHING
         };
         let bounds = rail.union(hub);
-        let tools_enabled =
-            self.pending_document_change.is_none() && !self.canvas.text_editor.is_open();
+        let tools_enabled = !self.document_modal_open()
+            && !self.dialogs.is_open()
+            && !self.canvas.text_editor.is_open();
         egui::Area::new(egui::Id::new("top_tools"))
             .fixed_pos(bounds.min)
             .fade_in(false)
@@ -244,42 +245,26 @@ impl LineToIoApp {
             self.toolbar.active == tool,
             tool.shortcut_text(&self.preferences.tool_keys),
         );
-        if self.canvas.webpage.placement && response.clicked() {
-            self.canvas.cancel_drag_drafts();
-        }
-        match slot {
+        let chosen = match slot {
             ToolSlot::Shape(group) => {
-                shape_variant_menu(
-                    &response,
-                    group,
-                    &mut self.shape_variants,
-                    &mut self.toolbar,
-                );
+                shape_variant_menu(&response, group, &self.shape_variants).map(Tool::Place)
             }
             ToolSlot::Arrow => {
-                if response.clicked() {
-                    self.toolbar.active = tool;
-                }
-                if let Some(head) = arrow_variant_menu(&response, &mut self.toolbar) {
+                if let Some(head) = arrow_variant_menu(&response, self.toolbar.arrow_head) {
                     let mut style = self.tool_styles.get(tool);
                     style.arrow_head = head;
                     self.tool_styles.set(tool, style);
+                    Some(tool)
+                } else {
+                    response.clicked().then_some(tool)
                 }
             }
-            ToolSlot::Pen => {
-                let chosen = pen_variant_menu(&response, self.pen_variant)
-                    .or_else(|| response.clicked().then_some(tool));
-                if let Some(chosen) = chosen {
-                    self.execute_action(&ctx, Action::Tool(chosen));
-                }
-            }
-            ToolSlot::Button(Tool::Select | Tool::Text, _, _) if response.clicked() => {
-                self.toolbar.active = tool;
-            }
-            ToolSlot::Button(..) if response.clicked() => {
-                self.execute_action(&ctx, Action::Tool(tool));
-            }
-            _ => {}
+            ToolSlot::Pen => pen_variant_menu(&response, self.pen_variant)
+                .or_else(|| response.clicked().then_some(tool)),
+            _ => response.clicked().then_some(tool),
+        };
+        if let Some(chosen) = chosen {
+            self.execute_action(&ctx, Action::Tool(chosen));
         }
     }
 

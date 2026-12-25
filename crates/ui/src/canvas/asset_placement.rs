@@ -1,6 +1,10 @@
 use super::*;
 
 impl CanvasView {
+    pub(crate) fn has_pending_asset(&self) -> bool {
+        self.image_placement.is_some() || self.webpage.placement
+    }
+
     pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
         self.image_placement = Some(data);
         self.cancel_placement_until_release = true;

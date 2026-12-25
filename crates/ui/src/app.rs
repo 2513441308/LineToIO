@@ -865,7 +865,7 @@ impl LineToIoApp {
 }
 
 /// 箭头组：左键沿用当前头型，右键展开无头/有头/双头菜单。
-fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<ArrowHead> {
+fn arrow_variant_menu(response: &Response, current: ArrowHead) -> Option<ArrowHead> {
     let popup_id = egui::Popup::default_response_id(response);
     let set_open = response
         .secondary_clicked()
@@ -879,7 +879,7 @@ fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<Arro
             (ArrowHead::End, "有头箭头"),
             (ArrowHead::Both, "双头箭头"),
         ] {
-            let selected = toolbar.arrow_head == head;
+            let selected = current == head;
             if crate::ui_style::menu_item_with(
                 ui,
                 |painter, center, color| {
@@ -896,14 +896,10 @@ fn arrow_variant_menu(response: &Response, toolbar: &mut Toolbar) -> Option<Arro
             }
         }
     });
-    if let Some(head) = chosen {
-        toolbar.arrow_head = head;
-        toolbar.active = Tool::Connect;
+    if chosen.is_some() {
         egui::Popup::close_id(&response.ctx, popup_id);
-        Some(head)
-    } else {
-        None
     }
+    chosen
 }
 
 fn pen_variant_menu(response: &Response, current: Tool) -> Option<Tool> {
@@ -1019,15 +1015,13 @@ fn zoom_button(ui: &mut egui::Ui, theme: &Theme, zoom_in: bool, tip: &str) -> Re
 fn shape_variant_menu(
     response: &Response,
     group: ShapeGroup,
-    variants: &mut ShapeVariants,
-    toolbar: &mut Toolbar,
-) {
+    variants: &ShapeVariants,
+) -> Option<lineto_doc::ShapeKind> {
     let members = group.members();
     let popup_id = egui::Popup::default_response_id(response);
     if response.clicked() {
-        toolbar.active = Tool::Place(variants.get(group));
         egui::Popup::close_id(&response.ctx, popup_id);
-        return;
+        return Some(variants.get(group));
     }
     let set_open = if response.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(true))
@@ -1057,11 +1051,10 @@ fn shape_variant_menu(
             }
         }
     });
-    if let Some(kind) = chosen {
-        variants.set(group, kind);
-        toolbar.active = Tool::Place(kind);
+    if chosen.is_some() {
         egui::Popup::close_id(&response.ctx, popup_id);
     }
+    chosen
 }
 
 fn color32(rgba: [u8; 4]) -> Color32 {
@@ -1144,7 +1137,7 @@ impl LineToIoApp {
                 })
             });
             if let Some(tool) = tool
-                && tool != self.toolbar.active
+                && (tool != self.toolbar.active || self.canvas.has_pending_asset())
             {
                 self.execute_action(&ctx, Action::Tool(tool));
             }
