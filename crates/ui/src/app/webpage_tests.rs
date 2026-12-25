@@ -249,6 +249,77 @@ fn tool_properties_stay_visible_while_dragged_above_the_workspace() -> TestResul
 }
 
 #[test]
+fn tool_properties_stay_visible_and_dock_when_dragged_below_the_workspace() -> TestResult {
+    use lineto_io::settings::BrushPanelPosition::Bottom;
+
+    for (tool, panel, title) in [
+        (
+            Tool::Place(ShapeKind::Rect),
+            "object_properties",
+            "新建矩形",
+        ),
+        (Tool::Connect, "object_properties", "新建箭头"),
+        (Tool::Text, "object_properties", "新建文字"),
+        (Tool::Pen, "brush_properties", "画笔"),
+        (Tool::Eraser, "eraser_properties", "橡皮擦"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = setup(&ctx);
+        app.toolbar.active = tool;
+        for _ in 0..3 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        let header = egui::Id::new(panel).with("move");
+        let start = ctx
+            .read_response(header)
+            .ok_or("缺少属性标题")?
+            .rect
+            .center();
+        let version = app.session.doc_version();
+        let end = egui::pos2(550.0, 690.0);
+        workspace_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(start),
+                app_pointer_button(start, true),
+            ],
+        )
+        .drop_without_applying_deltas();
+        for (events, dock) in [
+            (vec![egui::Event::PointerMoved(end)], None),
+            (vec![egui::Event::PointerMoved(end)], None),
+            (vec![app_pointer_button(end, false)], Some(Bottom)),
+            (vec![], Some(Bottom)),
+        ] {
+            let output = workspace_frame(&ctx, &mut app, events);
+            let controls = &app.canvas.controls;
+            let space = controls.property_space(ctx.content_rect(), app.theme.spacing.md);
+            let header = ctx.read_response(header).ok_or("拖动后标题丢失")?.rect;
+            assert!(
+                space.expand(0.5).contains_rect(header),
+                "{tool:?}: {header:?} / {space:?}"
+            );
+            assert!(controls.panel.is_positive());
+            assert!(
+                output.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == title => shape
+                        .clip_rect
+                        .expand(0.5)
+                        .contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
+                    _ => false,
+                }),
+                "{tool:?} 标题应完整可见：{title}"
+            );
+            assert_eq!(app.style_editor.panel_dock, dock, "{tool:?}");
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(app.session.doc_version(), version, "拖动属性卡不能修改文档");
+    }
+    Ok(())
+}
+
+#[test]
 fn webpage_properties_stays_visible_when_dragged_into_the_top_left_corner() -> TestResult {
     let ctx = egui::Context::default();
     let mut app = setup(&ctx);

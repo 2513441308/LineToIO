@@ -190,7 +190,7 @@ impl PropertyPanel {
         let free = self.drag.is_some() || self.floating.is_some();
         let bounds = self.drag.as_ref().map_or_else(
             || self.resting_bounds(available, size, kind),
-            |drag| moving_bounds(drag, screen, available, size, kind),
+            |drag| moving_bounds(drag, screen, available, size, kind, margin / 2.0),
         );
         if self.drag.is_none() || webpage {
             inner.y = (size.y - margin).max(0.0);
@@ -693,16 +693,18 @@ fn moving_bounds(
     available: Rect,
     size: Vec2,
     kind: PanelKind,
+    inset: f32,
 ) -> Rect {
     if matches!(kind, PanelKind::Webpage) {
         return free_bounds(available, drag.origin, size);
     }
-    // 标题不能越过顶部或左右边界；下拖保留抓取点跟随，便于底部停靠。
+    // 只限制绘制位置，停靠仍由 track_drag 按实际指针和原始位置判断。
     let mut origin = drag
         .origin
         .max(screen.min - drag.offset)
         .min(screen.max - drag.offset);
-    origin.y = origin.y.max(available.top());
+    let lowest_header = available.bottom() - inset - ui_style::CONTROL_HEIGHT;
+    origin.y = origin.y.min(lowest_header).max(available.top());
     origin.x = origin.x.clamp(available.left(), available.right() - size.x);
     Rect::from_min_size(origin, size)
 }
