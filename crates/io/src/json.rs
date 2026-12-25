@@ -228,7 +228,7 @@ impl<'a> LegacyImages<'a> {
         if let Some(image) = self.cache.get(source) {
             return Ok(image.clone());
         }
-        let data = crate::raster::from_source(source, self.remaining_pixels)
+        let data = crate::raster::decode_source(source, self.remaining_pixels)
             .map_err(|error| invalid(&error))?;
         self.remaining_pixels -= data.rgba().len() / 4;
         self.cache.insert(source, data.clone());

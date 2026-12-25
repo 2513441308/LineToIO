@@ -15,10 +15,18 @@ pub fn open(path: &Path) -> Result<Arc<RasterImage>, String> {
                 .read_to_end(&mut bytes)
         })
         .map_err(|error| format!("无法读取图像：{error}"))?;
-    decode(&bytes, None, MAX_IMAGE_PIXELS)
+    from_bytes(&bytes)
 }
 
-pub(crate) fn from_source(
+pub fn from_bytes(bytes: &[u8]) -> Result<Arc<RasterImage>, String> {
+    decode(bytes, None, MAX_IMAGE_PIXELS)
+}
+
+pub fn from_source(source: &str) -> Result<Arc<RasterImage>, String> {
+    decode_source(source, MAX_IMAGE_PIXELS)
+}
+
+pub(crate) fn decode_source(
     source: &str,
     remaining_pixels: usize,
 ) -> Result<Arc<RasterImage>, String> {

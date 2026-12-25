@@ -15,10 +15,9 @@ use lineto_render::Scene;
 #[cfg(test)]
 use lineto_render::{DisplayItem, SceneGeometry};
 
+mod asset_placement;
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
-#[path = "canvas/webpage_placement.rs"]
-mod webpage_placement;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -474,26 +473,6 @@ impl CanvasView {
             clip,
             pixels_per_point: ctx.pixels_per_point(),
         })
-    }
-
-    pub(crate) fn begin_image_placement(&mut self, data: std::sync::Arc<lineto_doc::RasterImage>) {
-        self.image_placement = Some(data);
-        self.cancel_placement_until_release = true;
-    }
-
-    fn image_placement_bounds(&self, center: Point, data: &lineto_doc::RasterImage) -> Rect {
-        let [width, height] = data.size().map(f64::from);
-        let scale = (self.viewport_size.0 * 0.55 / width)
-            .min(self.viewport_size.1 * 0.55 / height)
-            .min(self.zoom);
-        let half_width = width * scale / (2.0 * self.zoom);
-        let half_height = height * scale / (2.0 * self.zoom);
-        Rect::new(
-            center.x - half_width,
-            center.y - half_height,
-            center.x + half_width,
-            center.y + half_height,
-        )
     }
 
     fn cancel_drag_drafts_with(&mut self, reason: &'static str) {
@@ -1249,24 +1228,6 @@ impl CanvasView {
                 self.blank_clicked = hit.is_none();
                 match toolbar.active {
                     Tool::Select => {
-                        if let Some(id) = hit
-                            && let Some(element) = session.doc().elements().get(id)
-                            && let ElementKind::Webpage { bounds, source } = &element.kind
-                        {
-                            let rect = self.screen_rect(origin, *bounds);
-                            let url = match source {
-                                lineto_doc::WebpageSource::Url { url, .. } => Some(url),
-                                lineto_doc::WebpageSource::Html(_) => None,
-                            };
-                            let (primary, browser) = crate::webpage::buttons(rect, url.is_some());
-                            if primary.contains(pointer) && !crate::webpage::is_empty(source) {
-                                self.webpage.toggle(id);
-                            } else if let Some(url) = url
-                                && browser.is_some_and(|button| button.contains(pointer))
-                            {
-                                self.webpage.open_external = Some(url.clone());
-                            }
-                        }
                         match hit {
                             Some(id) => session.selection_mut().set(vec![id]),
                             None => session.selection_mut().clear(),
@@ -1389,14 +1350,7 @@ impl CanvasView {
             self.paint_frame(&painter, origin, draft.bounds(), "画框", true);
         }
         if let Some(draft) = &self.webpage.placement_drag {
-            self.paint_webpage(
-                &painter,
-                origin,
-                draft.bounds(),
-                &crate::webpage::empty_source(),
-                None,
-                true,
-            );
+            self.paint_webpage(&painter, origin, draft.bounds(), None, true);
         }
         if self.webpage.placement && !interrupted && top_layer_owns_pointer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

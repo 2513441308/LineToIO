@@ -6,6 +6,92 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const URL: &str = "http://example.com/";
 
+const DROP_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 2, 0,
+    0, 0, 18, 22, 241, 77, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 192, 4, 0, 0, 20, 0, 1,
+    125, 254, 30, 238, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn canvas_drop_places_files_image_urls_and_webpages_at_release_point() -> TestResult {
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.set_canvas_drop_receiver(receiver, |url| match url {
+        "https://example.com/image.png" => Ok(DROP_PNG.to_vec()),
+        _ => Err("无法读取测试图片".into()),
+    });
+    let position = egui::pos2(700.0, 450.0);
+    let origin = app.canvas.webpage.viewport.ok_or("缺少画布")?.min;
+    let point = position - origin;
+    let (x, y) = app.canvas.to_doc(f64::from(point.x), f64::from(point.y));
+    let file = app_temp_save_path("canvas-drop").with_extension("png");
+    std::fs::write(&file, DROP_PNG)?;
+    for (content, fallback_url, image) in [
+        (DropContent::File(file.clone()), None, true),
+        (
+            DropContent::ImageUrl("https://example.com/image.png".into()),
+            Some(URL.into()),
+            true,
+        ),
+        (DropContent::Webpage(URL.into()), None, false),
+        (
+            DropContent::ImageUrl("https://example.com/missing.png".into()),
+            Some(URL.into()),
+            false,
+        ),
+    ] {
+        sender.send(CanvasDrop {
+            position,
+            content,
+            fallback_url,
+        })?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.session.doc().is_empty() && std::time::Instant::now() < deadline {
+            workspace_frame(
+                &ctx,
+                &mut app,
+                vec![egui::Event::PointerMoved(egui::pos2(800.0, 520.0))],
+            )
+            .drop_without_applying_deltas();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let [id] = app.session.selection().ids() else {
+            return Err("拖入后应选中一个对象".into());
+        };
+        let element = app
+            .session
+            .doc()
+            .elements()
+            .get(*id)
+            .ok_or("缺少拖入对象")?;
+        let bounds = element.bounds();
+        assert_eq!(bounds.center(), lineto_geom::Point::new(x, y));
+        if image {
+            assert!(
+                matches!(&element.kind, ElementKind::Image { data, .. } if data.size() == [3, 2])
+            );
+            assert!((bounds.width() / bounds.height() - 1.5).abs() < 0.001);
+        } else {
+            assert!(matches!(&element.kind, ElementKind::Webpage {
+                source: WebpageSource::Url { url, direct: false }, ..
+            } if url == URL));
+            assert!(app.canvas.webpage_previews(&app.session, &ctx).is_empty());
+        }
+        app.session.undo();
+        assert!(app.session.doc().is_empty());
+    }
+    std::fs::remove_file(file)?;
+    sender.send(CanvasDrop {
+        position: app.canvas.controls.menu.center(),
+        content: DropContent::Webpage(URL.into()),
+        fallback_url: None,
+    })?;
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    assert!(app.session.doc().is_empty());
+    Ok(())
+}
+
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
@@ -14,6 +100,210 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         repeat: false,
         modifiers,
     }
+}
+
+#[test]
+fn webpage_properties_stays_visible_when_dragged_into_the_top_left_corner() -> TestResult {
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (id, _) = place_url_card(&ctx, &mut app)?;
+    app.session.selection_mut().set(vec![id]);
+    let screen = egui::vec2(640.0, 400.0);
+    let mut frame = |events| workspace_frame_at_size(&ctx, &mut app, screen, events);
+    for _ in 0..3 {
+        frame(vec![]).drop_without_applying_deltas();
+    }
+    let title = egui::Id::new("webpage_properties").with("move");
+    let initial = ctx.read_response(title).ok_or("找不到面板标题栏")?.rect;
+    let start = initial.center();
+    let edge = egui::pos2(2.0, 2.0);
+    frame(vec![
+        egui::Event::PointerMoved(start),
+        app_pointer_button(start, true),
+    ])
+    .drop_without_applying_deltas();
+    for events in [
+        vec![egui::Event::PointerMoved(edge)],
+        vec![app_pointer_button(edge, false)],
+        vec![],
+    ] {
+        let output = frame(events);
+        for label in ["网页卡片", "细长"] {
+            let visible = output.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => shape
+                    .clip_rect
+                    .expand(0.5)
+                    .contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
+                _ => false,
+            });
+            assert!(visible, "拖到左上角后应能完整显示 {label}");
+        }
+        output.drop_without_applying_deltas();
+    }
+    let gap = app.theme.spacing.md;
+    let space = app.canvas.controls.property_space(ctx.content_rect(), gap);
+    let margin = 12.0 + crate::ui_style::frame().stroke.width;
+    assert!((initial.left() - space.left() - margin).abs() < 1.0);
+    assert!((initial.top() - space.top() - margin).abs() < 1.0);
+    Ok(())
+}
+
+#[test]
+fn webpage_properties_snap_only_after_crossing_the_edge_and_keep_the_drop_position() -> TestResult {
+    use egui::{Event, pos2, vec2};
+    use lineto_io::settings::BrushPanelPosition::{Bottom, Left, Right};
+
+    for dock in [Left, Right, Bottom] {
+        let ctx = egui::Context::default();
+        let mut app = setup(&ctx);
+        let (id, _) = place_url_card(&ctx, &mut app)?;
+        app.session.selection_mut().set(vec![id]);
+        let header = || {
+            ctx.read_response(egui::Id::new("webpage_properties").with("move"))
+                .map(|response| response.rect.left_center() + vec2(4.0, 0.0))
+                .ok_or("找不到网页属性卡片的标题栏")
+        };
+        let preview = |output: egui::FullOutput| {
+            let brand = crate::ui_style::color(lineto_theme::Theme::light().palette.brand);
+            let target = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == brand.gamma_multiply(0.09) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            target
+        };
+        assert!(preview(workspace_frame(&ctx, &mut app, vec![])).is_none());
+        let start = header()?;
+        drag(&ctx, &mut app, start, pos2(390.0, 160.0));
+        assert!(preview(workspace_frame(&ctx, &mut app, vec![])).is_none());
+        let panel = app.canvas.controls.panel;
+        let space = app
+            .canvas
+            .controls
+            .property_space(ctx.content_rect(), app.theme.spacing.md);
+        let start = header()?;
+        let offset = start - panel.min;
+        let (edge_origin, outside) = match dock {
+            Left => (pos2(space.left(), space.top() + 58.0), vec2(-1.0, 0.0)),
+            Right => (
+                pos2(space.right() - panel.width(), space.top() + 61.0),
+                vec2(1.0, 0.0),
+            ),
+            Bottom => (
+                pos2(space.left() + 310.0, space.bottom() - panel.height()),
+                vec2(0.0, 1.0),
+            ),
+        };
+        let along = vec2(outside.y, outside.x) * 27.0;
+        let near = edge_origin - outside * 9.0 + offset;
+        let crossed = edge_origin + outside * 24.0 + offset;
+        let mut frame = |pos, pressed| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(app_pointer_button(pos, pressed));
+            }
+            let target = preview(workspace_frame(&ctx, &mut app, events));
+            (target, app.canvas.controls.panel)
+        };
+        assert!(frame(start, Some(true)).0.is_none());
+        assert!(frame(near, None).0.is_none(), "{dock:?}：卡片还在边缘内侧");
+        assert!(
+            frame(crossed, None).0.is_some(),
+            "{dock:?}：卡片已经越过边缘"
+        );
+        assert!(
+            frame(near, None).0.is_none(),
+            "{dock:?}：拖离边缘后应隐藏预览"
+        );
+        let (target, moving) = frame(crossed + along, None);
+        let target = target.ok_or("再次越过边缘应有落点")?;
+        let expected = edge_origin + along;
+        assert!(
+            match dock {
+                Left =>
+                    (target.left() - space.left()).abs() < 1.0
+                        && (target.top() - expected.y).abs() < 1.0,
+                Right =>
+                    (target.right() - space.right()).abs() < 1.0
+                        && (target.top() - expected.y).abs() < 1.0,
+                Bottom =>
+                    (target.bottom() - space.bottom()).abs() < 1.0
+                        && (target.left() - expected.x).abs() < 1.0,
+            },
+            "{dock:?}：落点 {target:?} 应沿边对齐 {expected:?}"
+        );
+        assert!(space.expand(0.5).contains_rect(moving));
+        let (released_preview, landed) = frame(crossed + along, Some(false));
+        assert!(released_preview.is_none());
+        let (_, settled) = frame(crossed + along, None);
+        for rect in [landed, settled] {
+            assert!(
+                (rect.min - target.min).length() < 1.0 && (rect.max - target.max).length() < 1.0,
+                "{dock:?}：落点 {rect:?} 应和预览 {target:?} 一致"
+            );
+        }
+        let start = header()?;
+        assert!(frame(start, Some(true)).0.is_none());
+        assert!(frame(start + along, None).0.is_none(), "{dock:?}：沿边平移");
+        let away = start + along - outside * 44.0;
+        assert!(frame(away, None).0.is_none());
+        let (released_preview, floating) = frame(away, Some(false));
+        assert!(released_preview.is_none());
+        assert!((floating.min - (settled.min + (away - start))).length() < 1.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn webpage_card_paints_centered_power_and_signal_noise_for_failed_loads() -> TestResult {
+    use crate::webpage::CardStatus;
+
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (id, center) = place_url_card(&ctx, &mut app)?;
+    app.session.selection_mut().set(vec![id]);
+    let output = workspace_frame(&ctx, &mut app, vec![]);
+    assert!(output.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::LineSegment { points, .. } => {
+            points[1].distance(center) < 0.5 && points[0].distance(center) > 10.0
+        }
+        _ => false,
+    }));
+    output.drop_without_applying_deltas();
+
+    for error in ["HTTP 404", "HTTP 502", "连接失败，请检查网络"] {
+        app.canvas
+            .webpage
+            .cards
+            .insert(id, CardStatus::Error(error.into()));
+        let output = workspace_frame(&ctx, &mut app, vec![]);
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill_texture_id() != egui::TextureId::default()
+                    && rect.rect.center().distance(center) < 0.5
+                    && rect.rect.width() > 300.0
+            }
+            _ => false,
+        }));
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => {
+                text.galley.text() == error
+                    && (text.pos + text.galley.size() / 2.0).distance(center) < 0.5
+            }
+            _ => false,
+        }));
+        output.drop_without_applying_deltas();
+        assert!(app.canvas.webpage_previews(&app.session, &ctx).is_empty());
+    }
+    click_label(&ctx, &mut app, "开启预览");
+    assert_eq!(
+        app.canvas.webpage.cards.get(&id),
+        Some(&CardStatus::Loading)
+    );
+    assert_eq!(app.canvas.webpage_previews(&app.session, &ctx).len(), 1);
+    Ok(())
 }
 
 fn paste(ctx: &egui::Context, app: &mut LineToIoApp, value: &str) {
@@ -167,7 +457,9 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
         .next()
         .ok_or("撤销上层对象后应恢复预览")?;
     assert!(restored.clip.is_positive());
-    click_label(ctx, app, "关闭卡片");
+    app.session.selection_mut().set(vec![id]);
+    workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    click_label(ctx, app, "关闭预览");
     assert!(
         app.canvas
             .webpage_previews(&app.session, ctx)
@@ -175,7 +467,7 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
             .next()
             .is_none()
     );
-    click_label(ctx, app, "开启卡片");
+    click_label(ctx, app, "开启预览");
     workspace_click(ctx, app, egui::pos2(34.0, 34.0));
     workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
     workspace_frame(
@@ -206,7 +498,9 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
             .is_none()
     );
 
-    let browser = workspace_label(ctx, app, "在浏览器中打开");
+    app.session.selection_mut().set(vec![id]);
+    workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    let browser = workspace_label(ctx, app, "用浏览器打开");
     workspace_frame(
         ctx,
         app,
@@ -230,7 +524,8 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
     );
 
     let delta = egui::vec2(40.0, 20.0);
-    drag(ctx, app, start, start + delta);
+    let bezel = start + egui::vec2(60.0, -148.0);
+    drag(ctx, app, bezel, bezel + delta);
     let moved = app
         .session
         .doc()
@@ -260,7 +555,7 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
     let path = app_temp_save_path("webpage-round-trip");
     lineto_io::save(&path, app.session.doc())?;
     app.session.mark_saved();
-    click_label(ctx, app, "开启卡片");
+    click_label(ctx, app, "开启预览");
     app.open_with_picker(ctx, || Some(path.clone()));
     std::fs::remove_file(path)?;
     assert!(
@@ -280,7 +575,8 @@ fn webpage_card_placement_activation_and_reopen() -> TestResult {
     assert!(
         matches!(&reopened.kind, ElementKind::Webpage { source: WebpageSource::Url { url: saved, direct: false }, .. } if saved == URL)
     );
-    workspace_label(ctx, app, "开启卡片");
+    app.session.selection_mut().set(vec![id]);
+    workspace_label(ctx, app, "开启预览");
 
     Ok(())
 }
@@ -327,29 +623,16 @@ fn webpage_card_html_import_and_independent_power() -> TestResult {
         .ok_or("静态 HTML 卡片未放置")?;
     assert!(matches!(&second.kind, ElementKind::Webpage { source, .. } if *source == html));
     let second_id = second.id;
-    let power_button = |app: &LineToIoApp, id| -> Result<egui::Pos2, Box<dyn std::error::Error>> {
-        let element = app.session.doc().elements().get(id).ok_or("卡片丢失")?;
-        let bounds = element.bounds();
-        let origin = app.canvas.webpage.viewport.ok_or("找不到画布视口")?.min;
-        let (left, top) = app.canvas.to_screen(bounds.min_x, bounds.min_y);
-        let (right, bottom) = app.canvas.to_screen(bounds.max_x, bounds.max_y);
-        let rect = egui::Rect::from_min_max(
-            origin + egui::vec2(left as f32, top as f32),
-            origin + egui::vec2(right as f32, bottom as f32),
-        );
-        Ok(crate::webpage::buttons(rect, id != second_id).0.center())
-    };
     for card in [id, second_id] {
-        let button = power_button(&app, card)?;
-        workspace_click(ctx, app, button);
-        assert!(
-            app.canvas.webpage.is_open(card),
-            "卡片 {card:?} 的开关未触发：{button:?}"
-        );
+        app.session.selection_mut().set(vec![card]);
+        workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+        click_label(ctx, app, "开启预览");
+        assert!(app.canvas.webpage.is_open(card));
     }
     assert_eq!(app.canvas.webpage_previews(&app.session, ctx).len(), 2);
-    let button = power_button(&app, id)?;
-    workspace_click(ctx, app, button);
+    app.session.selection_mut().set(vec![id]);
+    workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    click_label(ctx, app, "关闭预览");
     let previews = app.canvas.webpage_previews(&app.session, ctx);
     assert_eq!(previews.len(), 1);
     assert_eq!(previews[0].id, second_id);
@@ -358,7 +641,7 @@ fn webpage_card_html_import_and_independent_power() -> TestResult {
         .cards
         .insert(id, crate::webpage::CardStatus::Error("网页无法加载".into()));
     workspace_label(ctx, app, "网页无法加载");
-    workspace_label(ctx, app, "在浏览器中打开");
+    workspace_label(ctx, app, "用浏览器打开");
 
     let direct = WebpageSource::Url {
         url: "http://localhost:8000/".into(),
@@ -389,9 +672,48 @@ fn webpage_card_html_import_and_independent_power() -> TestResult {
     app.session.selection_mut().set(vec![second_id]);
     let screen = egui::vec2(640.0, 400.0);
     workspace_frame_at_size(ctx, app, screen, vec![]).drop_without_applying_deltas();
+    let wide = workspace_frame_at_size(ctx, app, screen, vec![]);
+    let switch = wide
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "细长" => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .ok_or("找不到细长模式切换")?;
+    wide.drop_without_applying_deltas();
+    for pressed in [true, false] {
+        workspace_frame_at_size(
+            ctx,
+            app,
+            screen,
+            vec![
+                egui::Event::PointerMoved(switch),
+                app_pointer_button(switch, pressed),
+            ],
+        )
+        .drop_without_applying_deltas();
+    }
+    workspace_frame_at_size(ctx, app, screen, vec![]).drop_without_applying_deltas();
+    let output = workspace_frame_at_size(ctx, app, screen, vec![]);
     let controls = app.canvas.controls;
     assert!(controls.panel.is_positive());
     assert!(controls.panel.top() > controls.tools_hub.bottom());
     assert!(controls.panel.bottom() < controls.zoom.top());
+    let label_bounds = |label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+    };
+    let url_label = label_bounds("网址").ok_or("细版缺少网址入口")?;
+    let html_label = label_bounds("静态 HTML").ok_or("细版缺少 HTML 入口")?;
+    assert!(controls.panel.contains_rect(url_label) && controls.panel.contains_rect(html_label));
+    assert!(url_label.bottom() < html_label.top());
+    output.drop_without_applying_deltas();
     Ok(())
 }

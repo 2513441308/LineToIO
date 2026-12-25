@@ -1466,6 +1466,7 @@ version = "0.0.1"
 dependencies = [
  "eframe",
  "egui",
+ "html5ever",
  "lineto-automation",
  "lineto-doc",
  "lineto-log",
@@ -1474,8 +1475,10 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "webview2-com",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "winit",
  "winresource",

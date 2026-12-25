@@ -27,6 +27,7 @@ pub(super) struct PropertyPanel {
     preference: BrushPanelPosition,
     dock_centered: bool,
     dock: BrushPanelPosition,
+    dock_anchor: Option<Pos2>,
     floating: Option<Pos2>,
     drag: Option<PanelDrag>,
     layout_revision: u64,
@@ -98,12 +99,14 @@ impl PropertyPanel {
             self.preference = preference;
             self.dock = preference;
             self.dock_centered = true;
+            self.dock_anchor = None;
             self.floating = None;
             self.cancel_drag();
             self.change_layout(ctx);
         }
 
         let id = kind.id();
+        let webpage = matches!(kind, PanelKind::Webpage);
         let size = self.display_size(self.dock, available.size(), kind);
         let (pointer, press, down, released) = ctx.input(|i| {
             (
@@ -166,33 +169,24 @@ impl PropertyPanel {
             if let Some(pointer) = pointer {
                 drag.origin = pointer - drag.offset;
                 let moving = Rect::from_min_size(drag.origin, size);
-                drag.snap = snap_edge(screen, available, pointer, moving, &drag);
+                drag.snap = if webpage {
+                    webpage_snap_edge(available, moving, drag.snap)
+                } else {
+                    snap_edge(screen, available, pointer, moving, &drag)
+                };
             }
             if (down || released)
                 && let Some(dock) = drag.snap
             {
-                let mut target_size = self.display_size(dock, available.size(), kind);
-                if (dock == Bottom) != (self.dock == Bottom) {
-                    let limit = self.size_limit(dock, available.size(), kind);
-                    let height = match drag.measured_destination {
-                        Some((key, height)) if key == limit => height,
-                        _ => measure_destination(ctx, id, available, dock, limit, &mut content),
-                    };
-                    drag.measured_destination = Some((limit, height));
-                    self.measured_heights[self.slot(dock, kind)] = Some(height);
-                    target_size.y = height.min(limit.y);
-                }
+                let size = self.snap_size(ctx, available, dock, kind, &mut drag, &mut content);
+                let target = dock_bounds(available, dock, size, webpage.then_some(drag.origin));
                 if down {
-                    preview = Some(dock_bounds(available, dock, target_size));
+                    preview = Some(target);
                 } else {
-                    if (dock == Bottom) != (self.dock == Bottom) {
-                        self.change_layout(ctx);
-                    }
-                    self.dock = dock;
-                    self.dock_centered = true;
-                    self.floating = None;
+                    self.finish_dock(ctx, dock, webpage.then_some(target.min));
                 }
             } else if released {
+                self.dock_anchor = None;
                 self.floating = Some(free_bounds(available, drag.origin, size).min);
             }
             if down {
@@ -215,17 +209,11 @@ impl PropertyPanel {
         }
 
         let free = self.drag.is_some() || self.floating.is_some();
-        let bounds = if let Some(drag) = &self.drag {
-            // 保留按下时的抓取位置，避免卡片碰到工作区边缘时先于鼠标停下。
-            let origin = drag
-                .origin
-                .max(screen.min - drag.offset)
-                .min(screen.max - drag.offset);
-            Rect::from_min_size(origin, size)
-        } else {
-            self.resting_bounds(available, size, kind)
-        };
-        if self.drag.is_none() {
+        let bounds = self.drag.as_ref().map_or_else(
+            || self.resting_bounds(available, size, kind),
+            |drag| moving_bounds(drag, screen, available, size, kind),
+        );
+        if self.drag.is_none() || webpage {
             inner.y = (size.y - margin).max(0.0);
         }
         let position = if free && !bottom {
@@ -252,7 +240,7 @@ impl PropertyPanel {
             .constrain(false)
             .movable(false)
             .show(ctx, |ui| {
-                if let Some(target) = preview {
+                if !webpage && let Some(target) = preview {
                     paint_snap_preview(ui, available, target);
                 }
                 if self.drag.is_some() {
@@ -353,6 +341,10 @@ impl PropertyPanel {
                 let rect = card.response.rect;
                 record_card_layout(ctx, geometry, rect, card.inner);
                 grip_captured = resize_grips(ui, id, rect, if free { Left } else { self.dock });
+                // 贴边时网页面板仍完整可见，落点边框画在卡片上方才不会被盖住。
+                if webpage && let Some(target) = preview {
+                    paint_snap_preview(ui, available, target);
+                }
                 rect
             });
 
@@ -382,12 +374,45 @@ impl PropertyPanel {
         self.resize = None;
     }
 
+    fn finish_dock(&mut self, ctx: &egui::Context, dock: BrushPanelPosition, anchor: Option<Pos2>) {
+        if (dock == Bottom) != (self.dock == Bottom) {
+            self.change_layout(ctx);
+        }
+        self.dock = dock;
+        self.dock_centered = true;
+        self.dock_anchor = anchor;
+        self.floating = None;
+    }
+
+    fn snap_size(
+        &mut self,
+        ctx: &egui::Context,
+        available: Rect,
+        dock: BrushPanelPosition,
+        kind: PanelKind,
+        drag: &mut PanelDrag,
+        content: impl FnOnce(&mut egui::Ui, bool, BrushPopup),
+    ) -> Vec2 {
+        let mut size = self.display_size(dock, available.size(), kind);
+        if (dock == Bottom) != (self.dock == Bottom) {
+            let limit = self.size_limit(dock, available.size(), kind);
+            let height = match drag.measured_destination {
+                Some((key, height)) if key == limit => height,
+                _ => measure_destination(ctx, kind.id(), available, dock, limit, content),
+            };
+            drag.measured_destination = Some((limit, height));
+            self.measured_heights[self.slot(dock, kind)] = Some(height);
+            size.y = height.min(limit.y);
+        }
+        size
+    }
+
     fn resting_bounds(&self, available: Rect, size: Vec2, kind: PanelKind) -> Rect {
         if let Some(origin) = self.floating {
             return free_bounds(available, origin, size);
         }
-        let bounds = dock_bounds(available, self.dock, size);
-        if self.dock_centered || !matches!(kind, PanelKind::Standard { .. }) {
+        let bounds = dock_bounds(available, self.dock, size, self.dock_anchor);
+        if self.dock_centered || !matches!(kind, PanelKind::Webpage | PanelKind::Standard { .. }) {
             bounds
         } else {
             bounds.translate(vec2(0.0, available.top() - bounds.top()))
@@ -593,25 +618,69 @@ fn measure_destination(
     ui.spacing_mut().item_spacing = vec2(6.0, CONTENT_GAP);
     let placement = BrushPopup {
         position: dock,
-        panel: dock_bounds(available, dock, limit),
+        panel: dock_bounds(available, dock, limit, None),
         above: None,
     };
     show_content(&mut ui, width, bottom, |ui| content(ui, bottom, placement));
     ui_style::CONTROL_HEIGHT + CONTENT_GAP + ui.min_size().y + margin
 }
 
-fn dock_bounds(available: Rect, dock: BrushPanelPosition, size: Vec2) -> Rect {
-    let center = available.center();
+fn dock_bounds(
+    available: Rect,
+    dock: BrushPanelPosition,
+    size: Vec2,
+    anchor: Option<Pos2>,
+) -> Rect {
+    let anchor = anchor.unwrap_or_else(|| available.center() - size / 2.0);
     let origin = match dock {
-        Left => pos2(available.left(), center.y - size.y / 2.0),
-        Right => pos2(available.right() - size.x, center.y - size.y / 2.0),
-        Bottom => pos2(center.x - size.x / 2.0, available.bottom() - size.y),
+        Left => pos2(available.left(), anchor.y),
+        Right => pos2(available.right() - size.x, anchor.y),
+        Bottom => pos2(anchor.x, available.bottom() - size.y),
     };
-    Rect::from_min_size(origin, size)
+    free_bounds(available, origin, size)
 }
 
 fn free_bounds(available: Rect, origin: Pos2, size: Vec2) -> Rect {
     Rect::from_min_size(origin.max(available.min).min(available.max - size), size)
+}
+
+fn moving_bounds(
+    drag: &PanelDrag,
+    screen: Rect,
+    available: Rect,
+    size: Vec2,
+    kind: PanelKind,
+) -> Rect {
+    if matches!(kind, PanelKind::Webpage) {
+        return free_bounds(available, drag.origin, size);
+    }
+    // 保留其他工具面板按下时的抓取位置。
+    let origin = drag
+        .origin
+        .max(screen.min - drag.offset)
+        .min(screen.max - drag.offset);
+    Rect::from_min_size(origin, size)
+}
+
+fn webpage_snap_edge(
+    available: Rect,
+    moving: Rect,
+    previous: Option<BrushPanelPosition>,
+) -> Option<BrushPanelPosition> {
+    // 用限位前的卡片边界判断。沿边平移及退回工作区时都不显示预览。
+    [
+        (Left, available.left() - moving.left()),
+        (Right, moving.right() - available.right()),
+        (Bottom, moving.bottom() - available.bottom()),
+    ]
+    .into_iter()
+    .filter(|(_, overlap)| *overlap > 0.5)
+    .max_by(|(a, a_overlap), (b, b_overlap)| {
+        (Some(*a) == previous)
+            .cmp(&(Some(*b) == previous))
+            .then_with(|| a_overlap.total_cmp(b_overlap))
+    })
+    .map(|(dock, _)| dock)
 }
 
 fn snap_edge(
@@ -676,7 +745,7 @@ fn paint_snap_preview(ui: &egui::Ui, available: Rect, target: Rect) {
         return;
     }
     let brand = ui_style::color(Theme::light().palette.brand);
-    // 与卡片在同一层，先画落点，移动中的卡片自然盖在落点上。
+    // 落点可能比拖动中的卡片更宽，使用整个工作区作为绘制范围。
     egui::Painter::new(ui.ctx().clone(), ui.layer_id(), available).rect(
         target,
         ui_style::frame().corner_radius,

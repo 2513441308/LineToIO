@@ -4,6 +4,8 @@ use lineto_log::writer as log;
 #[cfg(windows)]
 mod automation;
 #[cfg(windows)]
+mod drop_target;
+#[cfg(windows)]
 mod web_preview;
 
 use lineto_ui::LineToIoApp;
@@ -32,6 +34,12 @@ fn main() -> eframe::Result<()> {
         .with_taskbar(true);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
+    }
+    #[cfg(windows)]
+    let mut drop_registration = None;
+    #[cfg(windows)]
+    {
+        viewport = viewport.with_drag_and_drop(false);
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -64,6 +72,14 @@ fn main() -> eframe::Result<()> {
             #[cfg(windows)]
             let app = {
                 let mut app = app;
+                if let Some(window) = cc.winit_window() {
+                    match drop_target::Registration::attach(window, &cc.egui_ctx, &mut app) {
+                        Ok(registration) => drop_registration = Some(registration),
+                        Err(error) => {
+                            tracing::warn!(target: "app", event = "app.canvas_drop.registration_failed", %error)
+                        }
+                    }
+                }
                 app.set_web_preview_host(web_preview::NativeWebPreview::new(cc.egui_ctx.clone()));
                 if let Some(instance) = std::env::args()
                     .skip(1)
