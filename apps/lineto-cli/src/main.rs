@@ -18,6 +18,7 @@ const HELP: &str = "lineto-cli [--read-root DIR] [--write-root DIR] COMMAND [OPT
   apply --input FILE --expected-version VERSION --batch FILE --dry-run
   render --input FILE --out FILE [--scope all|region|objects] [--bounds x,y,w,h] [--ids id,id]
          [--width N] [--height N] [--format png|svg] [--expected-version VERSION]
+         [--background white|document|transparent] (default: white)
   status --key KEY
   mcp
   --desktop INSTANCE documents|inspect|apply|render|undo|redo|save|status|mcp

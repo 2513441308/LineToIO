@@ -16,7 +16,7 @@ pub fn encode_document(doc: &Document) -> Result<Vec<u8>> {
     result.map_err(|_| Error::new("encode_failed", "encode", 5))
 }
 pub use inspect::{Query, inspect};
-pub use view::{Image, ImageFormat, Scope, View, render};
+pub use view::{Background, Image, ImageFormat, Scope, View, render};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -62,6 +62,8 @@ pub fn capabilities() -> Value {
         "operations":["add_shape","move","resize","set_text","connect","delete","set_style"],
         "formats":["png","svg"],
         "render_scopes":["all","region","objects"],
+        "render_backgrounds":["white","document","transparent"],
+        "default_background":"white",
         "max_operations":256,
         "overwrite":false,
         "webpage_content":"placeholder"

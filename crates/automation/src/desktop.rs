@@ -265,6 +265,40 @@ fn encode(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_snapshot_honors_background_without_changing_document()
+    -> std::result::Result<(), String> {
+        let mut doc = Document::new();
+        let mut settings = doc.settings();
+        settings.background = Some([12, 34, 56, 128]);
+        doc.set_settings(settings).map_err(|e| format!("{e:?}"))?;
+        let before = crate::encode_document(&doc).map_err(|e| format!("{e:?}"))?;
+        for (mode, expected) in [
+            ("white", [255; 4]),
+            ("document", [12, 34, 56, 128]),
+            ("transparent", [0; 4]),
+        ] {
+            let result = snapshot(
+                "render_view",
+                &doc,
+                "v1",
+                json!({
+                    "document":"active", "expected_version":"v1", "output":"test.png",
+                    "width":8,"height":8,"background":mode
+                }),
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(result["background"], json!(expected));
+            assert_eq!(result["version"], "v1");
+            assert!(result["image"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        assert_eq!(
+            crate::encode_document(&doc).map_err(|e| format!("{e:?}"))?,
+            before
+        );
+        Ok(())
+    }
+
     fn arguments(session: &Session) -> Value {
         json!({
             "document":format!("{}:{}", lineto_log::session_id(), session.document_generation()),

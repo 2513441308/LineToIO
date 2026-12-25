@@ -20,10 +20,6 @@
 - 代码：`crates/engine/src/changes.rs`、`crates/engine/src/session/batch.rs`。
 - 回归：新增 3 项测试，修复前 2 项失败；覆盖单条/批量编组解组、关系清单、试跑保留重做、整批撤销重做、净零变化及错误整批回滚。
 
-## 后续验收
-
-R5 自动化背景选项仍在实施队列，不能据局部通过认定整体完成。
-
 ## R3：多图层内排序
 
 - 修改前：面板把全图索引交给要求层内索引的命令，多图层下排序无效或被拒绝。
@@ -40,3 +36,16 @@ R5 自动化背景选项仍在实施队列，不能据局部通过认定整体�
 - 代码：`crates/ui/src/app.rs`、`app/document_storage.rs`、`app/recovery_cleanup.rs`、`app/lifecycle.rs`。
 - 验证：`cargo test --offline --locked -p lineto-ui --lib document_storage::tests` 6 项通过；`cargo test --offline --locked -p lineto-ui --lib failed_cleanup` 1 项通过。包括已完成/受控延迟的首次写入 × 新建/打开/关闭/撤销八种情形、重启扫描、其他组保留、恢复预览放弃、撤销/重做再次生成副本、清理失败后重试，以及既有保存/外部修改/旧图往返回归。
 - 边界：真实文件读写和后台任务，使用 `.tmp` 下隔离目录和无窗口应用实例模拟重启；未关闭或重启用户正在使用的编辑器窗口。
+
+## R5：自动化导出背景
+
+- `render --background white|document|transparent`；MCP `render_view` 对应 `background` 字段。默认 `white` 保留旧行为；`document` 读取文档背景及透明度，未设置背景时按普通桌面导出规则回退白色；`transparent` 使用透明底。
+- CLI、MCP、桌面快照共用 `View` 和渲染实现，返回 `background` RGBA 元数据。帮助、能力声明和两种后端的 MCP 工具目录同步补齐；未知模式和错误类型拒绝。
+- 代码：`crates/automation/src/{view,desktop,lib}.rs`；`apps/lineto-cli/src/{command,main}.rs`、`mcp/{tools,catalog}.rs`。
+- 定向测试：`cargo test --offline --locked -p lineto-automation -p lineto-cli background`；覆盖 PNG 实际像素、SVG 背景、半透明文档背景、默认值、非法参数、CLI 参数、MCP 调用、桌面快照及工具目录。无新增依赖或测试框架。
+- 进程验收：重新构建当前 CLI，实际 CLI 导出默认/白色/文档/透明 × PNG/SVG 共 8 份；实际 MCP stdio 初始化、发现工具、打开文档并导出 4 份 PNG。Python 标准库独立解码 PNG、解析 SVG，逐像素核对；非法背景不发布文件，源文档 SHA-256 不变。MCP 同时复核 R1：字符串、数字、`null` 试跑参数拒绝，布尔试跑成功，版本和干净状态不变。
+- 证据：`.tmp/r5-integration-latest.txt` 指向本次进程验收目录，内含 `results.json`、导出文件及日志；不提交临时数据。
+
+## 全局验收边界
+
+R1–R5 均已实现并有定向行为证据，逐批项目门禁记录在 `.tmp/r1-finish-final.txt` 至 `.tmp/r5-finish.txt`。原生编辑器窗口点击、实际关闭/重启仍待人工验收；本轮未占用前台输入、未触碰用户恢复目录。保留仓库已有 `lineto.local-only` 设置，仅做本地提交，不访问远端。

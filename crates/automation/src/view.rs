@@ -21,6 +21,26 @@ pub struct View {
     pub width: Option<u16>,
     pub height: Option<u16>,
     pub format: ImageFormat,
+    pub background: Background,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    #[default]
+    White,
+    Document,
+    Transparent,
+}
+
+impl Background {
+    fn rgba(self, doc: &Document) -> [u8; 4] {
+        match self {
+            Self::White => [255; 4],
+            Self::Document => doc.settings().background.unwrap_or([255; 4]),
+            Self::Transparent => [0; 4],
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -112,7 +132,7 @@ fn render_inner(doc: &Document, view: View) -> Result<Image> {
         crop: Some(area),
         pixels: dimensions(view.width, view.height, area),
         dpi: 96,
-        background: [255; 4],
+        background: view.background.rgba(doc),
     };
     let viewport = exported.viewport(options).map_err(render_error)?;
     let (scale, x, y) = viewport.fit();
@@ -141,7 +161,7 @@ fn render_inner(doc: &Document, view: View) -> Result<Image> {
         bytes,
         mime,
         extension: format.extension(),
-        metadata: json!({"scope":scope,"pixel_size":viewport.pixels,
+        metadata: json!({"scope":scope,"pixel_size":viewport.pixels,"background":options.background,
             "origin":[area.min_x-x/scale,area.min_y-y/scale],"scale":scale,"empty":empty,"warnings":warnings}),
     })
 }
@@ -213,4 +233,78 @@ fn render_error(error: lineto_render::export::Error) -> Error {
         "render",
         5,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_defaults_and_invalid_values_follow_contract() -> std::result::Result<(), String> {
+        for invalid in [
+            json!("auto"),
+            json!(true),
+            json!(1),
+            Value::Null,
+            json!([0, 0, 0, 0]),
+        ] {
+            assert!(serde_json::from_value::<View>(json!({"background":invalid})).is_err());
+        }
+        let doc = Document::new();
+        for args in [json!({}), json!({"background":"document"})] {
+            let view: View = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let image = render(&doc, view).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(image.metadata["background"], json!([255, 255, 255, 255]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exported_background_matches_selected_mode_in_png_and_svg() -> std::result::Result<(), String>
+    {
+        let mut doc = Document::new();
+        doc.set_settings(lineto_doc::DocumentSettings {
+            background: Some([12, 34, 56, 128]),
+            ..Default::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        for (mode, expected) in [
+            ("white", [255; 4]),
+            ("document", [12, 34, 56, 128]),
+            ("transparent", [0; 4]),
+        ] {
+            for format in ["png", "svg"] {
+                let view: View = serde_json::from_value(
+                    json!({"background":mode,"format":format,"width":8,"height":8}),
+                )
+                .map_err(|e| e.to_string())?;
+                let image = render(&doc, view).map_err(|e| format!("{e:?}"))?;
+                assert_eq!(image.metadata["background"], json!(expected));
+                if format == "png" {
+                    let decoded = lineto_io::raster::from_bytes(&image.bytes)?;
+                    assert_eq!(decoded.size(), [8, 8]);
+                    for pixel in decoded.rgba().chunks_exact(4) {
+                        if expected[3] == 0 {
+                            assert_eq!(pixel[3], 0);
+                        }
+                        for (&actual, expected) in pixel.iter().zip(expected) {
+                            assert!(actual.abs_diff(expected) <= 2, "{mode}: {pixel:?}");
+                        }
+                    }
+                } else {
+                    let svg = String::from_utf8(image.bytes).map_err(|e| e.to_string())?;
+                    if mode == "transparent" {
+                        assert!(!svg.contains("fill=\"#"), "{svg}");
+                    } else {
+                        let color =
+                            format!("#{:02x}{:02x}{:02x}", expected[0], expected[1], expected[2]);
+                        assert!(svg.contains(&color), "{svg}");
+                    }
+                }
+            }
+        }
+        let default = render(&doc, View::default()).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(default.metadata["background"], json!([255, 255, 255, 255]));
+        Ok(())
+    }
 }

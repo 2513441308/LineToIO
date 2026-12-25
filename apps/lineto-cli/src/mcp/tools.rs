@@ -48,6 +48,8 @@ struct Render {
     height: Option<u16>,
     #[serde(default)]
     format: lineto_automation::ImageFormat,
+    #[serde(default)]
+    background: lineto_automation::Background,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +284,7 @@ impl<'a> Tools<'a> {
             width: args.width,
             height: args.height,
             format: args.format,
+            background: args.background,
         };
         let image = render(session.doc(), view)?;
         if let Some(path) = output {
@@ -324,3 +327,62 @@ fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_render_accepts_all_background_modes_and_rejects_invalid_types()
+    -> std::result::Result<(), String> {
+        let files = Files::new(&[], &[]).map_err(|e| format!("{e:?}"))?;
+        let mut tools = Tools::new(&files, None);
+        let mut doc = lineto_automation::Document::new();
+        let mut settings = doc.settings();
+        settings.background = Some([12, 34, 56, 128]);
+        doc.set_settings(settings).map_err(|e| format!("{e:?}"))?;
+        let mut session = Session::new();
+        session.load(doc);
+        let before = session.doc_version();
+        tools.documents.insert(
+            "test".into(),
+            Document {
+                session,
+                source_version: "source".into(),
+            },
+        );
+        for (mode, expected) in [
+            (None, [255; 4]),
+            (Some("white"), [255; 4]),
+            (Some("document"), [12, 34, 56, 128]),
+            (Some("transparent"), [0; 4]),
+        ] {
+            let mut args = json!({"document":"test", "width":8,"height":8});
+            if let Some(mode) = mode {
+                args["background"] = json!(mode);
+            }
+            let reply = tools
+                .invoke("render_view", args)
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(reply.data["background"], json!(expected));
+            assert!(reply.image.is_some());
+        }
+        for invalid in [json!("auto"), json!(true), Value::Null] {
+            let result = tools.invoke(
+                "render_view",
+                json!({"document":"test","background":invalid}),
+            );
+            assert!(matches!(
+                result,
+                Err(Error {
+                    code: "invalid_tool_arguments",
+                    ..
+                })
+            ));
+        }
+        let session = tools.get("test").map_err(|e| format!("{e:?}"))?;
+        assert_eq!(session.doc_version(), before);
+        assert!(!session.has_unsaved_changes());
+        Ok(())
+    }
+}

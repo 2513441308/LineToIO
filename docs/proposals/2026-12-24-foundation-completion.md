@@ -308,7 +308,7 @@ python -I scripts/run-desktop.py
 
 **G1 旧版对照：** 实际 CLI 核对 v1–v8 的对象编号和数量，桌面控制器通过注入路径打开、另存并重开每一份，原件字节不变。v2 在桌面会话选中形状、平移、修改文字、撤销并重做；检查几何、固定箭头锚点、层序、选区与保存标记。相同平移和改文字由独立 CLI 进程提交，桌面另存字节与 CLI 产物相同。`LINETO_TEST_LEGACY_CLI_COPY=<CLI 产物绝对路径> cargo test --offline --locked -p lineto-ui --lib desktop_storage_round_trips_legacy_after_undo_and_redo`：1 例通过。未通过前台窗口或原生选择器操作，也没有覆盖富文本范围和样式编辑的完整对照。
 
-**G2/G3 同文件核对（Windows 10 x64，Rust 1.100.0）：** CLI 打开由 Python 标准库独立构造的七图元夹具，编辑画框并另存；另一目录重开后仍保留锁定图层、超 `2^53` 编号、画框成员、容器、箭头、中文混排、静态网页占位和高亮笔迹。独立 ZIP/JSON 核对 Stored、CRC、原 PNG 字节以及两处引用只占一份资源。实际 MCP stdio 打开并保存同一文件，输出 3,359 字节与 CLI 产物相同。缺资源、超前版本及容器环被拒绝；CLI 同时验证了旧 v6 输入。CLI 视图沿用白底，逐行解码 RGBA 的 alpha 为 254 或 255；这一像素量化差异不作为透明导出的判据。
+**G2/G3 同文件核对（Windows 10 x64，Rust 1.100.0）：** CLI 打开由 Python 标准库独立构造的七图元夹具，编辑画框并另存；另一目录重开后仍保留锁定图层、超 `2^53` 编号、画框成员、容器、箭头、中文混排、静态网页占位和高亮笔迹。独立 ZIP/JSON 核对 Stored、CRC、原 PNG 字节以及两处引用只占一份资源。实际 MCP stdio 打开并保存同一文件，输出 3,359 字节与 CLI 产物相同。缺资源、超前版本及容器环被拒绝；CLI 同时验证了旧 v6 输入。此阶段 CLI 视图沿用白底，逐行解码 RGBA 的 alpha 为 254 或 255；这一像素量化差异不作为透明导出的判据。2026-12-25 已补充白底、文档背景、透明背景选项，默认仍为白底，见[审查修复 R5](../changes/2026-12-25-audit-repairs.md#r5自动化导出背景)。
 
 `LINETO_TEST_MIXED_DOCUMENT=<绝对夹具路径> cargo test --offline --locked -p lineto-io -p lineto-ui -- interrupted_recovery_write desktop_storage_ export_picker_cancel`：IO 1 例、UI 3 例通过。桌面导出逻辑从同一文件生成 PNG 与 SVG，注入文件选择结果验证取消不写出、成功不改源文件。独立 PNG 解码读回 288×192，CRC 有效，35,369 个全透明、15,342 个全不透明、4,585 个部分透明像素；独立 XML 验证 SVG 的尺寸、裁切、路径和内嵌图片，不含脚本或 `foreignObject`。同一文件也用于恢复副本另存和临时恢复写入中断；另外用独立用例验证保存 A 后编辑 B 不被 A 回执标为已保存。此处没有验证真实窗口的关闭重开、原生选择器或重启提示，也没有逐像素对照此夹具的文字行位置和全部层序。
 

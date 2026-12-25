@@ -23,7 +23,8 @@ pub fn list(desktop: bool) -> Value {
             },"additionalProperties":false}}),&["document"],true),
         tool("render_view","Render the whole canvas, a region, or the area occupied by objects. Returns PNG inline unless output is supplied.",
             json!({"document":id(),"expected_version":version(),"output":string(),"width":size(),"height":size(),
-                "format":{"enum":["png","svg"]},"scope":{"oneOf":[
+                "format":{"enum":["png","svg"]},
+                "background":{"enum":["white","document","transparent"],"default":"white"},"scope":{"oneOf":[
                     scope("all",json!({}),&["type"]),
                     scope("region",json!({"bounds":bounds()}),&["type","bounds"]),
                     scope("objects",json!({"ids":ids(),"isolate":{"type":"boolean"}}),&["type","ids"])
@@ -98,4 +99,27 @@ fn scope(name: &str, mut fields: Value, required: &[&str]) -> Value {
 
 fn rgba() -> Value {
     json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_background_catalog_matches_both_backends() -> Result<(), &'static str> {
+        for desktop in [false, true] {
+            let catalog = list(desktop);
+            let tool = catalog["tools"]
+                .as_array()
+                .ok_or("missing tools")?
+                .iter()
+                .find(|tool| tool["name"] == "render_view")
+                .ok_or("missing render tool")?;
+            let field = &tool["inputSchema"]["properties"]["background"];
+            assert_eq!(field["enum"], json!(["white", "document", "transparent"]));
+            assert_eq!(field["default"], "white");
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+        Ok(())
+    }
 }

@@ -135,6 +135,10 @@ pub fn view_options(args: &mut Args) -> Result<Value> {
     let scope = args.options.remove("--scope");
     let width = size(args.options.remove("--width"))?;
     let height = size(args.options.remove("--height"))?;
+    let background = args
+        .options
+        .remove("--background")
+        .unwrap_or_else(|| "white".into());
     let value = match scope.as_deref().unwrap_or("all") {
         "all" => json!({"type":"all"}),
         "region" => {
@@ -158,5 +162,35 @@ pub fn view_options(args: &mut Args) -> Result<Value> {
             .unwrap_or("png")
             .to_ascii_lowercase()
     });
-    Ok(json!({"scope":value,"width":width,"height":height,"format":format,"output":destination}))
+    Ok(
+        json!({"scope":value,"width":width,"height":height,"format":format,
+        "background":background,"output":destination}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_options_preserve_background_for_headless_and_desktop()
+    -> std::result::Result<(), String> {
+        for mode in [None, Some("white"), Some("document"), Some("transparent")] {
+            let mut input = vec!["render", "--out", "view.png"];
+            if let Some(mode) = mode {
+                input.extend(["--background", mode]);
+            }
+            let mut args = Args::parse(input.into_iter().map(str::to_owned).collect())
+                .map_err(|e| format!("{e:?}"))?;
+            let mut options = view_options(&mut args).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(options["background"], mode.unwrap_or("white"));
+            args.done().map_err(|e| format!("{e:?}"))?;
+            options
+                .as_object_mut()
+                .ok_or("expected options")?
+                .remove("output");
+            assert!(serde_json::from_value::<View>(options).is_ok());
+        }
+        Ok(())
+    }
 }
