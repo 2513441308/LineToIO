@@ -92,7 +92,7 @@ pub enum Command {
         id: ElementId,
         bounds: Rect,
     },
-    /// 按从底到顶的绘制顺序移动对象。
+    /// 按所在文档图层内从底到顶的绘制顺序移动对象，`to` 是层内索引。
     MoveLayer {
         id: ElementId,
         to: usize,

@@ -38,6 +38,20 @@ pub(crate) fn font_popup_id() -> egui::Id {
     egui::Id::new("property_font_popup")
 }
 
+fn layer_order(session: &Session, id: ElementId) -> Option<(ElementId, usize, usize)> {
+    let store = session.doc().elements();
+    store.get(id)?;
+    let layer = store.element_layer(id);
+    let ids: Vec<_> = store
+        .iter()
+        .filter(|element| store.element_layer(element.id) == layer)
+        .map(|element| element.id)
+        .collect();
+    ids.iter()
+        .position(|&element| element == id)
+        .map(|index| (id, index, ids.len() - 1))
+}
+
 #[cfg(test)]
 pub(crate) use brush_controls::popup_id as brush_popup_id;
 pub(crate) use brush_controls::popup_open as brush_popup_open;
@@ -209,13 +223,10 @@ impl StyleEditor {
             }),
             _ => false,
         };
-        let selected_layer = (!is_editing).then_some(target).flatten().and_then(|id| {
-            session
-                .doc()
-                .elements()
-                .position(id)
-                .map(|index| (id, index, session.doc().elements().len() - 1))
-        });
+        let selected_layer = (!is_editing)
+            .then_some(target)
+            .flatten()
+            .and_then(|id| layer_order(session, id));
         let (panel, panel_kind) = match (kind, target) {
             (PropertyKind::Eraser, _) => (&mut self.eraser_panel, PanelKind::Eraser),
             (PropertyKind::Stroke, None) => (&mut self.brush_panel, PanelKind::Brush),
@@ -337,6 +348,130 @@ mod tests {
     use super::*;
     use lineto_doc::ShapeKind;
     use lineto_geom::Rect;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn layer_buttons_reorder_within_interleaved_document_layers() {
+        use lineto_engine::CommandOutcome;
+        for (slot, expected) in [
+            (0, vec![4, 0, 2, 6, 8]),
+            (1, vec![0, 4, 2, 6, 8]),
+            (2, vec![0, 2, 6, 4, 8]),
+            (3, vec![0, 2, 6, 8, 4]),
+        ] {
+            let mut session = Session::new();
+            let mut ids = Vec::new();
+            for x in 0..9 {
+                session.execute(Command::AddShape {
+                    kind: ShapeKind::Rect,
+                    bounds: Rect::new(x as f64 * 100.0, 0.0, x as f64 * 100.0 + 40.0, 40.0),
+                    style: Style::default(),
+                });
+                ids.push(session.selection().ids()[0]);
+            }
+            session.execute(Command::CreateDocumentLayer {
+                name: "另一层".into(),
+            });
+            let other = session.doc().elements().layers()[1].id;
+            session.execute(Command::MoveToDocumentLayer {
+                ids: vec![ids[1], ids[3], ids[5], ids[7]],
+                layer: other,
+            });
+            session.mark_saved();
+            assert_eq!(layer_order(&session, ids[4]), Some((ids[4], 2, 4)));
+            let ctx = egui::Context::default();
+            let mut clicked = None;
+            let mut run = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(240.0, 120.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(220.0);
+                        let (_, index, top) = layer_order(&session, ids[4]).unwrap();
+                        if let Some(to) = controls::layers(ui, index, top) {
+                            clicked = Some(to);
+                        }
+                    },
+                )
+            };
+            run(vec![]).drop_without_applying_deltas();
+            let output = run(vec![]);
+            let buttons: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if (rect.rect.height() - crate::ui_style::CONTROL_HEIGHT).abs() < 0.1 =>
+                    {
+                        Some(rect.rect.center())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(buttons.len(), 4);
+            let pos = buttons[slot];
+            output.drop_without_applying_deltas();
+            for pressed in [true, false] {
+                run(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ])
+                .drop_without_applying_deltas();
+            }
+            let to = clicked.unwrap();
+            assert!(matches!(
+                session.execute(Command::MoveLayer { id: ids[4], to }),
+                CommandOutcome::Applied { .. }
+            ));
+            let in_layer = |s: &Session, layer| {
+                s.doc()
+                    .elements()
+                    .iter()
+                    .filter(|e| s.doc().elements().element_layer(e.id) == layer)
+                    .map(|e| e.id)
+                    .collect::<Vec<_>>()
+            };
+            let expected: Vec<_> = expected.iter().map(|&i| ids[i]).collect();
+            assert_eq!(in_layer(&session, lineto_doc::LayerId::DEFAULT), expected);
+            assert_eq!(
+                in_layer(&session, other),
+                vec![ids[1], ids[3], ids[5], ids[7]]
+            );
+            assert_eq!(
+                session.doc().elements().element_layer(ids[4]),
+                lineto_doc::LayerId::DEFAULT
+            );
+            assert!(session.has_unsaved_changes());
+            session.undo();
+            assert_eq!(
+                in_layer(&session, lineto_doc::LayerId::DEFAULT),
+                vec![ids[0], ids[2], ids[4], ids[6], ids[8]]
+            );
+            assert!(!session.has_unsaved_changes());
+            session.redo();
+            assert_eq!(in_layer(&session, lineto_doc::LayerId::DEFAULT), expected);
+        }
+        let mut session = Session::new();
+        assert!(layer_order(&session, ElementId(999)).is_none());
+        session.execute(Command::AddShape {
+            kind: ShapeKind::Rect,
+            bounds: Rect::new(0.0, 0.0, 40.0, 40.0),
+            style: Style::default(),
+        });
+        let id = session.selection().ids()[0];
+        assert_eq!(layer_order(&session, id), Some((id, 0, 0)));
+    }
     #[test]
     fn context_change_discards_draft_and_apply_only_changes_current_target() {
         let mut s = Session::new();
