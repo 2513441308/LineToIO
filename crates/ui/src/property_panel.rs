@@ -697,11 +697,13 @@ fn moving_bounds(
     if matches!(kind, PanelKind::Webpage) {
         return free_bounds(available, drag.origin, size);
     }
-    // 保留其他工具面板按下时的抓取位置。
-    let origin = drag
+    // 标题不能越过顶部或左右边界；下拖保留抓取点跟随，便于底部停靠。
+    let mut origin = drag
         .origin
         .max(screen.min - drag.offset)
         .min(screen.max - drag.offset);
+    origin.y = origin.y.max(available.top());
+    origin.x = origin.x.clamp(available.left(), available.right() - size.x);
     Rect::from_min_size(origin, size)
 }
 

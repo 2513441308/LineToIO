@@ -52,6 +52,7 @@
 | `proposals/` | [`2026-12-24-foundation-completion.md`](proposals/2026-12-24-foundation-completion.md) 基础设施补齐草案 | 草案已确认，B0 已验，B1 已实施 |
 | `proposals/` | [`2026-12-24-mcp-cli.md`](proposals/2026-12-24-mcp-cli.md) MCP、CLI 与全链路日志 | 首批实现与使用方式 |
 | `changes/` | `2026-12-25-audit-repairs.md` 项目审查修复与自动化补充 | 分批实施，详见逐项证据 |
+| `changes/` | `2026-12-25-property-card-top-clipping.md` 属性卡片上拖裁切补修 | 定向验收通过，原生手动拖动待验 |
 | `changes/` | `2026-12-16-docs-scaffold.md` docs 体系搭建 | 已完成 |
 | `changes/` | `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目 | 已完成 |
 | `changes/` | `2026-12-16-workspace-split.md` workspace 多 crate 改造 | 已完成 |
