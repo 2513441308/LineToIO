@@ -137,7 +137,7 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
             _ => None,
         })
         .max();
-    out.push_str(if doc.elements().groups().next().is_some() {
+    out.push_str(if groups::needs_v10(doc) {
         "10"
     } else if let Some(version) = webpage_version {
         version
@@ -166,7 +166,7 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         }
         out.push(']');
     }
-    groups::write(&mut out, doc);
+    groups::write(&mut out, doc)?;
     out.push_str(",\n  \"elements\": [");
     for (i, element) in doc.elements().iter().enumerate() {
         if i > 0 {
@@ -662,8 +662,7 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
             }
         }
     }
-    groups::read(root.get("groups"), version, &mut doc)
-        .map_err(|error| fail(FailureKind::Structure, error))?;
+    groups::read(root, version, &mut doc).map_err(|error| fail(FailureKind::Structure, error))?;
     Ok(doc)
 }
 

@@ -32,7 +32,7 @@ impl PropertyContext {
             Tool::Text => Self::NewText,
             Tool::Pen => Self::NewStroke,
             Tool::Fill => Self::NewFill,
-            Tool::SmartPen | Tool::Frame => Self::None,
+            Tool::SmartPen | Tool::Frame | Tool::Vertices => Self::None,
             Tool::Eraser => Self::Eraser,
             Tool::Select => session
                 .selection()

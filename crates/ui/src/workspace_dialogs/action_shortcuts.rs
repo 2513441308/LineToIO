@@ -1,4 +1,4 @@
-use super::{Action, HISTORY, Tool, ToolKeys, selected_frame};
+use super::{Action, HISTORY, Tool, ToolKeys};
 use lineto_engine::Session;
 
 #[derive(Clone, Copy)]
@@ -85,6 +85,10 @@ impl Action {
     pub fn enabled(self, session: &Session, editing: bool) -> bool {
         match self {
             Self::Commands | Self::Help => true,
+            Self::Tool(Tool::Vertices) => {
+                !editing
+                    && matches!(session.selection().ids(), [id] if session.doc().elements().editable_outline(*id).is_some())
+            }
             Self::Undo => !editing && session.history().can_undo(),
             Self::Redo => !editing && session.history().can_redo(),
             Self::Delete => {
@@ -116,4 +120,15 @@ impl Action {
             _ => !editing,
         }
     }
+}
+
+pub(super) fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
+    let [id] = session.selection().ids() else {
+        return None;
+    };
+    session
+        .doc()
+        .elements()
+        .get(*id)
+        .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
 }

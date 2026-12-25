@@ -28,7 +28,7 @@ impl ElementStore {
     }
 
     pub fn fixed_endpoint_point(&self, target: ElementId, direction: Point) -> Option<Point> {
-        let (kind, bounds, radius) = self.anchor_shape(target)?;
+        let (_, bounds, _) = self.anchor_shape(target)?;
         let scale = direction.x.abs().max(direction.y.abs());
         if !direction.x.is_finite() || !direction.y.is_finite() || scale == 0.0 || scale > 1.0 {
             return None;
@@ -41,8 +41,24 @@ impl ElementStore {
         if !towards.x.is_finite() || !towards.y.is_finite() || towards == center {
             return None;
         }
-        let point = crate::boundary_point(kind, bounds, radius, towards);
+        let point = self.shape_boundary_point(target, towards)?;
         (point.x.is_finite() && point.y.is_finite() && point != center).then_some(point)
+    }
+
+    pub(crate) fn shape_boundary_point(&self, target: ElementId, towards: Point) -> Option<Point> {
+        if let Some(point) = self.custom_boundary_point(target, towards) {
+            return Some(point);
+        }
+        let element = self.get(target)?;
+        let ElementKind::Shape { kind, bounds, .. } = element.kind else {
+            return None;
+        };
+        Some(crate::boundary_point(
+            kind,
+            bounds,
+            f64::from(element.style.corner_radius),
+            towards,
+        ))
     }
 
     pub(crate) fn anchor_shape(&self, target: ElementId) -> Option<(ShapeKind, Rect, f64)> {
@@ -117,10 +133,7 @@ impl ElementStore {
     ) -> Option<Point> {
         let point = match endpoint {
             ArrowEndpoint::Free(point) => point,
-            ArrowEndpoint::Bound(id) => {
-                let (kind, bounds, radius) = self.anchor_shape(id)?;
-                crate::boundary_point(kind, bounds, radius, source_center)
-            }
+            ArrowEndpoint::Bound(id) => self.shape_boundary_point(id, source_center)?,
             ArrowEndpoint::Fixed { target, direction } => {
                 self.fixed_endpoint_point(target, direction)?
             }
@@ -129,10 +142,9 @@ impl ElementStore {
     }
 
     fn project_world_direction(
-        kind: ShapeKind,
+        &self,
+        target: ElementId,
         bounds: Rect,
-        radius: f64,
-        center: Point,
         direction: Point,
     ) -> Option<Point> {
         let length = direction.x.hypot(direction.y);
@@ -143,6 +155,7 @@ impl ElementStore {
         {
             return None;
         }
+        let center = bounds.center();
         let ux = direction.x / length;
         let uy = direction.y / length;
         let extent = bounds.width().max(bounds.height()).max(1.0);
@@ -150,7 +163,7 @@ impl ElementStore {
         if !towards.x.is_finite() || !towards.y.is_finite() || towards == center {
             return None;
         }
-        let point = crate::boundary_point(kind, bounds, radius, towards);
+        let point = self.shape_boundary_point(target, towards)?;
         (point.x.is_finite() && point.y.is_finite() && point != center).then_some(point)
     }
 
@@ -161,7 +174,7 @@ impl ElementStore {
         let ArrowEndpoint::Fixed { target, direction } = endpoint else {
             return None;
         };
-        let (kind, bounds, radius) = self.anchor_shape(target)?;
+        let (_, bounds, _) = self.anchor_shape(target)?;
         let center = bounds.center();
         let mut sum_x = 0.0;
         let mut sum_y = 0.0;
@@ -201,20 +214,12 @@ impl ElementStore {
             if !length.is_finite() || length <= SHARED_AVERAGE_EPSILON {
                 return None;
             }
-            Self::project_world_direction(
-                kind,
-                bounds,
-                radius,
-                center,
-                Point::new(sum_x / length, sum_y / length),
-            )
+            self.project_world_direction(target, bounds, Point::new(sum_x / length, sum_y / length))
         };
         average()
             .or_else(|| self.fixed_endpoint_point(target, direction))
             .or_else(|| {
-                first_valid.and_then(|first| {
-                    Self::project_world_direction(kind, bounds, radius, center, first)
-                })
+                first_valid.and_then(|first| self.project_world_direction(target, bounds, first))
             })
     }
 
@@ -252,18 +257,7 @@ impl ElementStore {
                             self.fixed_endpoint_point(target, direction)
                         }
                     }
-                    ArrowEndpoint::Bound(id) => {
-                        let e = self.get(id)?;
-                        let ElementKind::Shape { kind, bounds, .. } = &e.kind else {
-                            return None;
-                        };
-                        Some(crate::boundary_point(
-                            *kind,
-                            *bounds,
-                            f64::from(e.style.corner_radius),
-                            towards,
-                        ))
-                    }
+                    ArrowEndpoint::Bound(id) => self.shape_boundary_point(id, towards),
                 }
             };
         let p = boundary(start, b, shared_start)?;

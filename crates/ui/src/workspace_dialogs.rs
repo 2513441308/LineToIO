@@ -32,7 +32,7 @@ pub(super) enum Action {
 }
 #[path = "workspace_dialogs/action_shortcuts.rs"]
 mod action_shortcuts;
-use action_shortcuts::Shortcut;
+use action_shortcuts::{Shortcut, selected_frame};
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -240,6 +240,13 @@ const OTHER_ENTRIES: &[Entry] = &[
     },
     HISTORY[1].entry,
     Entry {
+        action: Action::Tool(Tool::Vertices),
+        label: "编辑顶点",
+        icon: Icon::Vertices,
+        group: "编辑",
+        keywords: "轮廓 自定义形状 拖动 加点 右键删点 vertices",
+    },
+    Entry {
         action: Action::Tool(Tool::Fill),
         label: "区域填色",
         icon: Icon::Fill,
@@ -317,16 +324,6 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "配置 偏好 预设 settings",
     },
 ];
-fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
-    let [id] = session.selection().ids() else {
-        return None;
-    };
-    session
-        .doc()
-        .elements()
-        .get(*id)
-        .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Dialog {

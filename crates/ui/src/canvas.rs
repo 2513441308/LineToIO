@@ -22,6 +22,8 @@ mod primary_click;
 mod scene_paint;
 #[path = "select_drag.rs"]
 mod select_drag;
+#[path = "canvas/vertex_edit.rs"]
+mod vertex_edit;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -145,6 +147,7 @@ pub struct CanvasView {
     dragging: Option<(ElementId, f64, f64)>,
     /// 框选：选择工具在空白处拖动时拉出的文档坐标矩形。
     marquee: Option<MarqueeGesture>,
+    vertex_drag: Option<vertex_edit::VertexDrag>,
     /// 中键或空格+左键按下中，整块画布平移。
     panning: bool,
     /// 本帧的点击来自平移手势的收尾，应忽略。
@@ -300,6 +303,7 @@ impl CanvasView {
             shape_drag: None,
             dragging: None,
             marquee: None,
+            vertex_drag: None,
             panning: false,
             suppress_click: false,
             last_pointer: None,
@@ -514,6 +518,7 @@ impl CanvasView {
         self.placement_moved = false;
         self.dragging = None;
         self.marquee = None;
+        self.vertex_drag = None;
     }
 
     fn interrupt_gesture(&mut self, session: &mut Session, held: bool) {
@@ -825,7 +830,9 @@ impl CanvasView {
             if let [id] = session.selection().ids() {
                 self.webpage.cards.remove(id);
             }
-            if toolbar.active == Tool::Frame && self.frame_creation.is_none() {
+            if (toolbar.active == Tool::Frame && self.frame_creation.is_none())
+                || (toolbar.active == Tool::Vertices && self.vertex_drag.is_none())
+            {
                 toolbar.active = Tool::Select;
             }
         }
@@ -1035,6 +1042,7 @@ impl CanvasView {
                     | Tool::Pen
                     | Tool::SmartPen
                     | Tool::Fill
+                    | Tool::Vertices
                     | Tool::Eraser => {}
                 }
             }
@@ -1177,6 +1185,15 @@ impl CanvasView {
                     self.handle_primary_click(session, toolbar.active, Point::new(doc_x, doc_y));
             }
         }
+        if !interrupted && toolbar.active == Tool::Vertices {
+            repaint |= self.edit_vertices(
+                ui,
+                &response,
+                session,
+                origin,
+                top_layer_owns_pointer && !self.cancel_placement_until_release,
+            );
+        }
         if !interrupted
             && !self.suppress_click
             && top_layer_owns_pointer
@@ -1186,28 +1203,8 @@ impl CanvasView {
         {
             let p = pos - origin;
             let (x, y) = self.to_doc(p.x as f64, p.y as f64);
-            if let Some(element) = self
-                .hit_test(session, x, y)
-                .and_then(|id| session.doc().elements().get(id))
-                .filter(|e| {
-                    let store = session.doc().elements();
-                    !store.is_locked(e.id) && store.group_of(e.id).is_none()
-                })
-            {
-                match element.kind {
-                    ElementKind::Frame { .. } => {
-                        let id = element.id;
-                        session.selection_mut().set(vec![id]);
-                        self.rename_frame_requested = true;
-                    }
-                    ElementKind::Shape { .. } | ElementKind::Text { .. } => {
-                        self.begin_text(session, x, y)
-                    }
-                    _ => {}
-                }
-            }
+            self.handle_double_click(session, x, y);
         }
-        // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !focused {
             self.interrupt_gesture(session, primary_down);
         }
@@ -1283,6 +1280,9 @@ impl CanvasView {
         }
         if self.webpage.placement && !interrupted && top_layer_owns_pointer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        if toolbar.active == Tool::Vertices {
+            self.paint_vertices(&painter, origin, session);
         }
         if let Some(marquee) = &self.marquee {
             let rect = self.screen_rect(origin, marquee.rect());

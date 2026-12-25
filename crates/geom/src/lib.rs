@@ -17,7 +17,7 @@ mod transform;
 pub use enclosure::{MAX_ENCLOSURE_SEGMENTS, enclosing_face};
 pub use path::{Path, PathCommand, PathError};
 pub use point::{Point, Vec2};
-pub use polygon::polygon_contains;
+pub use polygon::{polygon_contains, polygon_edges, valid_polygon};
 pub use recognition::{MAX_STROKE_POINTS, OutlineFit, OutlineKind, recognize_outline};
 pub use rect::Rect;
 pub use segment::{Segment, SegmentIntersection};

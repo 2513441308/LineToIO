@@ -8,6 +8,7 @@ pub struct DocumentFragment {
     elements: Vec<Element>,
     pub(super) containers: Vec<(ElementId, ElementId)>,
     pub(super) groups: Vec<Vec<ElementId>>,
+    pub(super) outlines: Vec<(ElementId, Vec<lineto_geom::Point>)>,
 }
 
 impl std::ops::Deref for DocumentFragment {
@@ -23,7 +24,10 @@ impl Session {
     pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {
         let fragment = self.copy_fragment(ids)?;
         // The compatibility projection cannot preserve generic containment.
-        (fragment.containers.is_empty() && fragment.groups.is_empty()).then_some(fragment.elements)
+        (fragment.containers.is_empty()
+            && fragment.groups.is_empty()
+            && fragment.outlines.is_empty())
+        .then_some(fragment.elements)
     }
 
     pub fn copy_fragment(&self, ids: &[ElementId]) -> Option<DocumentFragment> {
@@ -63,6 +67,10 @@ impl Session {
         Some(DocumentFragment {
             elements: elements?,
             containers,
+            outlines: copied
+                .iter()
+                .filter_map(|&id| Some((id, store.outline_vertices(id)?.to_vec())))
+                .collect(),
             groups: copied
                 .iter()
                 .filter_map(|&id| {
@@ -80,6 +88,7 @@ pub(super) fn plan_paste_fragment(
     elements: &[Element],
     containers: &[(ElementId, ElementId)],
     groups: &[Vec<ElementId>],
+    outlines: &[(ElementId, Vec<lineto_geom::Point>)],
     layer: LayerId,
     dx: f64,
     dy: f64,
@@ -183,6 +192,10 @@ pub(super) fn plan_paste_fragment(
             .map(|id| remap.get(id).copied().ok_or("invalid_group"))
             .collect::<Result<Vec<_>, _>>()?;
         next.elements_mut().restore_group(members)?;
+    }
+    for (id, points) in outlines {
+        next.elements_mut()
+            .restore_outline(*remap.get(id).ok_or("invalid_outline")?, points.clone())?;
     }
     let store = next.elements();
     for id in &ids {

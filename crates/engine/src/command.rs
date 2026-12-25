@@ -30,6 +30,10 @@ pub enum Command {
     Group {
         ids: Vec<ElementId>,
     },
+    SetVertices {
+        id: ElementId,
+        points: Vec<Point>,
+    },
     FillRegion {
         point: Point,
         color: [u8; 4],
@@ -177,6 +181,7 @@ impl Command {
             Command::MoveToDocumentLayer { .. } => "move_to_document_layer",
             Command::SetContainer { .. } => "set_container",
             Command::Group { .. } => "group",
+            Command::SetVertices { .. } => "set_vertices",
             Command::FillRegion { .. } => "fill_region",
             Command::Ungroup { .. } => "ungroup",
             Command::PasteFragment { .. } => "paste_fragment",

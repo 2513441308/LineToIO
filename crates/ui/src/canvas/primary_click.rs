@@ -1,4 +1,5 @@
 use super::{CanvasView, Command, PlacementGesture, Point, Session, Tool, commit_gesture};
+use lineto_doc::ElementKind;
 
 impl CanvasView {
     pub(super) fn handle_primary_click(
@@ -40,8 +41,36 @@ impl CanvasView {
                     },
                 );
             }
-            Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
+            Tool::Connect
+            | Tool::Pen
+            | Tool::SmartPen
+            | Tool::Eraser
+            | Tool::Frame
+            | Tool::Vertices => {}
         }
         false
+    }
+
+    pub(super) fn handle_double_click(&mut self, session: &mut Session, x: f64, y: f64) {
+        if let Some(element) = self
+            .hit_test(session, x, y)
+            .and_then(|id| session.doc().elements().get(id))
+            .filter(|e| {
+                let store = session.doc().elements();
+                !store.is_locked(e.id) && store.group_of(e.id).is_none()
+            })
+        {
+            match element.kind {
+                ElementKind::Frame { .. } => {
+                    let id = element.id;
+                    session.selection_mut().set(vec![id]);
+                    self.rename_frame_requested = true;
+                }
+                ElementKind::Shape { .. } | ElementKind::Text { .. } => {
+                    self.begin_text(session, x, y)
+                }
+                _ => {}
+            }
+        }
     }
 }

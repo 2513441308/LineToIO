@@ -27,6 +27,7 @@ pub struct DashPattern {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeDisplay {
     pub bounds: Rect,
+    pub outline: Option<Vec<Point>>,
     pub style: Style,
     pub kind: lineto_doc::ShapeKind,
     pub text: String,
@@ -163,7 +164,10 @@ impl Scene {
                 .items
                 .iter()
                 .map(|i| match i {
-                    DisplayItem::Shape(s) => text(&s.text, &s.text_runs, &s.style),
+                    DisplayItem::Shape(s) => {
+                        text(&s.text, &s.text_runs, &s.style)
+                            + s.outline.as_ref().map_or(0, capacity)
+                    }
                     DisplayItem::Text {
                         text: content,
                         text_runs,
@@ -306,6 +310,7 @@ fn compile_item(doc: &Document, element: &Element) -> Option<(DisplayItem, Scene
             text_runs,
         } => DisplayItem::Shape(ShapeDisplay {
             bounds: *bounds,
+            outline: doc.elements().custom_outline(element.id),
             style: element.style.clone(),
             kind: *kind,
             text: text.clone(),
@@ -340,10 +345,9 @@ fn compile_item(doc: &Document, element: &Element) -> Option<(DisplayItem, Scene
         }
     };
     let geometry = match &item {
-        DisplayItem::Shape(shape) => SceneGeometry::Shape(shape_geometry(
-            shape.kind,
-            shape.bounds,
-            shape.corner_radius.into(),
+        DisplayItem::Shape(shape) => SceneGeometry::Shape(shape.outline.clone().map_or_else(
+            || shape_geometry(shape.kind, shape.bounds, shape.corner_radius.into()),
+            ShapeGeometry::Polygon,
         )),
         DisplayItem::Stroke { points, style, .. } => {
             SceneGeometry::Brush(BrushTrace::new(points, style))

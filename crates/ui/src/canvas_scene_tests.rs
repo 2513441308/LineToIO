@@ -1,6 +1,130 @@
 use super::*;
 
 #[test]
+fn vertex_edit_drag_add_delete_cancel_and_reload() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let target = add_shape(&mut session, ShapeKind::Rect, 410.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(id),
+        end: ArrowEndpoint::Bound(target),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    session.select(vec![id]);
+    let mut input =
+        |session: &mut Session, events| frame(&ctx, &mut view, session, Tool::Vertices, events);
+    let at = egui::pos2(240., 100.);
+    let moved = egui::pos2(270., 114.);
+    input(&mut session, vec![]);
+    let before = session.doc_version();
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(at), button(at, true)],
+    );
+    input(&mut session, vec![egui::Event::PointerMoved(moved)]);
+    assert_eq!(session.doc_version(), before, "拖动预览期间不修改正式文档");
+    input(&mut session, vec![button(moved, false)]);
+    let store = session.doc().elements();
+    let polygon = store.custom_outline(id).ok_or("missing vertices")?;
+    assert_eq!(polygon[1], Point::new(270., 114.));
+    assert!(matches!(store.get(arrow).map(|e| &e.kind),
+        Some(ElementKind::Arrow { start, end, .. }) if start.binding() == Some(id) && end.binding() == Some(target)));
+    let route = store
+        .arrow_route_for(
+            arrow,
+            ArrowEndpoint::Bound(id),
+            ArrowEndpoint::Bound(target),
+        )
+        .ok_or("missing route")?;
+    assert!(
+        lineto_geom::polygon_edges(&polygon).any(|edge| edge.distance_to_point(route[0]) < 1e-6)
+    );
+    let json = lineto_io::json::to_string(session.doc())?;
+    assert!(json.contains("\"version\": 10"));
+    let opened = lineto_io::json::from_str(&json)?;
+    assert_eq!(opened.elements().custom_outline(id), Some(polygon.clone()));
+    assert_eq!(
+        lineto_render::Scene::from_document(&opened)
+            .geometry()
+            .first(),
+        Some(&SceneGeometry::Shape(
+            lineto_render::ShapeGeometry::Polygon(polygon.clone())
+        ))
+    );
+
+    let midpoint = egui::pos2(185., 107.);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(midpoint), button(midpoint, true)],
+    );
+    input(&mut session, vec![button(midpoint, false)]);
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .outline_vertices(id)
+            .map(<[_]>::len),
+        Some(5)
+    );
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Secondary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    input(&mut session, vec![secondary(midpoint, true)]);
+    input(&mut session, vec![secondary(midpoint, false)]);
+    assert_eq!(
+        session.doc().elements().custom_outline(id),
+        Some(polygon.clone())
+    );
+
+    let cancelled = session.doc_version();
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(moved), button(moved, true)],
+    );
+    let invalid = egui::pos2(70., 180.);
+    input(
+        &mut session,
+        vec![
+            egui::Event::PointerMoved(invalid),
+            key_event(egui::Key::Escape),
+        ],
+    );
+    input(&mut session, vec![button(invalid, false)]);
+    assert_eq!(session.doc_version(), cancelled);
+    let rejected = session.execute(Command::SetVertices {
+        id,
+        points: vec![polygon[0], polygon[2], polygon[1], polygon[3]],
+    });
+    assert!(matches!(
+        rejected,
+        lineto_engine::CommandOutcome::Rejected { .. }
+    ));
+    assert!(matches!(
+        session.execute(Command::SetVertices {
+            id,
+            points: polygon[..2].to_vec()
+        }),
+        lineto_engine::CommandOutcome::Rejected { .. }
+    ));
+    session.undo();
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .outline_vertices(id)
+            .map(<[_]>::len),
+        Some(5)
+    );
+    Ok(())
+}
+
+#[test]
 fn fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries()
 -> Result<(), Box<dyn std::error::Error>> {
     let ctx = egui::Context::default();

@@ -11,6 +11,7 @@ mod batch;
 mod fill;
 mod fragment;
 mod stroke;
+mod structure_edit;
 mod translate;
 pub use fragment::DocumentFragment;
 use fragment::plan_paste_fragment;
@@ -512,6 +513,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             | Command::AddFrame { .. }
             | Command::AddImage { .. }
             | Command::AddStroke { .. }
+            | Command::FillRegion { .. }
             | Command::AddShape { .. }
             | Command::AddText { .. }
             | Command::Connect { .. }
@@ -522,44 +524,14 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
         require_write_layer(doc, LayerId::DEFAULT)?;
     }
     match command {
-        Command::SetDocumentSettings(settings) => {
-            let mut next = doc.clone();
-            match next.set_settings(*settings) {
-                Ok(true) => Ok(planned(next, SelectionChange::Keep, Vec::new())),
-                Ok(false) => Err("unchanged"),
-                Err(_) => Err("invalid_document_settings"),
-            }
-        }
-        Command::CreateDocumentLayer { name } => {
-            let mut next = doc.clone();
-            next.elements_mut().create_layer(name.clone())?;
-            Ok(planned(next, SelectionChange::Keep, Vec::new()))
-        }
-        Command::UpdateDocumentLayer(layer) => {
-            let mut next = doc.clone();
-            next.elements_mut().set_layer(layer.clone())?;
-            Ok(planned(next, SelectionChange::Keep, Vec::new()))
-        }
-        Command::ReorderDocumentLayer { id, to } => {
-            let mut next = doc.clone();
-            next.elements_mut().reorder_layer(*id, *to)?;
-            Ok(planned(next, SelectionChange::Keep, Vec::new()))
-        }
-        Command::RemoveDocumentLayer { id } => {
-            let mut next = doc.clone();
-            next.elements_mut().remove_layer(*id)?;
-            Ok(planned(next, SelectionChange::Keep, Vec::new()))
-        }
-        Command::MoveToDocumentLayer { ids, layer } => {
-            let mut next = doc.clone();
-            let changed = next.elements_mut().move_to_layer(ids, *layer)?;
-            Ok(planned(next, SelectionChange::Keep, changed))
-        }
-        Command::SetContainer { child, parent } => {
-            let mut next = doc.clone();
-            next.elements_mut().set_container(*child, *parent)?;
-            Ok(planned(next, SelectionChange::Keep, vec![*child]))
-        }
+        Command::SetDocumentSettings(_)
+        | Command::CreateDocumentLayer { .. }
+        | Command::UpdateDocumentLayer(_)
+        | Command::ReorderDocumentLayer { .. }
+        | Command::RemoveDocumentLayer { .. }
+        | Command::MoveToDocumentLayer { .. }
+        | Command::SetContainer { .. } => structure_edit::plan(doc, command),
+        Command::SetVertices { id, points } => stroke::plan_vertices(doc, *id, points),
         Command::FillRegion { point, color } => fill::plan(doc, *point, *color),
         Command::Group { ids } | Command::Ungroup { ids } => {
             let mut next = doc.clone();
@@ -582,6 +554,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 fragment,
                 &fragment.containers,
                 &fragment.groups,
+                &fragment.outlines,
                 *layer,
                 *dx,
                 *dy,
@@ -1123,7 +1096,7 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             Ok(result)
         }
         Command::Paste { elements, dx, dy } => {
-            plan_paste_fragment(doc, elements, &[], &[], LayerId::DEFAULT, *dx, *dy)
+            plan_paste_fragment(doc, elements, &[], &[], &[], LayerId::DEFAULT, *dx, *dy)
         }
     }
 }

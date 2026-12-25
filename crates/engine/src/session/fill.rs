@@ -1,5 +1,5 @@
-use lineto_doc::{BrushFill, BrushStyle, Document, Element, ElementKind, ShapeKind, Style};
-use lineto_geom::{MAX_ENCLOSURE_SEGMENTS, Point, Rect, Segment, enclosing_face};
+use lineto_doc::{BrushFill, BrushStyle, Document, Element, ElementKind, Style};
+use lineto_geom::{MAX_ENCLOSURE_SEGMENTS, Point, Segment, enclosing_face};
 
 use super::{PlannedCommand, SelectionChange, planned};
 
@@ -84,8 +84,8 @@ fn boundaries(doc: &Document) -> Result<Vec<Segment>, &'static str> {
                     }
                 }
             }
-            ElementKind::Shape { kind, bounds, .. } => {
-                if let Some(points) = polygon(*kind, *bounds) {
+            ElementKind::Shape { .. } => {
+                if let Some(points) = store.polygon_outline(element.id) {
                     for i in 0..points.len() {
                         push(points[i], points[(i + 1) % points.len()]);
                     }
@@ -98,29 +98,4 @@ fn boundaries(doc: &Document) -> Result<Vec<Segment>, &'static str> {
         }
     }
     Ok(segments)
-}
-
-fn polygon(kind: ShapeKind, bounds: Rect) -> Option<[Point; 4]> {
-    let Rect {
-        min_x,
-        min_y,
-        max_x,
-        max_y,
-    } = bounds;
-    let center = bounds.center();
-    match kind {
-        ShapeKind::Rect => Some([
-            Point::new(min_x, min_y),
-            Point::new(max_x, min_y),
-            Point::new(max_x, max_y),
-            Point::new(min_x, max_y),
-        ]),
-        ShapeKind::Diamond => Some([
-            Point::new(center.x, min_y),
-            Point::new(max_x, center.y),
-            Point::new(center.x, max_y),
-            Point::new(min_x, center.y),
-        ]),
-        _ => None,
-    }
 }

@@ -20,6 +20,7 @@ pub enum Tool {
     Eraser,
     Frame,
     Fill,
+    Vertices,
 }
 
 impl Tool {
@@ -35,7 +36,7 @@ impl Tool {
             Self::Text => keys.text,
             Self::Pen | Self::SmartPen => keys.ink_keys()[0],
             Self::Eraser => keys.ink_keys()[1],
-            Self::Frame | Self::Fill => return None,
+            Self::Frame | Self::Fill | Self::Vertices => return None,
         };
         egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
     }
@@ -56,6 +57,7 @@ impl Tool {
             Tool::Eraser => "eraser",
             Tool::Frame => "frame",
             Tool::Fill => "fill",
+            Tool::Vertices => "vertices",
         }
     }
 
@@ -242,7 +244,7 @@ impl ToolStyles {
             Tool::Text => self.text.clone(),
             Tool::Pen => self.pen.clone(),
             Tool::Fill => self.fill.clone(),
-            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame | Tool::Vertices => {
                 lineto_doc::Style::default()
             }
         }
@@ -254,7 +256,7 @@ impl ToolStyles {
             Tool::Text => self.text = style,
             Tool::Pen => self.pen = style,
             Tool::Fill => self.fill = style,
-            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame | Tool::Vertices => {}
         }
     }
 }

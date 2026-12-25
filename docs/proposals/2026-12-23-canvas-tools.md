@@ -140,4 +140,6 @@ SP1 已接入 `geom` 轮廓匹配、`engine` 手势和 `ui` 样式取值。`carg
 
 SP2 已接入命令查找和快捷键。框选后用 `Ctrl+G` 编组，`Ctrl+Shift+G` 解组。再次编组会合成一个组。`cargo test -p lineto-engine -p lineto-io -p lineto-ui canvas_group` 对应框选、整体拖动与撤销、连线绑定、锁定与图层规则、复制、删除清理和 v10 保存往返。已有图层或容器关系的文档仍受当前本地文件格式的保存限制。
 
-SP3 已接入主菜单和命令查找的「区域填色」。在属性卡选择颜色后，点封闭区域生成独立可选的闭合笔迹，沿用笔迹的保存和样式编辑。首版以可见笔迹、连线、矩形和菱形作为边界，支持共用边。分离内环需要可保存多轮廓的对象，首版会拒绝这类区域。`cargo test -p lineto-ui fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries` 覆盖开放缺口、共用边、缩放、撤销和文件内容往返。SP4–SP5 待落地。
+SP3 已接入主菜单和命令查找的「区域填色」。在属性卡选择颜色后，点封闭区域生成独立可选的闭合笔迹，沿用笔迹的保存和样式编辑。首版以可见笔迹、连线、矩形和菱形作为边界，支持共用边。分离内环需要可保存多轮廓的对象，首版会拒绝这类区域。`cargo test -p lineto-ui fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries` 覆盖开放缺口、共用边、缩放、撤销和文件内容往返。
+
+SP4 已接入命令查找的「编辑顶点」。选择矩形、菱形或简单闭合笔迹后进入，拖顶点松手提交，点边加点，右键顶点删点。至少保留三个顶点，拒绝自交；Esc 中断拖动。自定义形状轮廓按边界框相对坐标写入 v10，渲染、点击、框选、连线和复制均读取它。`cargo test -p lineto-ui vertex_edit_drag_add_delete_cancel_and_reload` 覆盖上述交互、连线定位、撤销和重新打开。SP5 待落地。

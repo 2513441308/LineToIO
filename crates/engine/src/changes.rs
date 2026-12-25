@@ -240,6 +240,19 @@ impl ChangeSet {
                 }
             }
         }
+        let outlined: BTreeSet<_> = old
+            .outlines()
+            .chain(new.outlines())
+            .map(|(id, _)| id)
+            .collect();
+        for id in outlined {
+            if old.outline_vertices(id) != new.outline_vertices(id) {
+                relations.insert(id);
+                invalidated.insert(id);
+                invalidated.extend(old.arrows_bound_to(id));
+                invalidated.extend(new.arrows_bound_to(id));
+            }
+        }
         let children: BTreeSet<_> = old
             .container_links()
             .chain(new.container_links())

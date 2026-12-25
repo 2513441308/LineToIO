@@ -292,7 +292,7 @@ fn paint_highlighter(painter: &Painter, path: &[(Pos2, f32, f32)], width: f32, i
 
 // 在水平扫描线中成对连接交点，凹形和自交轮廓同样适用。
 // 斜线模式沿旋转后的坐标扫描，每条线自然裁剪在轮廓内。
-fn paint_fill(
+pub(crate) fn paint_fill(
     painter: &Painter,
     points: impl Iterator<Item = Pos2>,
     fill: BrushFill,

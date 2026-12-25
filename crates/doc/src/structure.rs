@@ -47,8 +47,9 @@ impl ParentRelation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Structure {
+    pub(crate) outlines: BTreeMap<ElementId, Arc<[lineto_geom::Point]>>,
     groups: groups::Groups,
     layers: Vec<DocumentLayer>,
     next_layer: u64,
@@ -60,6 +61,7 @@ pub(crate) struct Structure {
 impl Default for Structure {
     fn default() -> Self {
         Self {
+            outlines: BTreeMap::new(),
             groups: groups::Groups::default(),
             layers: vec![DocumentLayer::default_layer()],
             next_layer: 1,
@@ -87,6 +89,7 @@ impl Structure {
     }
 
     pub(crate) fn forget(&mut self, id: ElementId) {
+        self.outlines.remove(&id);
         self.groups.forget(id);
         self.membership.remove(&id);
         self.link(id, None);

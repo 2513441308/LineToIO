@@ -95,6 +95,7 @@ pub(crate) enum Icon {
     Lock(bool),
     Group(bool),
     Fill,
+    Vertices,
     Delete,
     File,
     Open,
@@ -118,6 +119,7 @@ impl Icon {
         };
         match self {
             Self::Fill => paint_fill(p, c, s),
+            Self::Vertices => paint_vertices_icon(p, c, s),
             Self::Group(joined) => paint_group(p, c, s, joined),
             Self::Pen => {
                 path(&[
@@ -249,10 +251,7 @@ impl Icon {
                 }
             }
             Self::Font | Self::Text => paint_text(p, c, s, 0.75),
-            Self::Close => {
-                line((-4.0, -4.0), (4.0, 4.0));
-                line((-4.0, 4.0), (4.0, -4.0));
-            }
+            Self::Close => paint_close(p, c, s),
             Self::Select => paint_cursor(p, c, s, 0.75),
             Self::Shape(kind) => crate::shape_paint::paint_icon(p, kind, c, color),
             Self::Arrow => {
@@ -389,4 +388,21 @@ fn paint_history(p: &egui::Painter, c: Pos2, s: Stroke, undo: bool) {
         vec![point(-2.5, -5.5), point(-6.5, -1.5), point(-2.5, 2.5)],
         s,
     ));
+}
+
+fn paint_vertices_icon(p: &egui::Painter, c: Pos2, s: Stroke) {
+    let points = [
+        c + Vec2::new(-7., 6.),
+        c + Vec2::new(-4., -6.),
+        c + Vec2::new(7., 1.),
+    ];
+    p.add(egui::Shape::closed_line(points.to_vec(), s));
+    for point in points {
+        p.circle_filled(point, 2.25, s.color);
+    }
+}
+
+fn paint_close(p: &egui::Painter, c: Pos2, s: Stroke) {
+    p.line_segment([c + Vec2::new(-4., -4.), c + Vec2::new(4., 4.)], s);
+    p.line_segment([c + Vec2::new(-4., 4.), c + Vec2::new(4., -4.)], s);
 }
