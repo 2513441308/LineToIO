@@ -1,53 +1,115 @@
-# LineToIO
+<p align="center">
+  <img src="assets/icon.png" width="104" height="104" alt="LineToIO 盘龙环图标">
+</p>
 
-轻量、本地优先的流程图编辑器。Rust + 原生桌面，离线可用，单文件保存。
+<h1 align="center">LineToIO</h1>
 
-## 当前状态
+<p align="center"><strong>在本地绘制流程图，用一个文件保存整张画布。</strong></p>
 
-阶段 0 技术验证：已有桌面画布、形状放置、选择移动、连线、缩放和平移。已增加透明默认/可选填充、独立颜色、八点拉伸、独立及形状多行文字、真实轮廓连线预览与撤销重做快捷键。保存/打开尚未实现；真实 IME 和桌面交互的证据边界见[绘图增量记录](docs/changes/2026-12-18-drawing-v1.md)。
+<p align="center">
+  <img src="assets/readme/badges.png" width="388" alt="Windows x64 · Rust 1.95+ · MIT 或 Apache-2.0">
+</p>
 
-- UI 规范：[统一样式与渐进字体](docs/proposals/2026-12-18-ui-consistency.md)。首屏仅加载必要中文字体，其他候选在悬停/选择时按需后台读取。
-- 技术路线：egui 优先（见 `docs/proposals/2026-12-16-initial-vision.md`）
-- 目标平台：Windows 优先，保留跨平台能力
-- 非目标：云同步、多人协作、AI 生成
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#常用快捷键">常用快捷键</a> ·
+  <a href="docs/API.md">命令行 API</a> ·
+  <a href="docs/MCP.md">MCP 接入</a> ·
+  <a href="#参与开发">参与开发</a>
+</p>
 
-## 目录结构
+LineToIO 是一款用 Rust 和 egui 构建的 Windows 桌面流程图编辑器。你可以离线梳理业务流程、设计程序分支，或把操作步骤画成团队文档。将原图保存为 `.lto`，下次打开可以继续编辑。分享时可导出 PNG 图片或能无损缩放的 SVG 矢量图。
 
-Workspace 多 crate，分层参照 [CADCraft](refs/rust/cadcraft)。**只有 `lineto-ui` 认识 egui**，其余 crate 可在无窗口环境下测试。
+![LineToIO 编辑器中的材料审批流程图，顶部是绘图工具栏，左侧显示所选“审核材料”节点的描边、填充、圆角和图层设置](assets/readme/editor.png)
 
+## 主要功能
+
+- **绘制流程**　用起止框标记入口和出口，用圆角矩形表示步骤，用菱形表示判断。双击形状即可编辑多行文字。
+- **调整布局**　将箭头两端绑定到形状，移动节点时连线会跟随。框选多个对象后可组合、移动或调整前后顺序。
+- **标注重点**　用画笔在画布上批注，通过属性面板调整描边、填充和文字样式。常用工具可以在设置中重新排列。
+- **保存与分享**　保留可编辑的本地文件，在导出预览中检查图像，再生成适合演示或插入文档的副本。
+- **自动化绘图**　用命令行批量读取、修改和导出图纸，也可以通过 MCP 让 AI 客户端调用本地绘图工具。
+
+## 快速开始
+
+### 使用 Windows 便携包
+
+如果已有便携包，将整个目录解压到本地，双击 `LineToIO.exe`。移动程序时一起复制 `fonts/` 和随包运行库。使用网页预览功能还需要安装 Microsoft Edge WebView2 Runtime。
+
+### 从源码启动
+
+在 Windows x64 上安装 Git、Rust 1.95 或更高版本（MSVC 工具链），以及 Visual Studio Build Tools 的「使用 C++ 的桌面开发」组件。打开 PowerShell，进入包含 `Cargo.toml` 的仓库根目录。
+
+```powershell
+cargo build --locked -p lineto
+.\target\debug\lineto.exe
 ```
-├── crates/
-│   ├── geom/       几何基础：点、矩形、线段、距离
-│   ├── doc/        文档模型：元素、存储、ID 分配（不认识 UI）
-│   ├── render/     显示列表：文档 → 与后端无关的绘制指令
-│   ├── io/         文件读写与导出：JSON、PNG、SVG
-│   ├── engine/     编辑引擎：命令、选择、快照式撤销
-│   └── ui/         egui 前端：画布视图、工具栏
-├── apps/
-│   └── lineto/     桌面程序入口，装配各层
-├── assets/         图标、模板、示例文件
-├── refs/           参考项目源码（只读，不入库）
-├── docs/           proposals / changes / issues / data
-├── scripts/        开发辅助脚本
-├── project-development/  项目流程规范（见 AGENTS.md）
-└── AGENTS.md       协作规则入口
-```
 
-依赖方向单向：`geom ← doc ← render ← engine ← ui ← apps`。
-`bash scripts/check-layers.sh` 会检查这条规则，以及"只有 ui 能用 egui"的约定。
+首次构建需要下载依赖，构建脚本会自动将随包字体复制到程序旁的 `fonts/` 目录。
 
-## 开发
+### 画出截图中的审批流程
 
-需要 Rust 1.95+（Windows 使用 MSVC 工具链）和 Python 3.12+（流程脚本）。
+1. 右键单击顶部的矩形工具，选择起止框，在画布上拖出第一个节点。双击它，输入「提交申请」，按 `Ctrl + Enter` 完成。
+2. 在下方放置圆角矩形「审核材料」和菱形「材料齐全？」，再在菱形左右放置「补充材料」和「进入审批」。
+3. 选择箭头工具，从一个形状拖到另一个形状。将「补充材料」连回「审核材料」，在审批分支下方接上「通知申请人」和「归档」。
+4. 用文字工具在两条分支旁标注「否」和「是」。选中节点，在左侧面板调整填充和描边颜色。
+5. 按 `Ctrl + S` 保存为 `.lto`。要把流程图放进文档，打开左上角主菜单，选择「导出图像」。
+
+## 常用快捷键
+
+| 操作 | 默认按键 |
+| --- | --- |
+| 选择 / 箭头 / 文字 | `V` / `A` / `T` |
+| 矩形 / 圆形 / 多边形 | `R` / `O` / `D` |
+| 画笔 / 橡皮 | `P` / `E` |
+| 缩放 / 平移画布 | 滚轮 / 按住中键拖动或按住空格拖动 |
+| 文字换行 / 完成编辑 | `Enter` / `Ctrl + Enter` |
+| 组合 / 取消组合 | `Ctrl + G` / `Ctrl + Shift + G` |
+| 撤销 / 重做 | `Ctrl + Z` / `Ctrl + Shift + Z` |
+| 新建 / 打开 / 保存 | `Ctrl + N` / `Ctrl + O` / `Ctrl + S` |
+| 另存为 | `Ctrl + Shift + S` |
+| 查找命令 | `Ctrl + K` |
+
+## 命令行与 AI 接入
+
+便携包中的 `lineto-cli.exe` 可以独立操作磁盘上的图纸。若要操作正在编辑的画布，需要先为指定的桌面窗口开启联动。通过联动完成的编辑可以在窗口中撤销。
+
+| 需求 | 使用指南 |
+| --- | --- |
+| 用脚本读取对象、批量修改图纸或生成 PNG / SVG | [命令行 API](docs/API.md) |
+| 在 AI 客户端中配置本地服务、查看画布和另存副本 | [MCP 接入指南](docs/MCP.md) |
+
+## 参与开发
+
+源码按职责组织。桌面入口位于 [apps/lineto](apps/lineto)，界面和绘图交互位于 [crates/ui](crates/ui)。[编辑引擎](crates/engine)管理命令、选择和撤销历史，[文档模型](crates/doc)描述图形与连接关系，[文件模块](crates/io)负责读写和导出。
+
+构建和打包脚本在仓库根目录的 Git Bash 中运行。项目检查脚本需要 Python 3.12 或更高版本。
 
 ```bash
-bash scripts/check-all.sh                # 门禁：格式化、必要测试、分层、docs、流程文档（--full 全量）
-cargo check                              # 编译检查
-bash scripts/check-env.sh                # 环境自检
-python scripts/check-docs.py             # docs 链接、命名、README、索引检查
+bash scripts/build.sh release     # 构建发布版
+bash scripts/package.sh release   # 在 exports/ 下生成独立便携目录
+bash scripts/check-all.sh         # 检查格式、受影响的包、模块分层和文档
 ```
 
-### Git 提交和推送菜单
+[项目文档](docs/README.md) · [界面规范](docs/proposals/2026-12-18-ui-consistency.md) · [协作约定](AGENTS.md)
+
+<details>
+<summary>环境检查与桌面启动诊断</summary>
+
+```bash
+bash scripts/check-env.sh
+python scripts/check-docs.py
+python -I scripts/run-desktop.py
+python -I scripts/run-desktop.py --release
+python -I scripts/run-desktop-tests.py
+```
+
+启动诊断记录程序路径、文件摘要、进程编号、日志和窗口响应状态。`ready` 表示本次启动的进程已有可响应的窗口。诊断结束后，仍在运行的窗口需要手动关闭。
+
+</details>
+
+<details>
+<summary>Git 提交和推送菜单</summary>
 
 在仓库根目录打开 Git Bash（Windows），使用 Bash 4.4 或更新版本运行。启动时不用传参数。
 
@@ -66,41 +128,10 @@ bash scripts/git-menu.sh
 
 命令和结果会分色显示。脚本操作自身所在的仓库，启动时会显示工作区和分支。脚本沿用已安装的 Git 钩子，选择「提交」时达到项目自动同步条件也可能推送。
 
-### 编译和打包
+</details>
 
-在 Git Bash 中运行 `bash scripts/build.sh` 或 `bash scripts/package.sh`，用 **↑ / ↓** 或数字选择 Debug / Release，按 **Enter** 开始，按 **0 / Esc** 退出。编译菜单默认选中 Debug，打包菜单默认选中 Release。也可以直接指定模式：
-
-```bash
-bash scripts/build.sh debug      # 编译调试版
-bash scripts/build.sh release    # 编译发布版
-bash scripts/package.sh release  # 编译并打包发布版，也可指定 debug
-```
-
-打包会在 `exports/` 下新建一个独立目录，包含 `LineToIO.exe`、`fonts/` 和 Visual C++ 运行库。双击 `LineToIO.exe` 启动，复制时请带上整个目录。网页预览功能需要目标电脑有 WebView2 Runtime。
-
-## 启动和操作
-
-字体选择器提供 9 个随包开源字族，另列出本机已安装的微软雅黑、宋体、黑体、楷体和 Arial；没有系统字体仍可使用随包字库。构建会把[字库和许可](assets/fonts/README.md)复制到可执行文件旁的 `fonts/`（约 68.2 MiB）。分发或移动程序时，请保留这个目录。
-
-```bash
-cargo build --locked -p lineto
-python -I scripts/run-desktop.py          # 诊断启动：路径、摘要、PID、日志、响应窗口
-python -I scripts/run-desktop.py --release # 先构建 release，再选择它
-python -I scripts/run-desktop-tests.py    # 隔离诊断回归
-```
-
-诊断启动不激活窗口，不关闭已有窗口；日志和 JSON 报告在系统临时目录。`ready` 只说明本次 PID 有响应窗口，不代表功能或输入法验收通过；`not_ready` 的存活进程也不会被脚本杀掉。
-
-- 顶部选择形状后按下拖动决定尺寸（支持反方向），单击也可放置默认尺寸，完成后自动回到选择工具；V 选择、拖动移动，八个控制点改变尺寸，Escape 取消当前拉伸。
-- 形状卡片只包含描边和填充，箭头卡片只包含连线外观。原位编辑时显示独立的文字设置卡片。设好后单击画布空白处即可提交，已有对象的修改可一步撤销。
-- 字体位于属性面板；点击当前字体展开可滚动的候选，原位编辑时仍可用。左上主菜单提供命令查找、视图侧向子菜单与独立操作说明，不充当侧栏开关。
-- T 文字工具可点击空白处新建文字，或点击形状就地编辑。用选择工具双击图形或文字也可进入编辑。Enter 换行，单击画布空白处或按 Ctrl+Enter 提交，文字和样式一起记为一步撤销。
-- 选箭头工具后在空白处拖动可画独立箭头；从形状起笔或拖到形状可绑定对应端点。放开选中箭头，拖线身移动自由端，拖端点圆手柄可调整或重新绑定；Escape 取消草稿。
-- 左下缩放组旁为撤销/重做图标，无历史时置灰；Ctrl+Z 撤销，Ctrl+Shift+Z 或 Ctrl+Y 重做，Delete 删除；编辑文字时不转发这些画布操作。
-- Ctrl+K 或主菜单“命令查找”打开搜索：输入中文名称或英文关键词，↑/↓ 选择，Enter 执行，Escape 关闭；组字期间不执行命令，编辑文字时禁止切工具及改画布历史。
-- 滚轮缩放，中键或空格+左键平移。当前不保存绘图，关闭窗口会丢失该窗口的图。
-
-## 参考项目
+<details>
+<summary>设计参考与本地源码索引</summary>
 
 `refs/` 下是浅克隆的参考项目，用于翻阅实现。**只借鉴思路，不复制代码**；确需复用的先核对许可证。
 
@@ -133,14 +164,8 @@ python -I scripts/run-desktop-tests.py    # 隔离诊断回归
 bash scripts/clone-refs.sh
 ```
 
-## 文档
-
-- 产品设想与选型：[docs/proposals/2026-12-16-initial-vision.md](docs/proposals/2026-12-16-initial-vision.md)
-- 文档规范：[docs/README.md](docs/README.md)
-- 协作规则：[AGENTS.md](AGENTS.md)
+</details>
 
 ## 许可
 
-LineToIO 项目代码采用 `MIT OR Apache-2.0` 双许可。使用者可在 MIT 和 Apache License 2.0 中任选一种。
-
-来自 project-workflow-skills 的流程文档按原有的 [MIT 许可](LICENSE.project-workflow-skills) 授权。
+项目代码采用 `MIT OR Apache-2.0` 双许可，可任选其一。随包字体的授权信息见[字体与许可清单](assets/fonts/README.md)。来自 project-workflow-skills 的流程文档沿用 [MIT 许可](LICENSE.project-workflow-skills)。
