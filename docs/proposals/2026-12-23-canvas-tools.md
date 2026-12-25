@@ -142,4 +142,6 @@ SP2 已接入命令查找和快捷键。框选后用 `Ctrl+G` 编组，`Ctrl+Shi
 
 SP3 已接入主菜单和命令查找的「区域填色」。在属性卡选择颜色后，点封闭区域生成独立可选的闭合笔迹，沿用笔迹的保存和样式编辑。首版以可见笔迹、连线、矩形和菱形作为边界，支持共用边。分离内环需要可保存多轮廓的对象，首版会拒绝这类区域。`cargo test -p lineto-ui fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries` 覆盖开放缺口、共用边、缩放、撤销和文件内容往返。
 
-SP4 已接入命令查找的「编辑顶点」。选择矩形、菱形或简单闭合笔迹后进入，拖顶点松手提交，点边加点，右键顶点删点。至少保留三个顶点，拒绝自交；Esc 中断拖动。自定义形状轮廓按边界框相对坐标写入 v10，渲染、点击、框选、连线和复制均读取它。`cargo test -p lineto-ui vertex_edit_drag_add_delete_cancel_and_reload` 覆盖上述交互、连线定位、撤销和重新打开。SP5 待落地。
+SP4 已接入命令查找的「编辑顶点」。选择矩形、菱形或简单闭合笔迹后进入，拖顶点松手提交，点边加点，右键顶点删点。至少保留三个顶点，拒绝自交；Esc 中断拖动。自定义形状轮廓按边界框相对坐标写入 v10，渲染、点击、框选、连线和复制均读取它。`cargo test -p lineto-ui vertex_edit_drag_add_delete_cancel_and_reload` 覆盖上述交互、连线定位、撤销和重新打开。
+
+SP5 已接入主菜单和命令查找。选中对象后用「保存为块」命名，块存放在本机设置目录旁的 `blocks` 目录。用「块库」点名称即可插入到画布视口中心。插入时分配新编号，保留组、图片、自定义轮廓和块内的连线与容器关系。原来连到选区外的端点会保留当时的位置。`cargo test -p lineto-ui canvas_block_library_saves_and_inserts_editable_objects` 从主菜单验证保存、同名提示、新应用实例插入、继续编辑和一次撤销。含形状容器关系的整张画布仍受普通画布文件格式的保存限制。Windows 原生鼠标与手绘样本待补验。

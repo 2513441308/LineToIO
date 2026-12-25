@@ -70,10 +70,15 @@ impl From<std::io::Error> for Error {
 
 /// 把文档写成 JSON 文本。
 pub fn to_string(doc: &Document) -> Result<String, Error> {
+    encode(doc, false)
+}
+
+pub(crate) fn encode(doc: &Document, block: bool) -> Result<String, Error> {
     if doc.settings() != lineto_doc::DocumentSettings::default() {
         return Err(Error::UnsupportedDocumentSettings);
     }
-    if doc.elements().has_extended_structure() {
+    if doc.elements().has_extended_structure() && !(block && groups::block_structure_supported(doc))
+    {
         return Err(Error::UnsupportedDocumentStructure);
     }
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
@@ -553,7 +558,7 @@ fn arrow_head_name(head: ArrowHead) -> &'static str {
 
 /// 从 JSON 文本读入文档。
 pub fn from_str(text: &str) -> Result<Document, Error> {
-    decode(text).map_err(|failure| failure.error)
+    decode(text, false).map_err(|failure| failure.error)
 }
 
 /// 解码失败时的固定类别。日志只记类别，不记原始错误串（可能带字段值）。
@@ -566,18 +571,6 @@ pub enum FailureKind {
     Arrow,
 }
 
-impl FailureKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            FailureKind::Syntax => "syntax",
-            FailureKind::Version => "unsupported_version",
-            FailureKind::Structure => "structure",
-            FailureKind::Element => "element",
-            FailureKind::Arrow => "arrow",
-        }
-    }
-}
-
 /// 解码失败：保留原始错误给界面提示，同时携带可安全记录的固定类别。
 #[derive(Debug)]
 pub struct DecodeFailure {
@@ -585,7 +578,7 @@ pub struct DecodeFailure {
     pub kind: FailureKind,
 }
 
-pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
+pub(crate) fn decode(text: &str, block: bool) -> Result<Document, DecodeFailure> {
     let fail = |kind: FailureKind, error: Error| DecodeFailure { error, kind };
     let mut parser = Parser::new(text);
     let value = parser
@@ -644,6 +637,8 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
             invalid("画框成员不存在、重复或包含画框"),
         ));
     }
+    groups::read(root, version, &mut doc, block)
+        .map_err(|error| fail(FailureKind::Structure, error))?;
     for element in doc.elements().iter() {
         if let ElementKind::Arrow { start, end, .. } = element.kind {
             for endpoint in [start, end] {
@@ -662,7 +657,6 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
             }
         }
     }
-    groups::read(root, version, &mut doc).map_err(|error| fail(FailureKind::Structure, error))?;
     Ok(doc)
 }
 

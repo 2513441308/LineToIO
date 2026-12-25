@@ -18,6 +18,7 @@ pub use lineto_doc::Document;
 
 /// 当前文件格式版本。读入时拒绝更高版本并提示升级程序。
 pub const FORMAT_VERSION: u32 = 10;
+pub mod blocks;
 pub mod export;
 pub mod raster;
 
@@ -63,7 +64,7 @@ fn open_logged(path: &Path) -> Result<Document, json::Error> {
             )));
         }
     };
-    match json::decode(&text) {
+    match json::decode(&text, false) {
         Ok(doc) => Ok(doc),
         Err(failure) => {
             tracing::event!(
@@ -75,6 +76,18 @@ fn open_logged(path: &Path) -> Result<Document, json::Error> {
                 reason = failure.kind.label()
             );
             Err(failure.error)
+        }
+    }
+}
+
+impl json::FailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Syntax => "syntax",
+            Self::Version => "unsupported_version",
+            Self::Structure => "structure",
+            Self::Element => "element",
+            Self::Arrow => "arrow",
         }
     }
 }

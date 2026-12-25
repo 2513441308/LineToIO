@@ -18,7 +18,57 @@ impl std::ops::Deref for DocumentFragment {
     }
 }
 
+impl DocumentFragment {
+    /// Make a standalone snapshot with only relationships inside this fragment.
+    fn into_document(self) -> Result<Document, &'static str> {
+        let mut doc = Document::new();
+        let ids: Vec<_> = self.elements.iter().map(|element| element.id).collect();
+        let included: HashSet<_> = ids.iter().copied().collect();
+        for mut element in self.elements {
+            if let ElementKind::Frame { members, .. } = &mut element.kind {
+                members.retain(|id| included.contains(id));
+            }
+            doc.reserve_ids_above(element.id);
+            doc.add(element);
+        }
+        let store = doc.elements_mut();
+        store.restore_fragment_structure(&ids, &self.containers, LayerId::DEFAULT)?;
+        for group in self.groups {
+            store.restore_group(group)?;
+        }
+        for (id, points) in self.outlines {
+            store.restore_outline(id, points)?;
+        }
+        Ok(doc)
+    }
+
+    /// Read the complete contents of a standalone fragment in drawing order.
+    pub fn from_document(doc: &Document) -> Self {
+        let store = doc.elements();
+        Self {
+            elements: store.iter().cloned().collect(),
+            containers: store.container_links().collect(),
+            groups: store.groups().map(<[_]>::to_vec).collect(),
+            outlines: store
+                .outlines()
+                .map(|(id, points)| (id, points.to_vec()))
+                .collect(),
+        }
+    }
+}
+
 impl Session {
+    pub fn copy_block(&self) -> Result<Document, &'static str> {
+        let mut fragment = self
+            .copy_fragment(self.selection().ids())
+            .ok_or("invalid_selection")?;
+        let store = self.doc.elements();
+        fragment
+            .elements
+            .sort_by_key(|element| store.position(element.id));
+        fragment.into_document()
+    }
+
     /// 在源文档中把选区外的绑定转成复制当时的可见坐标。
     /// 无法确定可见坐标时保留原剪贴板，由界面提示。
     pub fn copy_elements(&self, ids: &[ElementId]) -> Option<Vec<Element>> {

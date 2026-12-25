@@ -575,9 +575,9 @@ impl LineToIoApp {
                 });
             });
         if let Some(response) = response
-            && let Some(action) = self
-                .main_menu
-                .show(&response, self.canvas.text_editor.is_open())
+            && let Some(action) =
+                self.main_menu
+                    .show(&response, &self.session, self.canvas.text_editor.is_open())
         {
             self.execute_action(ctx, action);
         }
@@ -648,6 +648,10 @@ impl LineToIoApp {
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
             Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
+            Action::SaveBlock | Action::BlockLibrary => {
+                self.dialogs
+                    .open_blocks(ctx, &self.session, action == Action::SaveBlock);
+            }
             Action::ImportMermaid => self.dialogs.open(ctx, Dialog::ImportMermaid, return_focus),
             Action::EmbedWebpage => {
                 self.toolbar.active = Tool::Select;
@@ -1456,26 +1460,7 @@ impl LineToIoApp {
             self.notify(ctx.input(|i| i.time), "已导出图像副本");
             ctx.request_repaint();
         }
-        if let Some((id, name)) = self.dialogs.take_frame_rename() {
-            self.session
-                .execute(lineto_engine::Command::RenameFrame { id, name });
-            ctx.request_repaint();
-        }
-        if let Some(doc) = self.dialogs.take_mermaid_import()
-            && let Some(bounds) = doc.elements().bounds()
-        {
-            let center = self.canvas.viewport_center();
-            let outcome = self.session.execute(lineto_engine::Command::Paste {
-                elements: doc.elements().iter().cloned().collect(),
-                dx: center.x - bounds.center().x,
-                dy: center.y - bounds.center().y,
-            });
-            if let lineto_engine::CommandOutcome::Rejected { reason } = outcome {
-                self.notify(ctx.input(|i| i.time), format!("无法导入流程图：{reason}"));
-            }
-            self.toolbar.active = Tool::Select;
-            ctx.request_repaint();
-        }
+        self.apply_dialog_results(&ctx);
         self.open_webpage_external(&ctx);
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);

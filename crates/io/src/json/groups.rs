@@ -1,16 +1,24 @@
 use std::fmt::Write;
 
 use super::{Error, Object, Value, invalid, write_f64};
-use lineto_doc::{Document, ElementId};
+use lineto_doc::{Document, ElementId, LayerId};
 use lineto_geom::Point;
 
 pub(super) fn needs_v10(doc: &Document) -> bool {
-    doc.elements().groups().next().is_some() || doc.elements().outlines().next().is_some()
+    doc.elements().groups().next().is_some()
+        || doc.elements().outlines().next().is_some()
+        || doc.elements().container_links().next().is_some()
+}
+
+pub(super) fn block_structure_supported(doc: &Document) -> bool {
+    doc.elements().layers() == Document::new().elements().layers()
+        && doc.elements().layer_assignments().next().is_none()
 }
 
 pub(super) fn write(out: &mut String, doc: &Document) -> Result<(), Error> {
     write_outlines(out, doc)?;
     write_groups(out, doc);
+    write_containers(out, doc);
     Ok(())
 }
 
@@ -36,9 +44,57 @@ fn write_groups(out: &mut String, doc: &Document) {
     out.push(']');
 }
 
-pub(super) fn read(root: &Object, version: u32, doc: &mut Document) -> Result<(), Error> {
+pub(super) fn read(
+    root: &Object,
+    version: u32,
+    doc: &mut Document,
+    block: bool,
+) -> Result<(), Error> {
     read_outlines(root.get("outlines"), version, doc)?;
-    read_groups(root.get("groups"), version, doc)
+    read_groups(root.get("groups"), version, doc)?;
+    if let Some(containers) = root.get("block_containers") {
+        if version < 10 || !block {
+            return Err(invalid("此容器关系只能从 v10 块库读取"));
+        }
+        read_containers(containers, doc)?;
+    }
+    Ok(())
+}
+
+fn write_containers(out: &mut String, doc: &Document) {
+    let mut links = doc.elements().container_links().peekable();
+    if links.peek().is_none() {
+        return;
+    }
+    out.push_str(",\n  \"block_containers\": [");
+    for (index, (child, parent)) in links.enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "[{},{}]", child.0, parent.0);
+    }
+    out.push(']');
+}
+
+fn read_containers(value: &Value, doc: &mut Document) -> Result<(), Error> {
+    let invalid_container = || invalid("块容器关系无效");
+    let links = value.as_array().ok_or_else(invalid_container)?;
+    let links: Vec<_> = links
+        .iter()
+        .map(|link| {
+            if let Some(pair) = link.as_array()
+                && let [child, parent] = pair.as_slice()
+                && let (Some(child), Some(parent)) = (unsigned(child), unsigned(parent))
+            {
+                return Ok((ElementId(child), ElementId(parent)));
+            }
+            Err(invalid_container())
+        })
+        .collect::<Result<_, _>>()?;
+    let ids: Vec<_> = doc.elements().iter().map(|element| element.id).collect();
+    doc.elements_mut()
+        .restore_fragment_structure(&ids, &links, LayerId::DEFAULT)
+        .map_err(|_| invalid_container())
 }
 
 fn read_groups(value: Option<&Value>, version: u32, doc: &mut Document) -> Result<(), Error> {

@@ -113,7 +113,7 @@ impl Action {
                         .elements()
                         .can_ungroup(session.selection().ids())
             }
-            Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
+            Self::ToggleLock | Self::SaveBlock => !editing && !session.selection().ids().is_empty(),
             Self::InsertImage | Self::Export => cfg!(windows) && !editing,
             Self::RenameFrame => !editing && selected_frame(session).is_some(),
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
@@ -131,4 +131,94 @@ pub(super) fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> 
         .elements()
         .get(*id)
         .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
+}
+
+pub(super) fn show_help(ui: &mut egui::Ui, tool_keys: &ToolKeys) -> bool {
+    use crate::{ui_icons::Icon, ui_style};
+    use lineto_doc::ShapeKind;
+
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.heading("操作说明");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui_style::icon_button(ui, "workspace_dialog_close", Icon::Close, "关闭", true)
+                .clicked();
+        });
+    });
+    ui.separator();
+    let note = ui.painter().layout(
+        "绘图尚未保存到文件，关闭绘图窗口会丢失内容。".into(),
+        egui::TextStyle::Small.resolve(ui.style()),
+        ui.visuals().text_color(),
+        ui.available_width(),
+    );
+    let footer_height = note.size().y + ui.spacing().item_spacing.y * 3.0;
+    egui::ScrollArea::vertical()
+        .max_height((ui.available_height() - footer_height).max(0.0))
+        .show(ui, |ui| {
+            for (icon, label, key) in [
+                (
+                    Icon::Select,
+                    "选择与移动",
+                    Tool::Select.shortcut_text(tool_keys).unwrap_or(""),
+                ),
+                (
+                    Icon::Shape(ShapeKind::Rect),
+                    "矩形工具",
+                    Tool::Place(ShapeKind::Rect)
+                        .shortcut_text(tool_keys)
+                        .unwrap_or(""),
+                ),
+                (
+                    Icon::Shape(ShapeKind::Ellipse),
+                    "圆形工具",
+                    Tool::Place(ShapeKind::Ellipse)
+                        .shortcut_text(tool_keys)
+                        .unwrap_or(""),
+                ),
+                (
+                    Icon::Shape(ShapeKind::Diamond),
+                    "多边形工具",
+                    Tool::Place(ShapeKind::Diamond)
+                        .shortcut_text(tool_keys)
+                        .unwrap_or(""),
+                ),
+                (
+                    Icon::Arrow,
+                    "箭头",
+                    Tool::Connect.shortcut_text(tool_keys).unwrap_or(""),
+                ),
+                (
+                    Icon::Text,
+                    "原位文字",
+                    Tool::Text.shortcut_text(tool_keys).unwrap_or(""),
+                ),
+                (
+                    Icon::Pen,
+                    "画笔",
+                    Tool::Pen.shortcut_text(tool_keys).unwrap_or(""),
+                ),
+                (
+                    Icon::Eraser,
+                    "橡皮",
+                    Tool::Eraser.shortcut_text(tool_keys).unwrap_or(""),
+                ),
+                (Icon::Font, "完成文字", "Ctrl+Enter"),
+                (Icon::Close, "取消草稿", "Escape"),
+                (Icon::View, "平移画布", "中键 / 空格拖动"),
+                (Icon::ZoomIn, "缩放画布", "滚轮"),
+                HISTORY[0].help_row(),
+                HISTORY[1].help_row(),
+                (
+                    Icon::Search,
+                    "命令查找",
+                    Action::Commands.shortcut_text().unwrap_or(""),
+                ),
+            ] {
+                ui_style::shortcut_row(ui, icon, label, key);
+            }
+        });
+    ui.separator();
+    ui.label(note);
+    close
 }
