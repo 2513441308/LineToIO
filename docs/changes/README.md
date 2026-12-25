@@ -4,6 +4,7 @@
 
 - 模板：`project-development/assets/change.md`
 - 当前文件：
+  - `2026-12-25-audit-repairs.md` 项目审查问题修复与自动化补充
   - `2026-12-16-docs-scaffold.md` docs 体系搭建
   - `2026-12-16-env-and-skeleton.md` 环境、骨架与参考项目
   - `2026-12-16-workspace-split.md` workspace 多 crate 改造

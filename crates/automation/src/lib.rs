@@ -4,7 +4,7 @@ mod files;
 mod inspect;
 mod view;
 
-pub use edit::{Batch, Operation, apply};
+pub use edit::{ApplyArguments, Batch, Operation, apply};
 pub use files::{Files, Loaded, MAX_DOC, fingerprint, publish, publish_as, read_bytes};
 pub use lineto_doc::Document;
 pub use lineto_engine::Session;

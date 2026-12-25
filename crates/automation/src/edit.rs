@@ -12,6 +12,17 @@ pub struct Batch {
     pub operations: Vec<Operation>,
 }
 
+/// Shared write contract for desktop and headless automation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyArguments {
+    pub document: String,
+    pub expected_version: String,
+    pub operations: Vec<Operation>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {

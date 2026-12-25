@@ -1,4 +1,4 @@
-use crate::{Batch, Document, Error, Query, Result, Session, apply, inspect};
+use crate::{ApplyArguments, Batch, Document, Error, Query, Result, Session, apply, inspect};
 use lineto_log::{Trace, TraceId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,7 +89,21 @@ impl Desktop {
             lineto_log::session_id(),
             session.document_generation()
         );
-        let mut args = request.arguments;
+        let args = request.arguments;
+        // Validate the complete write contract before receipts or any mutation.
+        // Desktop adds an idempotency key to the shared headless contract.
+        let batch = if request.tool == "apply_batch" {
+            let mut payload = args.clone();
+            if let Some(fields) = payload.as_object_mut() {
+                fields.remove("key");
+            }
+            Some(
+                serde_json::from_value::<ApplyArguments>(payload)
+                    .map_err(|_| Error::input("invalid_tool_arguments"))?,
+            )
+        } else {
+            None
+        };
         match request.tool.as_str() {
             "list_documents" => {
                 return Ok(Outcome::Value(
@@ -167,13 +181,14 @@ impl Desktop {
         Error::check_version(&version, expected)?;
         let mut result = match request.tool.as_str() {
             "apply_batch" => {
-                let operations = args
-                    .get_mut("operations")
-                    .map(Value::take)
-                    .ok_or(Error::input("invalid_batch"))?;
-                let batch = serde_json::from_value::<Batch>(json!({"operations":operations}))
-                    .map_err(|_| Error::input("invalid_batch"))?;
-                apply(session, &batch, args["dry_run"] == true)?
+                let args = batch.ok_or(Error::input("invalid_batch"))?;
+                apply(
+                    session,
+                    &Batch {
+                        operations: args.operations,
+                    },
+                    args.dry_run,
+                )?
             }
             "undo" | "redo" => {
                 let before = session.doc_version();
@@ -244,6 +259,115 @@ pub fn snapshot(tool: &str, doc: &Document, version: &str, mut args: Value) -> R
 fn encode(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(session: &Session) -> Value {
+        json!({
+            "document":format!("{}:{}", lineto_log::session_id(), session.document_generation()),
+            "expected_version":format!("{}:{}", lineto_log::session_id(), session.doc_version()),
+            "key":"test-write",
+            "operations":[{"op":"add_shape","kind":"rectangle","bounds":[0,0,20,20]}]
+        })
+    }
+
+    fn run(desktop: &mut Desktop, session: &mut Session, arguments: Value) -> Result<Value> {
+        let trace = lineto_log::Trace::start(None);
+        let (reply, result) = mpsc::sync_channel(1);
+        desktop.run(
+            session,
+            false,
+            Pending {
+                request: Request {
+                    token: String::new(),
+                    workflow: String::new(),
+                    trace: String::new(),
+                    parent: String::new(),
+                    tool: "apply_batch".into(),
+                    arguments,
+                },
+                trace,
+                queued: Instant::now(),
+                reply,
+            },
+        );
+        match result.recv().unwrap()? {
+            Outcome::Value(value) => Ok(value),
+            _ => panic!("expected write receipt"),
+        }
+    }
+
+    #[test]
+    fn invalid_write_arguments_leave_document_and_history_untouched() {
+        for invalid in [json!("true"), json!(1), Value::Null, json!([]), json!({})] {
+            let mut session = Session::new();
+            let mut desktop = Desktop::default();
+            let before = session.doc_version();
+            let mut args = arguments(&session);
+            args["dry_run"] = invalid;
+            assert_eq!(
+                run(&mut desktop, &mut session, args).unwrap_err().code,
+                "invalid_tool_arguments"
+            );
+            assert_eq!(session.doc_version(), before);
+            assert_eq!(session.doc().elements().len(), 0);
+            assert!(!session.has_unsaved_changes());
+            assert!(!session.history().can_undo());
+            assert!(!session.history().can_redo());
+            let args = arguments(&session);
+            assert_eq!(
+                run(&mut desktop, &mut session, args).unwrap()["result"],
+                "applied"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_write_fields_are_rejected_before_mutation() {
+        let mut session = Session::new();
+        let mut desktop = Desktop::default();
+        let before = session.doc_version();
+        let mut args = arguments(&session);
+        args["dry_run"] = json!(true);
+        args["dryRun"] = json!(true);
+        assert_eq!(
+            run(&mut desktop, &mut session, args).unwrap_err().code,
+            "invalid_tool_arguments"
+        );
+        assert_eq!(session.doc_version(), before);
+        assert!(!session.history().can_undo());
+        assert!(!session.has_unsaved_changes());
+    }
+
+    #[test]
+    fn boolean_and_default_write_modes_have_expected_side_effects() {
+        for dry_run in [None, Some(false), Some(true)] {
+            let mut session = Session::new();
+            let mut desktop = Desktop::default();
+            let before = session.doc_version();
+            let mut args = arguments(&session);
+            if let Some(value) = dry_run {
+                args["dry_run"] = json!(value);
+            }
+            let planned = dry_run == Some(true);
+            let value = run(&mut desktop, &mut session, args.clone()).unwrap();
+            assert_eq!(value["result"], if planned { "planned" } else { "applied" });
+            assert_eq!(value["commit_count"], u8::from(!planned));
+            assert_eq!(session.doc().elements().len(), usize::from(!planned));
+            assert_eq!(session.doc_version() == before, planned);
+            assert_eq!(session.has_unsaved_changes(), !planned);
+            assert_eq!(session.history().can_undo(), !planned);
+            let replay = run(&mut desktop, &mut session, args).unwrap();
+            assert_eq!(replay["commit_count"], 0);
+            assert_eq!(replay["replayed"], true);
+            session.undo();
+            assert_eq!(session.doc().elements().len(), 0);
+            assert!(!session.has_unsaved_changes());
+        }
+    }
 }
 
 pub fn address(instance: &str) -> Option<String> {

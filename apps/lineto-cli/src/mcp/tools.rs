@@ -1,8 +1,8 @@
 use crate::{command::save_image, receipt};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lineto_automation::{
-    Batch, Error, Files, Query, Result, Session, View, apply, capabilities, encode_document,
-    fingerprint, inspect, render,
+    ApplyArguments as Apply, Batch, Error, Files, Query, Result, Session, View, apply,
+    capabilities, encode_document, fingerprint, inspect, render,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,16 +48,6 @@ struct Render {
     height: Option<u16>,
     #[serde(default)]
     format: lineto_automation::ImageFormat,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Apply {
-    document: String,
-    expected_version: String,
-    operations: Vec<lineto_automation::Operation>,
-    #[serde(default)]
-    dry_run: bool,
 }
 
 #[derive(Deserialize)]
