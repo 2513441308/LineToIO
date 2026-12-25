@@ -439,6 +439,75 @@ fn scene_comparison(size: usize) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn storage_comparison(size: usize, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_io::{
+        recovery::{RecoveryId, Store},
+        storage,
+    };
+    let legacy_doc = fixture(size);
+    let mut portable_doc = legacy_doc.clone();
+    let mut settings = portable_doc.settings();
+    settings.background = Some([255, 255, 255, 0]);
+    portable_doc
+        .set_settings(settings)
+        .map_err(|_| "invalid benchmark settings")?;
+    let legacy = dir.join(format!("legacy-{size}.lto"));
+    let portable = dir.join(format!("portable-{size}.lto"));
+    let store = Store::new(dir.join("recovery"));
+    let group = RecoveryId::new();
+    lineto_io::save(&legacy, &legacy_doc)?;
+    lineto_io::save(&portable, &portable_doc)?;
+    let mut version = storage::observe(&portable)?;
+    let mut legacy_save = Vec::new();
+    let mut guarded_save = Vec::new();
+    let mut checkpoint = Vec::new();
+    let mut reopen = Vec::new();
+    for _ in 0..SAVE_COUNT {
+        let start = Instant::now();
+        lineto_io::save(&legacy, &legacy_doc)?;
+        legacy_save.push(start.elapsed());
+        let start = Instant::now();
+        version = store.save(&portable, &portable_doc, &version)?;
+        guarded_save.push(start.elapsed());
+        let start = Instant::now();
+        store.checkpoint(group, &portable_doc)?;
+        checkpoint.push(start.elapsed());
+        let start = Instant::now();
+        let doc = lineto_io::open(&portable)?;
+        reopen.push(start.elapsed());
+        assert_eq!(doc.settings(), settings);
+        assert!(doc.elements().iter().eq(legacy_doc.elements().iter()));
+    }
+    let copy = store
+        .latest(RecoveryId::new())?
+        .into_iter()
+        .next()
+        .ok_or("checkpoint missing")?;
+    assert!(
+        store
+            .preview(&copy)?
+            .elements()
+            .iter()
+            .eq(legacy_doc.elements().iter())
+    );
+    let length = version.len();
+    report(
+        size,
+        "legacy_save",
+        legacy_save,
+        Some(std::fs::metadata(legacy)?.len()),
+    );
+    report(size, "portable_guarded", guarded_save, length);
+    report(
+        size,
+        "portable_checkpoint",
+        checkpoint,
+        Some(copy.byte_len()),
+    );
+    report(size, "portable_reopen", reopen, length);
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("run the baseline with cargo run --release".into());
@@ -469,9 +538,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = root.join(format!("foundation-bench-{}-{stamp}", std::process::id()));
     std::fs::create_dir(&dir)?;
     println!("elements,operation,samples,p50_us,p95_us,file_bytes");
+    let storage_only = std::env::args_os().any(|arg| arg == "--storage");
     for size in SIZES {
-        run(size, &dir)?;
+        if storage_only {
+            storage_comparison(size, &dir)?;
+        } else {
+            run(size, &dir)?;
+        }
     }
-    std::fs::remove_dir(dir)?;
+    if storage_only {
+        std::fs::remove_dir_all(dir)?;
+    } else {
+        std::fs::remove_dir(dir)?;
+    }
     Ok(())
 }

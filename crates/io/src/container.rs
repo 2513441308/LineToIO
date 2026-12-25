@@ -1,6 +1,5 @@
 //! Portable `.lto` archive: fixed names, stored entries, and no extraction.
 use std::{
-    fs::File,
     io::{Read, Seek, SeekFrom, Write},
     sync::Arc,
 };
@@ -34,7 +33,7 @@ fn asset_name(index: usize, format: &str) -> String {
     format!("assets/{index}.{format}")
 }
 
-pub(crate) fn write(file: &mut File, doc: &Document) -> Result<(), Error> {
+pub(crate) fn write(file: &mut (impl Write + Seek), doc: &Document) -> Result<(), Error> {
     if !doc.elements().valid_relationships() {
         return Err(bad("文档关系无效"));
     }
@@ -81,15 +80,15 @@ pub(crate) fn write(file: &mut File, doc: &Document) -> Result<(), Error> {
         archive.write_all(&bytes)?;
     }
     let file = archive.finish().map_err(archive_error)?;
-    if file.metadata()?.len() > MAX_DOCUMENT_BYTES as u64 {
+    if file.seek(SeekFrom::End(0))? > MAX_DOCUMENT_BYTES as u64 {
         return Err(bad("容器超过大小上限"));
     }
     Ok(())
 }
 
 /// Restrict metadata size and count before the archive reader builds its index.
-fn preflight(file: &mut File) -> Result<(usize, u64), Error> {
-    let len = file.metadata()?.len();
+fn preflight(file: &mut (impl Read + Seek)) -> Result<(usize, u64), Error> {
+    let len = file.seek(SeekFrom::End(0))?;
     if !(22..=MAX_DOCUMENT_BYTES as u64).contains(&len) {
         return Err(bad("容器大小无效"));
     }
@@ -114,7 +113,7 @@ fn preflight(file: &mut File) -> Result<(usize, u64), Error> {
     Ok((count, start))
 }
 
-pub(crate) fn read(file: &mut File) -> Result<Document, Error> {
+pub(crate) fn read(file: &mut (impl Read + Seek)) -> Result<Document, Error> {
     let (count, directory) = preflight(file)?;
     let mut archive = ZipArchive::new(file).map_err(archive_error)?;
     if archive.len() != count || archive.offset() != 0 || !archive.comment().is_empty() {

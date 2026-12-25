@@ -5,17 +5,15 @@ mod inspect;
 mod view;
 
 pub use edit::{Batch, Operation, apply};
-pub use files::{Files, Loaded, fingerprint, publish, publish_as, read_bytes};
+pub use files::{Files, Loaded, MAX_DOC, fingerprint, publish, publish_as, read_bytes};
 pub use lineto_doc::Document;
 pub use lineto_engine::Session;
 
 pub fn encode_document(doc: &Document) -> Result<Vec<u8>> {
-    let result = lineto_io::json::to_string(doc);
+    let result = lineto_io::encode_document(doc);
     tracing::info!(target: "automation", event = "document.encode_result",
         result = if result.is_ok() {"ok"} else {"failed"});
-    result
-        .map(String::into_bytes)
-        .map_err(|_| Error::new("encode_failed", "encode", 5))
+    result.map_err(|_| Error::new("encode_failed", "encode", 5))
 }
 pub use inspect::{Query, inspect};
 pub use view::{Image, ImageFormat, Scope, View, render};

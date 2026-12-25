@@ -9,7 +9,7 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, Write},
+    io::{self, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -34,8 +34,8 @@ pub mod dialog;
 /// 文件扩展名，保存对话框默认追加。
 pub const FILE_EXTENSION: &str = "lto";
 
-// Legacy JSON uses base64 resources; retain bounds before parsing or decoding.
-pub(crate) const MAX_DOCUMENT_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum encoded size of a supported `.lto` file.
+pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024 * 1024;
 pub(crate) const MAX_DOCUMENT_PIXELS: usize = 64 * 1024 * 1024;
 
 fn read_utf8(source: impl Read, limit: usize) -> io::Result<String> {
@@ -48,6 +48,27 @@ fn read_utf8(source: impl Read, limit: usize) -> io::Result<String> {
         ));
     }
     Ok(text)
+}
+
+/// Decode a complete `.lto` buffer using the same codecs as `open`.
+pub fn decode_document(bytes: &[u8]) -> Result<Document, json::Error> {
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(json::Error::Invalid("文档超过文件大小上限".into()));
+    }
+    if bytes.starts_with(&container::MAGIC) {
+        container::read(&mut Cursor::new(bytes))
+    } else {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| json::Error::Invalid("文档不是 UTF-8".into()))?;
+        json::from_str(text)
+    }
+}
+
+/// Encode a `.lto` copy in memory using the same format selection as `save`.
+pub fn encode_document(doc: &Document) -> Result<Vec<u8>, json::Error> {
+    let mut cursor = Cursor::new(Vec::new());
+    write_document(&mut cursor, doc)?;
+    Ok(cursor.into_inner())
 }
 
 /// 读一个 `.lto` 文件。错误含 IO 与格式两类，由调用方决定如何提示。
@@ -138,7 +159,7 @@ pub fn save(path: &Path, doc: &Document) -> Result<(), json::Error> {
     result
 }
 
-fn write_document(file: &mut File, doc: &Document) -> Result<(), json::Error> {
+fn write_document(file: &mut (impl Write + Seek), doc: &Document) -> Result<(), json::Error> {
     match json::to_string(doc) {
         Ok(text) => Ok(file.write_all(text.as_bytes())?),
         Err(

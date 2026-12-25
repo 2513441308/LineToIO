@@ -484,7 +484,13 @@ mod tests {
         before.disk.store = Some(store.clone());
         before.disk.scan_startup = false;
         before.disk.deadline = Instant::now();
+        let fixture = match std::env::var_os("LINETO_TEST_MIXED_DOCUMENT") {
+            Some(path) => lineto_io::open(&PathBuf::from(path))?,
+            None => lineto_io::json::from_str(include_str!("../../../io/tests/fixtures/v6.lto"))?,
+        };
+        before.session.load(fixture);
         edit(&mut before, 7);
+        let checkpoint = lineto_io::encode_document(before.session.doc())?;
         before.poll_storage(&ctx);
         finish(&mut before, &ctx)?;
         drop(before);
@@ -515,9 +521,13 @@ mod tests {
         let recovered = root.join("recovered.lto");
         assert!(after.save_with_picker(&ctx, true, |_, _| Some(recovered.clone())));
         finish(&mut after, &ctx)?;
-        assert_eq!(
-            lineto_io::open(&recovered)?.settings(),
-            after.session.doc().settings()
+        assert_eq!(fs::read(&recovered)?, checkpoint);
+        assert!(
+            lineto_io::open(&recovered)?.elements().iter().eq(after
+                .session
+                .doc()
+                .elements()
+                .iter())
         );
         assert!(!after.session.has_unsaved_changes());
         assert_eq!(fs::read(&formal)?, initial);

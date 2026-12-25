@@ -807,6 +807,41 @@ mod tests {
         assert_eq!(session.doc_version(), before);
         assert!(session.has_unsaved_changes());
         std::fs::remove_dir_all(&root)?;
+        if let Some(fixture) = std::env::var_os("LINETO_TEST_MIXED_DOCUMENT") {
+            export_mixed_document(&ctx, &mut fonts, Path::new(&fixture))?;
+        }
+        Ok(())
+    }
+
+    fn export_mixed_document(
+        ctx: &egui::Context,
+        fonts: &mut FontLoader,
+        source: &Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let original = std::fs::read(source)?;
+        let mut session = Session::new();
+        session.load(lineto_io::open(source)?);
+        let version = session.doc_version();
+        let dir = source.parent().ok_or("missing fixture directory")?;
+        for (format, filename) in [(Format::Png, "desktop.png"), (Format::Svg, "desktop.svg")] {
+            let mut dialog = ExportDialog::default();
+            dialog.begin(None, session.doc());
+            dialog.format = format;
+            dialog.transparent = true;
+            dialog.custom_size = true;
+            dialog.pixels = [288, 192];
+            ready_preview(&mut dialog, ctx, &session, fonts)?;
+            let target = dir.join(filename);
+            dialog.choose_path = true;
+            assert!(!dialog.save(|_| None));
+            assert!(!target.exists());
+            dialog.choose_path = true;
+            assert!(dialog.save(|_| Some(target.clone())), "{:?}", dialog.notice);
+            assert!(target.is_file());
+        }
+        assert_eq!(session.doc_version(), version);
+        assert!(!session.has_unsaved_changes());
+        assert_eq!(std::fs::read(source)?, original);
         Ok(())
     }
 }

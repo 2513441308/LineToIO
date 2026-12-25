@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-const MAX_DOC: u64 = 64 * 1024 * 1024;
+pub const MAX_DOC: u64 = lineto_io::MAX_DOCUMENT_BYTES as u64;
 
 pub struct Files {
     read_roots: Vec<PathBuf>,
@@ -70,12 +70,10 @@ impl Files {
         let bytes = read_bytes(&path, MAX_DOC)?;
         let version = fingerprint(&bytes);
         let start = Instant::now();
-        let decoded = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|text| lineto_io::json::from_str(text).ok());
+        let decoded = lineto_io::decode_document(&bytes);
         tracing::info!(target: "automation", event = "document.decode_result",
-            result = if decoded.is_some() {"ok"} else {"failed"}, duration_us = micros(start));
-        let doc = decoded.ok_or(Error::new("invalid_document", "decode", 5))?;
+            result = if decoded.is_ok() {"ok"} else {"failed"}, duration_us = micros(start));
+        let doc = decoded.map_err(|_| Error::new("invalid_document", "decode", 5))?;
         tracing::info!(target: "automation", event = "document.open_result", result = "ok", count = doc.elements().len() as u64);
         Ok(Loaded { doc, version })
     }

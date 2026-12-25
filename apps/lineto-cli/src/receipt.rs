@@ -25,7 +25,7 @@ fn resolve(value: Value, destination: &Path) -> Result<Value> {
         return Err(Error::new("commit_unknown", "receipt", 6));
     }
     let expected = body["output_version"].as_str().ok_or(failed())?;
-    let actual = lineto_automation::read_bytes(destination, 64 * 1024 * 1024);
+    let actual = lineto_automation::read_bytes(destination, lineto_automation::MAX_DOC);
     let receipt_id = body["receipt_id"].as_str().unwrap_or("unknown");
     let confirmed = actual.is_ok_and(|bytes| fingerprint(&bytes) == expected);
     tracing::info!(target: "automation", event = "receipt.reconciled", receipt_id, result = if confirmed {"committed"} else {"unknown"});

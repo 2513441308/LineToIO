@@ -319,11 +319,17 @@ mod tests {
     fn interrupted_recovery_write_keeps_last_complete_checkpoint()
     -> Result<(), Box<dyn std::error::Error>> {
         const CHILD_DIR: &str = "LINETO_TEST_CHECKPOINT_CHILD";
+        let fixture = || -> Result<Document, crate::json::Error> {
+            match std::env::var_os("LINETO_TEST_MIXED_DOCUMENT") {
+                Some(path) => crate::open(&PathBuf::from(path)),
+                None => crate::json::from_str(include_str!("../tests/fixtures/v6.lto")),
+            }
+        };
         let id = RecoveryId(0, 0, 1);
         if let Some(root) = std::env::var_os(CHILD_DIR) {
             let root = PathBuf::from(root);
             let store = Store::new(root.join("recovery"));
-            let mut doc = Document::new();
+            let mut doc = fixture()?;
             let mut settings = doc.settings();
             settings.background = Some([42, 0, 0, 255]);
             doc.set_settings(settings).map_err(|_| "fixture settings")?;
@@ -340,7 +346,7 @@ mod tests {
         fs::create_dir(&root)?;
         let directory = root.join("recovery");
         let store = Store::new(directory.clone());
-        let old = Document::new();
+        let old = fixture()?;
         store.checkpoint(id, &old)?;
         let mut child = std::process::Command::new(std::env::current_exe()?)
             .args([
@@ -371,7 +377,10 @@ mod tests {
         let reopened = Store::new(directory);
         let points = reopened.latest(RecoveryId::new())?;
         assert_eq!(points.len(), 1);
-        assert_eq!(reopened.preview(&points[0])?.settings(), old.settings());
+        assert_eq!(
+            crate::encode_document(&reopened.preview(&points[0])?)?,
+            crate::encode_document(&old)?
+        );
         fs::remove_dir_all(root)?;
         Ok(())
     }

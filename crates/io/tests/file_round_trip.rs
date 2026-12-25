@@ -482,6 +482,15 @@ fn portable_container_keeps_binary_images_settings_and_stable_relations()
     )?;
     lineto_io::save(&original, &doc)?;
     let bytes = fs::read(&original)?;
+    assert_eq!(lineto_io::encode_document(&doc)?, bytes);
+    let buffered = lineto_io::decode_document(&bytes)?;
+    assert_eq!(buffered.settings(), settings);
+    assert_eq!(buffered.elements().layers(), layers);
+    assert_eq!(
+        buffered.elements().parent_of(b),
+        Some(ParentRelation::Container(a))
+    );
+    assert!(doc.elements().iter().eq(buffered.elements().iter()));
     assert!(bytes.starts_with(b"PK\x03\x04"));
     assert!(!bytes.windows(11).any(|p| p == b"data:image/"));
     let png_sig = b"\x89PNG\r\n\x1a\n";
