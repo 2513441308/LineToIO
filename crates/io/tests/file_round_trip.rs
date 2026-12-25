@@ -538,6 +538,76 @@ fn portable_container_keeps_binary_images_settings_and_stable_relations()
 }
 
 #[test]
+fn fixed_seed_document_corpus_round_trips_or_refuses_truncated_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{DocumentLayer, DocumentSettings, ElementId, LayerId, ParentRelation};
+    let mut seed = 170018_u32;
+    for case in 0..32_u64 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let portable = case % 2 == 0;
+        let fixture: &[u8] = if portable {
+            include_bytes!("fixtures/v6.lto")
+        } else {
+            include_bytes!("fixtures/v2.lto")
+        };
+        let mut doc = lineto_io::decode_document(fixture)?;
+        let a = ElementId(1);
+        let b = ElementId(2);
+        let layer = LayerId((1 << 53) + case + 1);
+        if portable {
+            let pixel = seed.to_be_bytes();
+            doc.set_settings(DocumentSettings {
+                background: Some(pixel),
+                ..Default::default()
+            })
+            .map_err(|_| "valid generated background")?;
+            let mut layers = doc.elements().layers().to_vec();
+            layers.push(DocumentLayer {
+                id: layer,
+                name: format!("资源 {case}"),
+                visible: seed & (1 << 8) != 0,
+                locked: seed & (1 << 9) != 0,
+            });
+            doc.elements_mut().restore_persisted_structure(
+                layers,
+                &[(a, layer), (b, layer)],
+                &[(b, a)],
+            )?;
+        } else {
+            let shape = doc
+                .elements_mut()
+                .get_mut(a)
+                .ok_or("legacy shape missing")?;
+            let ElementKind::Shape { text, .. } = &mut shape.kind else {
+                return Err("legacy fixture kind changed".into());
+            };
+            *text = format!("中文 {case} {seed}\n\"🧪\\");
+        }
+        let bytes = lineto_io::encode_document(&doc)?;
+        assert!(bytes.len() < 4096);
+        assert_eq!(bytes.starts_with(b"PK\x03\x04"), portable);
+        let decoded = lineto_io::decode_document(&bytes)?;
+        assert_eq!(decoded.settings(), doc.settings());
+        assert_eq!(decoded.elements().layers(), doc.elements().layers());
+        assert!(decoded.elements().iter().eq(doc.elements().iter()));
+        if portable {
+            assert_eq!(decoded.elements().element_layer(b), layer);
+            assert_eq!(
+                decoded.elements().parent_of(b),
+                Some(ParentRelation::Container(a))
+            );
+        }
+        assert_eq!(lineto_io::encode_document(&decoded)?, bytes);
+        let prefix = 1 + (seed as usize % (bytes.len() - 3));
+        assert!(
+            lineto_io::decode_document(&bytes[..prefix]).is_err(),
+            "case {case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn guarded_save_preserves_last_good_bytes_and_refuses_external_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_io::storage::{Error, load, observe, save_guarded};

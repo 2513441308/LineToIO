@@ -426,6 +426,102 @@ mod tests {
     }
 
     #[test]
+    fn desktop_storage_round_trips_legacy_after_undo_and_redo()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use lineto_doc::{ArrowEndpoint, ElementId, ElementKind};
+
+        let root = std::env::temp_dir().join(format!("lineto-legacy-ui-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../io/tests/fixtures");
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.disk.store = Some(Store::new(root.join("recovery")));
+        app.disk.scan_startup = false;
+        for (index, count) in [2, 2, 1, 1, 1, 2, 2, 1].into_iter().enumerate() {
+            let version = index + 1;
+            let fixture = format!("v{version}.lto");
+            let original = fs::read(fixtures.join(&fixture))?;
+            let path = root.join(fixture);
+            fs::write(&path, &original)?;
+            app.open_with_picker(&ctx, || Some(path.clone()));
+            assert_eq!(app.file_path.as_ref(), Some(&path));
+            assert_eq!(app.session.doc().elements().len(), count);
+            assert!(!app.session.has_unsaved_changes());
+            assert!(app.session.selection().ids().is_empty());
+            if version == 2 {
+                let shape = ElementId(1);
+                let before = app.session.doc().clone();
+                let opened = app.session.doc_version();
+                app.session.selection_mut().set(vec![shape]);
+                app.session.execute(Command::Translate {
+                    ids: vec![shape],
+                    dx: 13.,
+                    dy: -4.,
+                });
+                app.session.execute(Command::SetText {
+                    id: shape,
+                    text: "中文 Mixed".into(),
+                });
+                assert!(app.session.has_unsaved_changes());
+                app.session.undo();
+                app.session.undo();
+                assert_eq!(app.session.doc_version(), opened);
+                assert!(
+                    app.session
+                        .doc()
+                        .elements()
+                        .iter()
+                        .eq(before.elements().iter())
+                );
+                assert!(!app.session.has_unsaved_changes());
+                app.session.redo();
+                app.session.redo();
+                assert!(matches!(
+                    app.session.doc().elements().get(shape).map(|e| &e.kind),
+                    Some(ElementKind::Shape { bounds, text, .. })
+                        if bounds.min_x == 13. && bounds.min_y == -4. && text == "中文 Mixed"
+                ));
+                assert!(matches!(
+                    app.session.doc().elements().get(ElementId(2)).map(|e| &e.kind),
+                    Some(ElementKind::Arrow { start: ArrowEndpoint::Fixed { target, direction }, .. })
+                        if *target == shape && *direction == lineto_geom::Point::new(1., 0.)
+                ));
+            }
+            let expected = app.session.doc().clone();
+            let selection = app.session.selection().ids().to_vec();
+            let output = root.join(format!("copy-{version}.lto"));
+            assert!(app.save_with_picker(&ctx, true, |_, _| Some(output.clone())));
+            finish(&mut app, &ctx)?;
+            assert_eq!(
+                app.file_path.as_ref(),
+                Some(&storage::target_path(&output)?)
+            );
+            assert!(!app.session.has_unsaved_changes());
+            assert_eq!(app.session.selection().ids(), selection);
+            assert_eq!(fs::read(&path)?, original);
+            if version == 2
+                && let Some(cli_copy) = std::env::var_os("LINETO_TEST_LEGACY_CLI_COPY")
+            {
+                assert_eq!(fs::read(&output)?, fs::read(cli_copy)?);
+            }
+            app.new_document(&ctx);
+            app.open_with_picker(&ctx, || Some(output.clone()));
+            assert_eq!(app.file_path.as_ref(), Some(&output));
+            assert!(
+                app.session
+                    .doc()
+                    .elements()
+                    .iter()
+                    .eq(expected.elements().iter())
+            );
+            assert!(app.session.selection().ids().is_empty());
+            assert!(!app.session.has_unsaved_changes());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn desktop_storage_saves_snapshot_and_refuses_changed_file()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("lineto-async-save-{}", std::process::id()));

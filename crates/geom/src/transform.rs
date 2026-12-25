@@ -182,6 +182,28 @@ mod tests {
     }
 
     #[test]
+    fn fixed_seed_affine_inverse_preserves_points() -> Result<(), &'static str> {
+        let mut seed = 170018_u32;
+        let mut sample = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 16) / 65_535.0
+        };
+        for _ in 0..256 {
+            let point = Point::new(sample() * 200. - 100., sample() * 200. - 100.);
+            let transform = Transform::rotate(sample() * std::f64::consts::TAU)
+                .then(Transform::scale(sample() + 0.25, -sample() - 0.25))
+                .then(Transform::translate(
+                    sample() * 200. - 100.,
+                    sample() * 200. - 100.,
+                ));
+            let inverse = transform.inverse().ok_or("nonzero scales are invertible")?;
+            assert_point(inverse.apply(transform.apply(point)), point);
+            assert_point(transform.apply(inverse.apply(point)), point);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn apply_rect_returns_axis_aligned_bounds_or_none() -> Result<(), &'static str> {
         let rect = Rect::new(0.0, 0.0, 10.0, 4.0);
         let rotated = Transform::rotate(std::f64::consts::FRAC_PI_2)
