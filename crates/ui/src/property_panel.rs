@@ -14,6 +14,7 @@ const SNAP_ENTER: f32 = 48.0;
 const SNAP_EXIT: f32 = 64.0;
 const SNAP_CARD_REACH: f32 = 48.0;
 const SNAP_MOVEMENT: f32 = 8.0;
+const WEBPAGE_DOCK_STRIP: f32 = 24.0;
 const CONTENT_GAP: f32 = 4.0;
 
 #[derive(Default)]
@@ -80,6 +81,7 @@ struct PanelDrag {
     start: Pos2,
     origin: Pos2,
     snap: Option<BrushPanelPosition>,
+    preview: Option<Rect>,
     measured_destination: Option<(Vec2, f32)>,
 }
 
@@ -158,41 +160,14 @@ impl PropertyPanel {
                 start,
                 origin,
                 snap: None,
+                preview: None,
                 measured_destination: None,
             });
             super::close_property_popups(ctx);
         }
 
         let drag_captured = self.drag.is_some();
-        let mut preview = None;
-        if let Some(mut drag) = self.drag.take() {
-            if let Some(pointer) = pointer {
-                drag.origin = pointer - drag.offset;
-                let moving = Rect::from_min_size(drag.origin, size);
-                drag.snap = if webpage {
-                    webpage_snap_edge(available, moving, drag.snap)
-                } else {
-                    snap_edge(screen, available, pointer, moving, &drag)
-                };
-            }
-            if (down || released)
-                && let Some(dock) = drag.snap
-            {
-                let size = self.snap_size(ctx, available, dock, kind, &mut drag, &mut content);
-                let target = dock_bounds(available, dock, size, webpage.then_some(drag.origin));
-                if down {
-                    preview = Some(target);
-                } else {
-                    self.finish_dock(ctx, dock, webpage.then_some(target.min));
-                }
-            } else if released {
-                self.dock_anchor = None;
-                self.floating = Some(free_bounds(available, drag.origin, size).min);
-            }
-            if down {
-                self.drag = Some(drag);
-            }
-        }
+        let preview = self.track_drag(ctx, available, kind, size, &mut content);
 
         let bottom = self.dock == Bottom;
         let slot = self.slot(self.dock, kind);
@@ -341,9 +316,8 @@ impl PropertyPanel {
                 let rect = card.response.rect;
                 record_card_layout(ctx, geometry, rect, card.inner);
                 grip_captured = resize_grips(ui, id, rect, if free { Left } else { self.dock });
-                // 贴边时网页面板仍完整可见，落点边框画在卡片上方才不会被盖住。
                 if webpage && let Some(target) = preview {
-                    paint_snap_preview(ui, available, target);
+                    paint_webpage_snap_preview(ui, available, target, geometry.content);
                 }
                 rect
             });
@@ -372,6 +346,71 @@ impl PropertyPanel {
     pub fn cancel_drag(&mut self) {
         self.drag = None;
         self.resize = None;
+    }
+
+    fn track_drag(
+        &mut self,
+        ctx: &egui::Context,
+        available: Rect,
+        kind: PanelKind,
+        size: Vec2,
+        content: impl FnOnce(&mut egui::Ui, bool, BrushPopup),
+    ) -> Option<Rect> {
+        let mut drag = self.drag.take()?;
+        let (pointer, hover, down, released) = ctx.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.hover_pos(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+            )
+        });
+        let screen = ctx.content_rect();
+        let webpage = matches!(kind, PanelKind::Webpage);
+        if let Some(pointer) = pointer {
+            drag.origin = pointer - drag.offset;
+            if !webpage {
+                let moving = Rect::from_min_size(drag.origin, size);
+                drag.snap = snap_edge(screen, available, pointer, moving, &drag);
+            }
+        }
+        if webpage {
+            let hit =
+                hover.and_then(|pointer| webpage_snap_edge(screen, available, pointer, drag.snap));
+            if released && !down {
+                // 松手使用上一帧显示的落点，前提是指针还在同一贴边区。
+                if let (Some(dock), Some(target)) = (hit, drag.preview)
+                    && hit == drag.snap
+                {
+                    self.finish_dock(ctx, dock, Some(target.min));
+                    return None;
+                }
+                drag.snap = None;
+            } else {
+                drag.snap = hit;
+            }
+        }
+
+        let mut preview = None;
+        if (down || released)
+            && let Some(dock) = drag.snap
+        {
+            let size = self.snap_size(ctx, available, dock, kind, &mut drag, content);
+            let target = dock_bounds(available, dock, size, webpage.then_some(drag.origin));
+            if down {
+                preview = Some(target);
+            } else {
+                self.finish_dock(ctx, dock, webpage.then_some(target.min));
+            }
+        } else if released {
+            self.dock_anchor = None;
+            self.floating = Some(free_bounds(available, drag.origin, size).min);
+        }
+        if down {
+            drag.preview = preview;
+            self.drag = Some(drag);
+        }
+        preview
     }
 
     fn finish_dock(&mut self, ctx: &egui::Context, dock: BrushPanelPosition, anchor: Option<Pos2>) {
@@ -663,22 +702,25 @@ fn moving_bounds(
 }
 
 fn webpage_snap_edge(
+    screen: Rect,
     available: Rect,
-    moving: Rect,
+    pointer: Pos2,
     previous: Option<BrushPanelPosition>,
 ) -> Option<BrushPanelPosition> {
-    // 用限位前的卡片边界判断。沿边平移及退回工作区时都不显示预览。
+    if !screen.contains(pointer) || pointer.y < available.top() {
+        return None;
+    }
     [
-        (Left, available.left() - moving.left()),
-        (Right, moving.right() - available.right()),
-        (Bottom, moving.bottom() - available.bottom()),
+        (Left, pointer.x - screen.left()),
+        (Right, screen.right() - pointer.x),
+        (Bottom, screen.bottom() - pointer.y),
     ]
     .into_iter()
-    .filter(|(_, overlap)| *overlap > 0.5)
-    .max_by(|(a, a_overlap), (b, b_overlap)| {
-        (Some(*a) == previous)
-            .cmp(&(Some(*b) == previous))
-            .then_with(|| a_overlap.total_cmp(b_overlap))
+    .filter(|(_, distance)| *distance <= WEBPAGE_DOCK_STRIP)
+    .min_by(|(a, a_distance), (b, b_distance)| {
+        (Some(*b) == previous)
+            .cmp(&(Some(*a) == previous))
+            .then_with(|| a_distance.total_cmp(b_distance))
     })
     .map(|(dock, _)| dock)
 }
@@ -754,9 +796,42 @@ fn paint_snap_preview(ui: &egui::Ui, available: Rect, target: Rect) {
         egui::StrokeKind::Inside,
     );
 
+    record_snap_target(ui.ctx(), target);
+}
+
+fn paint_webpage_snap_preview(ui: &egui::Ui, available: Rect, target: Rect, content: Rect) {
+    if !ui.is_visible() {
+        return;
+    }
+    let brand = ui_style::color(Theme::light().palette.brand);
+    let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), available);
+    // 只在控件区域之外画轮廓。横竖布局交叠时，输入和按钮仍保持原样。
+    let content = content.expand(2.0).intersect(available);
+    let middle = available
+        .with_min_y(content.top())
+        .with_max_y(content.bottom());
+    for clip in [
+        available.with_max_y(content.top()),
+        available.with_min_y(content.bottom()),
+        middle.with_max_x(content.left()),
+        middle.with_min_x(content.right()),
+    ] {
+        if clip.intersect(target).is_positive() {
+            painter.with_clip_rect(clip).rect_stroke(
+                target,
+                ui_style::frame().corner_radius,
+                egui::Stroke::new(2.0, brand),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    record_snap_target(ui.ctx(), target);
+}
+
+fn record_snap_target(ctx: &egui::Context, target: Rect) {
     use crate::ui_diagnostics::{LayoutNode, NodeKind, record};
     record(
-        ui.ctx(),
+        ctx,
         LayoutNode::new("tool_panel_snap_target", NodeKind::LayoutControl, target),
     );
 }

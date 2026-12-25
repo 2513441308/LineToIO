@@ -119,3 +119,21 @@ flowchart LR
 | 5. 嵌入网页 | `ui` / 桌面宿主的网页视图，`doc` / `io` 的地址和边界，`render` 的静态卡片 | CT3。先验网页视图的隔离、裁切及焦点回收，再接入保存。 |
 
 正式实现前用当前 Windows 构建核对入口和文件版本。每项完成后按编号验证输入、失败或取消、撤销和保存重开。程序测试覆盖状态、数据往返及错误输入，原生鼠标、DPI、输入法与网页视图在桌面补验。以上是后续实现的验收条件，本轮交付为草案。
+
+## 6. 智能画笔和画布编辑扩展
+
+第 4 节记录首版判定。以下 SP1 更新识别范围和容差，保留同一画笔入口及松手提交的操作。
+
+| 编号 | 参考与 LineToIO 的做法 | 验收 |
+| --- | --- | --- |
+| SP1 智能画笔 | 保留等距取样和双向轮廓比较。加入圆角矩形与起止框模板。曲线模板最佳时，短边与长边之比达到 0.90 的椭圆生成等宽高圆形。首尾缺口允许到对角线的 0.17，继续检查自交、回描和最小尺寸。矩形与圆角矩形接近时偏向矩形。参见 [$1 作者资料](https://depts.washington.edu/acelab/proj/dollar/index.html)和第 4 节。 | 按住预览，松手一次提交。核对近圆、圆角矩形、横竖起止框、轻微抖动、小缺口和大开口。检查普通画笔、撤销及原有三种轮廓。 |
+| SP2 编组、解组 | 拉框选中多个对象后提供「编组」，点任一成员时选中整组。保留成员和连线，通过稳定编号记录关系。沿用画布的锁定、图层和历史。参考 [Excalidraw 分组源码](https://github.com/excalidraw/excalidraw/blob/master/packages/element/src/groups.ts)和 [draw.io 分组说明](https://www.drawio.com/docs/manual/editor/group-shapes-connectors/) 。 | 框选编组后整体移动，组内连线仍连接原成员。保存重开后一次点击仍选整组。解组可单编，撤销能恢复编组。验证跨图层、锁定对象和复制后的编号。 |
+| SP3 封闭区域填充 | 复用正式轮廓作为边界，点击封闭区域后形成独立可编辑填色。首批先用线段和闭合多边形核对，开放边界保留原图。Inkscape 使用显示像素泛洪和描摹，LineToIO 可从文档几何求封闭区域，让结果独立于缩放。参考 [Inkscape 填充工具源码](https://gitlab.com/inkscape/inkscape/-/blob/master/src/ui/tools/flood-tool.cpp) 。 | 用多条线围出区域，点选填色。检查共享边界、开放缺口、缩放、撤销和重新打开。 |
+| SP4 顶点编辑 | 遵循选择形状、进入顶点编辑、拖动顶点或点击边添加顶点的流程。共用同一份顶点数据做显示、命中和保存；中断仅丢弃本次拖动的草稿。参考 [Inkscape 节点工具源码](https://gitlab.com/inkscape/inkscape/-/blob/master/src/ui/tools/node-tool.cpp) 。 | 检查拖动、增删、最少顶点、无效轮廓、撤销、缩放和保存重开。 |
+| SP5 保存块 | 把当前选区保存为有名称的本地文档片段。插入其他画布时复制成员、图片资源和组内关系，并重映射对象编号。参考 [draw.io 暂存库](https://www.drawio.com/doc/faq/scratchpad) 。 | 保存一组含连线的对象，重启后插入到另一个画布，核对绑定和继续编辑。插入占一次撤销。 |
+
+Excalidraw 的许可证为 [MIT](https://github.com/excalidraw/excalidraw/blob/master/LICENSE)，draw.io 为 [Apache-2.0](https://github.com/jgraph/drawio/blob/dev/LICENSE)，Inkscape 大部分源码为 [GPL-2.0-or-later](https://gitlab.com/inkscape/inkscape/-/blob/master/COPYING)。这里借鉴交互和职责划分，SP1 使用项目自己的 Rust 轮廓匹配。
+
+现有文件为 v9，已支持图层与形状容器。编组需要保存独立于画框裁切和形状容器的组关系，填充及顶点编辑需要保存自由轮廓。建议在这些能力首次写入时升级到 v10，继续读取 v1–v9，普通文档沿用原版本选择逻辑。块库可沿用现有文档片段复制入口，单独评审本地存储和版本迁移。
+
+SP1 已接入 `geom` 轮廓匹配、`engine` 手势和 `ui` 样式取值。`cargo test -p lineto-engine smart_pen_recognizes_curved_native_shapes_and_small_gaps` 覆盖新形状、样式、噪声和缺口；`cargo test -p lineto-ui smart_pen_previews_and_commits_once_on_release` 通过现有画布入口覆盖预览、松手、拒识、恢复和保存往返。真实手绘样本待实测。SP2–SP5 待落地。

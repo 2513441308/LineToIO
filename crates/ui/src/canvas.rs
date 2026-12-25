@@ -124,7 +124,7 @@ pub struct CanvasView {
     scene_cache: ScreenSceneCache,
     ink: Option<InkGesture>,
     smart_pen: Option<smart_pen::Draft>,
-    pub(crate) smart_pen_styles: [Style; 3],
+    pub(crate) smart_pen_styles: lineto_engine::SmartPenStyles,
     laser: VecDeque<LaserTrail>,
     pub(crate) eraser_radius: f32,
     cancel_placement_until_release: bool,
