@@ -45,10 +45,12 @@ impl WebpageProperties {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
         space: Rect,
+        position: BrushPanelPosition,
         key: (u64, ElementId),
         source: &WebpageSource,
         status: Option<&CardStatus>,
@@ -64,7 +66,7 @@ impl WebpageProperties {
         let (rect, captured) = self.panel.show(
             ctx,
             space,
-            BrushPanelPosition::Left,
+            position,
             PanelKind::Webpage,
             "网页卡片",
             (key.0, key.1.0),

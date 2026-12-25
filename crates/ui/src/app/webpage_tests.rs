@@ -103,6 +103,76 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 }
 
 #[test]
+fn webpage_and_tool_properties_follow_saved_position_settings() -> TestResult {
+    use lineto_io::settings::BrushPanelPosition::{Bottom, Right};
+
+    let path = app_temp_save_path("property-position").with_extension("toml");
+    let (editor, preferences) = SettingsEditor::load(Some(path.clone()));
+    let mut app = LineToIoApp::with_settings(editor, preferences);
+    let ctx = egui::Context::default();
+    let select_webpage = |app: &mut LineToIoApp| {
+        app.toolbar.active = Tool::Select;
+        app.session.execute(Command::AddWebpage {
+            bounds: lineto_geom::Rect::new(500.0, 300.0, 800.0, 500.0),
+            source: WebpageSource::Url {
+                url: URL.into(),
+                direct: false,
+            },
+        });
+    };
+    let check_dock = |ctx: &egui::Context, app: &mut LineToIoApp, dock| {
+        for _ in 0..3 {
+            workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+        }
+        let controls = &app.canvas.controls;
+        let panel = controls.panel;
+        let space = controls.property_space(ctx.content_rect(), app.theme.spacing.md);
+        assert!(panel.is_positive());
+        assert_eq!(app.style_editor.panel_dock, Some(dock));
+        let distance = if dock == Right {
+            panel.right() - space.right()
+        } else {
+            panel.bottom() - space.bottom()
+        };
+        assert!(distance.abs() < 2.0, "{dock:?}: {panel:?} vs {space:?}");
+    };
+    select_webpage(&mut app);
+    for (position, label) in [(Right, "右侧"), (Bottom, "底部")] {
+        for _ in 0..3 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        let header = ctx
+            .read_response(egui::Id::new("webpage_properties").with("move"))
+            .ok_or("缺少网页属性标题")?;
+        let center = app
+            .canvas
+            .controls
+            .property_space(ctx.content_rect(), app.theme.spacing.md)
+            .center();
+        drag(&ctx, &mut app, header.rect.center(), center);
+        assert_eq!(app.style_editor.panel_dock, None, "应先拖离停靠边缘");
+
+        workspace_click(&ctx, &mut app, egui::pos2(34.0, 34.0));
+        click_label(&ctx, &mut app, "设置");
+        click_label(&ctx, &mut app, label);
+        click_label(&ctx, &mut app, "保存设置");
+        assert!(!app.dialogs.is_open(), "保存设置后应回到画布");
+        check_dock(&ctx, &mut app, position);
+
+        let (editor, saved) = SettingsEditor::load(Some(path.clone()));
+        assert_eq!(saved.canvas.brush_panel_position, position);
+        let mut reopened = LineToIoApp::with_settings(editor, saved);
+        let reopened_ctx = egui::Context::default();
+        reopened.toolbar.active = Tool::Place(ShapeKind::Rect);
+        check_dock(&reopened_ctx, &mut reopened, position);
+        select_webpage(&mut reopened);
+        check_dock(&reopened_ctx, &mut reopened, position);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn tool_properties_stay_visible_while_dragged_above_the_workspace() -> TestResult {
     for (tool, panel, title) in [
         (

@@ -95,6 +95,7 @@ impl LineToIoApp {
         let (rect, captured, change) = self.webpage_properties.show(
             ctx,
             space,
+            self.preferences.canvas.brush_panel_position,
             (self.session.document_generation(), id),
             source,
             self.canvas.webpage.cards.get(&id),
