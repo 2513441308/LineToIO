@@ -284,7 +284,10 @@ impl ElementStore {
     pub fn remove(&mut self, id: ElementId) -> Option<Element> {
         let i = self.position(id)?;
         self.set_frame_owner(id, None);
-        if self.has_extended_structure() {
+        if self.has_extended_structure()
+            || self.group_of(id).is_some()
+            || self.outline_vertices(id).is_some()
+        {
             Arc::make_mut(&mut self.structure).forget(id);
         }
         let removed = Arc::make_mut(&mut self.blocks[i / BLOCK]).remove(i % BLOCK);

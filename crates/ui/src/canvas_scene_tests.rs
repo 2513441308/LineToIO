@@ -1,6 +1,297 @@
 use super::*;
 
 #[test]
+fn vertex_edit_drag_add_delete_cancel_and_reload() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let id = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let target = add_shape(&mut session, ShapeKind::Rect, 410.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(id),
+        end: ArrowEndpoint::Bound(target),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    session.select(vec![id]);
+    let mut input =
+        |session: &mut Session, events| frame(&ctx, &mut view, session, Tool::Vertices, events);
+    let at = egui::pos2(240., 100.);
+    let moved = egui::pos2(270., 114.);
+    input(&mut session, vec![]);
+    let before = session.doc_version();
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(at), button(at, true)],
+    );
+    input(&mut session, vec![egui::Event::PointerMoved(moved)]);
+    assert_eq!(session.doc_version(), before, "拖动预览期间不修改正式文档");
+    input(&mut session, vec![button(moved, false)]);
+    let store = session.doc().elements();
+    let polygon = store.custom_outline(id).ok_or("missing vertices")?;
+    assert_eq!(polygon[1], Point::new(270., 114.));
+    assert!(matches!(store.get(arrow).map(|e| &e.kind),
+        Some(ElementKind::Arrow { start, end, .. }) if start.binding() == Some(id) && end.binding() == Some(target)));
+    let route = store
+        .arrow_route_for(
+            arrow,
+            ArrowEndpoint::Bound(id),
+            ArrowEndpoint::Bound(target),
+        )
+        .ok_or("missing route")?;
+    assert!(
+        lineto_geom::polygon_edges(&polygon).any(|edge| edge.distance_to_point(route[0]) < 1e-6)
+    );
+    let json = lineto_io::json::to_string(session.doc())?;
+    assert!(json.contains("\"version\": 10"));
+    let opened = lineto_io::json::from_str(&json)?;
+    assert_eq!(opened.elements().custom_outline(id), Some(polygon.clone()));
+    assert_eq!(
+        lineto_render::Scene::from_document(&opened)
+            .geometry()
+            .first(),
+        Some(&SceneGeometry::Shape(
+            lineto_render::ShapeGeometry::Polygon(polygon.clone())
+        ))
+    );
+
+    let midpoint = egui::pos2(185., 107.);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(midpoint), button(midpoint, true)],
+    );
+    input(&mut session, vec![button(midpoint, false)]);
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .outline_vertices(id)
+            .map(<[_]>::len),
+        Some(5)
+    );
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Secondary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    input(&mut session, vec![secondary(midpoint, true)]);
+    input(&mut session, vec![secondary(midpoint, false)]);
+    assert_eq!(
+        session.doc().elements().custom_outline(id),
+        Some(polygon.clone())
+    );
+
+    let cancelled = session.doc_version();
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(moved), button(moved, true)],
+    );
+    let invalid = egui::pos2(70., 180.);
+    input(
+        &mut session,
+        vec![
+            egui::Event::PointerMoved(invalid),
+            key_event(egui::Key::Escape),
+        ],
+    );
+    input(&mut session, vec![button(invalid, false)]);
+    assert_eq!(session.doc_version(), cancelled);
+    let rejected = session.execute(Command::SetVertices {
+        id,
+        points: vec![polygon[0], polygon[2], polygon[1], polygon[3]],
+    });
+    assert!(matches!(
+        rejected,
+        lineto_engine::CommandOutcome::Rejected { .. }
+    ));
+    assert!(matches!(
+        session.execute(Command::SetVertices {
+            id,
+            points: polygon[..2].to_vec()
+        }),
+        lineto_engine::CommandOutcome::Rejected { .. }
+    ));
+    session.undo();
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .outline_vertices(id)
+            .map(<[_]>::len),
+        Some(5)
+    );
+    Ok(())
+}
+
+#[test]
+fn fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let corners = [
+        Point::new(100., 100.),
+        Point::new(300., 100.),
+        Point::new(300., 200.),
+        Point::new(100., 200.),
+    ];
+    for (a, b) in corners.windows(2).map(|pair| (pair[0], pair[1])) {
+        session.execute(Command::AddStroke {
+            points: vec![a, b],
+            style: Style::default(),
+        });
+    }
+    let mut view = CanvasView::new();
+    let color = [78, 104, 220, 220];
+    view.new_style.fill = color;
+    let click = |view: &mut CanvasView, session: &mut Session, point: Point| {
+        let (x, y) = view.to_screen(point.x, point.y);
+        let pos = egui::pos2(x as f32, y as f32);
+        frame(
+            &ctx,
+            view,
+            session,
+            Tool::Fill,
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        );
+        frame(&ctx, view, session, Tool::Fill, vec![button(pos, false)]);
+    };
+    frame(&ctx, &mut view, &mut session, Tool::Fill, vec![]);
+    let left = Point::new(150., 150.);
+    let version = session.doc_version();
+    click(&mut view, &mut session, left);
+    assert_eq!(session.doc_version(), version, "开放边界不能提交");
+
+    for points in [
+        vec![corners[3], corners[0]],
+        vec![Point::new(200., 100.), Point::new(200., 200.)],
+    ] {
+        session.execute(Command::AddStroke {
+            points,
+            style: Style::default(),
+        });
+    }
+    click(&mut view, &mut session, left);
+    let fill = session
+        .doc()
+        .elements()
+        .iter()
+        .last()
+        .ok_or("missing fill")?
+        .clone();
+    assert_eq!(fill.style.fill, color);
+    assert_eq!(fill.bounds(), Rect::new(100., 100., 200., 200.));
+    session.undo();
+    assert_eq!(session.doc().elements().len(), 5);
+    view.nudge_zoom(1.25);
+    click(&mut view, &mut session, left);
+    assert_eq!(session.doc().elements().iter().last(), Some(&fill));
+
+    let reopened = lineto_io::json::from_str(&lineto_io::json::to_string(session.doc())?)?;
+    assert_eq!(reopened.elements().get(fill.id), Some(&fill));
+    click(&mut view, &mut session, Point::new(250., 150.));
+    assert_eq!(
+        session
+            .doc()
+            .elements()
+            .iter()
+            .last()
+            .ok_or("missing right fill")?
+            .bounds(),
+        Rect::new(200., 100., 300., 200.)
+    );
+    Ok(())
+}
+
+#[test]
+fn canvas_group_marquee_click_drag_reopen_and_undo() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut view = CanvasView::new();
+    let mut session = Session::new();
+    let a = add_shape(&mut session, ShapeKind::Rect, 100.0);
+    let b = add_shape(&mut session, ShapeKind::Rect, 310.0);
+    session.execute(Command::AddArrow {
+        start: ArrowEndpoint::Bound(a),
+        end: ArrowEndpoint::Bound(b),
+        style: Style::default(),
+    });
+    let arrow = session.selection().ids()[0];
+    let mut input = |session: &mut Session, events| {
+        frame(&ctx, &mut view, session, Tool::Select, events);
+    };
+    let start = egui::pos2(80.0, 80.0);
+    let end = egui::pos2(470.0, 185.0);
+    input(&mut session, vec![]);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    input(&mut session, vec![egui::Event::PointerMoved(end)]);
+    input(&mut session, vec![button(end, false)]);
+    let ids = session.selection().ids().to_vec();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&arrow));
+    assert!(matches!(
+        session.execute(Command::Group { ids }),
+        lineto_engine::CommandOutcome::Applied { .. }
+    ));
+
+    let before = session.doc().elements().bounds().ok_or("missing bounds")?;
+    let grab = egui::pos2(160.0, 129.0);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(grab), button(grab, true)],
+    );
+    input(&mut session, vec![button(grab, false)]);
+    assert_eq!(session.selection().ids().len(), 3);
+    input(&mut session, vec![button(grab, true)]);
+    let middle = grab + egui::vec2(20.0, 12.0);
+    let moved = grab + egui::vec2(40.0, 24.0);
+    input(&mut session, vec![egui::Event::PointerMoved(middle)]);
+    input(&mut session, vec![egui::Event::PointerMoved(moved)]);
+    input(&mut session, vec![button(moved, false)]);
+    let after = session.doc().elements().bounds().ok_or("missing bounds")?;
+    assert_eq!(
+        after,
+        Rect::new(
+            before.min_x + 40.,
+            before.min_y + 24.,
+            before.max_x + 40.,
+            before.max_y + 24.
+        )
+    );
+    session.undo();
+    assert_eq!(session.doc().elements().bounds(), Some(before));
+    assert_eq!(
+        session.doc().elements().group_of(b).map(<[_]>::len),
+        Some(3)
+    );
+    session.redo();
+
+    let reopened = lineto_io::json::from_str(&lineto_io::json::to_string(session.doc())?)?;
+    session.load(reopened);
+    assert_eq!(
+        session.doc().elements().group_of(a).map(<[_]>::len),
+        Some(3)
+    );
+    input(&mut session, vec![]);
+    input(
+        &mut session,
+        vec![egui::Event::PointerMoved(moved), button(moved, true)],
+    );
+    input(&mut session, vec![button(moved, false)]);
+    assert_eq!(session.selection().ids().len(), 3);
+    session.execute(Command::Ungroup { ids: vec![a] });
+    assert!(session.doc().elements().group_of(a).is_none());
+    session.undo();
+    let store = session.doc().elements();
+    assert_eq!(store.group_of(a).map(<[_]>::len), Some(3));
+    assert!(matches!(store.get(arrow).map(|e| &e.kind),
+        Some(ElementKind::Arrow { start, end, .. }) if start.binding() == Some(a) && end.binding() == Some(b)));
+    Ok(())
+}
+
+#[test]
 fn scene_cache_matches_full_walk_across_edits_history_and_document_identity() -> Result<(), String>
 {
     let mut session = Session::new();

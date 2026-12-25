@@ -4,6 +4,93 @@ use lineto_doc::{ArrowEndpoint, Document, Element, ElementKind, ShapeKind, Style
 use lineto_geom::Rect;
 
 #[test]
+fn canvas_group_version_ten_round_trip_and_invalid_members()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = lineto_io::json::from_str(include_str!("fixtures/v1.lto"))?;
+    let original = lineto_io::json::to_string(&doc)?;
+    let ids: Vec<_> = doc.elements().iter().map(|e| e.id).take(2).collect();
+    let members = doc.elements_mut().group(&ids)?;
+    let path = std::env::temp_dir().join(format!("lineto-group-{}.lto", std::process::id()));
+    lineto_io::save(&path, &doc)?;
+    let text = std::fs::read_to_string(&path)?;
+    assert!(text.contains("\"version\": 10"));
+    let mut opened = lineto_io::open(&path)?;
+    assert_eq!(opened.elements().group_of(ids[0]), Some(members.as_slice()));
+    assert!(matches!(
+        lineto_io::save_legacy(&path, &opened),
+        Err(lineto_io::json::Error::UnsupportedDocumentStructure)
+    ));
+    assert_eq!(std::fs::read_to_string(&path)?, text);
+    opened.elements_mut().ungroup(&ids)?;
+    assert_eq!(lineto_io::json::to_string(&opened)?, original);
+    std::fs::remove_file(path)?;
+
+    let group = format!("[[{},{}]]", members[0].0, members[1].0);
+    for invalid in [
+        format!("[[{},{}]]", ids[0].0, ids[0].0),
+        format!("[[{}]]", ids[0].0),
+        format!("[[{},{}]]", ids[0].0, u64::MAX),
+        format!("[{0},{0}]", &group[1..group.len() - 1]),
+    ] {
+        assert!(lineto_io::json::from_str(&text.replace(&group, &invalid)).is_err());
+    }
+    assert!(lineto_io::json::from_str(&text.replace("\"version\": 10", "\"version\": 9")).is_err());
+    Ok(())
+}
+
+#[test]
+fn group_and_outline_survive_portable_document_and_canvas_block()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::{DocumentSettings, ElementId, ParentRelation};
+    use lineto_geom::Point;
+    let mut doc = lineto_io::json::from_str(include_str!("fixtures/v1.lto"))?;
+    let ids = [ElementId(1), ElementId(2)];
+    let outline = vec![Point::new(0., 0.), Point::new(1., 0.), Point::new(0.5, 1.)];
+    doc.elements_mut()
+        .restore_outline(ids[0], outline.clone())?;
+    doc.elements_mut().group(&ids)?;
+    doc.elements_mut().set_container(ids[1], Some(ids[0]))?;
+    let check = |doc: &Document| {
+        let elements = doc.elements();
+        assert_eq!(elements.group_of(ids[0]), Some(ids.as_slice()));
+        assert_eq!(elements.outline_vertices(ids[0]), Some(outline.as_slice()));
+        assert_eq!(
+            elements.parent_of(ids[1]),
+            Some(ParentRelation::Container(ids[0]))
+        );
+    };
+    let dir = std::env::temp_dir().join(format!("lineto-merged-codecs-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let library = lineto_io::blocks::BlockLibrary::new(dir.join("blocks"));
+    library.save("混合画布块", &doc)?;
+    check(&library.open("混合画布块")?);
+
+    let layer = doc.elements_mut().create_layer("前景".into())?;
+    doc.elements_mut().move_to_layer(&ids[..1], layer)?;
+    let settings = DocumentSettings {
+        background: Some([10, 20, 40, 0]),
+        ..Default::default()
+    };
+    doc.set_settings(settings)
+        .map_err(|_| "portable settings")?;
+    let path = dir.join("portable.lto");
+    lineto_io::save(&path, &doc)?;
+    let bytes = std::fs::read(&path)?;
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    let opened = lineto_io::open(&path)?;
+    check(&opened);
+    assert_eq!(opened.settings(), settings);
+    assert_eq!(opened.elements().element_layer(ids[0]), layer);
+    assert_eq!(opened.elements().element_layer(ids[1]), layer);
+    assert_eq!(lineto_io::encode_document(&opened)?, bytes);
+    check(&lineto_io::decode_document(&bytes)?);
+    assert!(lineto_io::save_legacy(&path, &opened).is_err());
+    assert_eq!(std::fs::read(&path)?, bytes);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn legacy_save_refuses_document_settings_without_replacing_existing_file()
 -> Result<(), Box<dyn std::error::Error>> {
     use lineto_doc::DocumentSettings;

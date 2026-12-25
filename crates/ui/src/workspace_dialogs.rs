@@ -1,9 +1,12 @@
 //! 专用模态：命令搜索与帮助共享外壳，但不把帮助做成菜单的返回页。
 use super::{export_dialog::ExportDialog, settings_editor::SettingsEditor};
 use crate::{toolbar::Tool, ui_icons::Icon, ui_style};
-use lineto_doc::ShapeKind;
 use lineto_engine::Session;
 use lineto_io::settings::ToolKeys;
+
+#[path = "workspace_dialogs/blocks.rs"]
+mod blocks;
+use blocks::{BlockDialog, BlockEvent, Blocks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -12,6 +15,8 @@ pub(super) enum Action {
     Redo,
     Delete,
     ToggleLock,
+    Group,
+    Ungroup,
     ZoomIn,
     ZoomOut,
     ResetView,
@@ -22,78 +27,17 @@ pub(super) enum Action {
     Open,
     Save,
     SaveAs,
+    SaveBlock,
+    BlockLibrary,
     Export,
     InsertImage,
     RenameFrame,
     ImportMermaid,
     EmbedWebpage,
 }
-#[derive(Clone, Copy)]
-struct Shortcut {
-    key: egui::Key,
-    modifiers: egui::Modifiers,
-    text: &'static str,
-}
-
-impl Action {
-    fn shortcut(self) -> Option<Shortcut> {
-        use egui::{Key, Modifiers};
-        let (key, modifiers, text) = match self {
-            Self::New => (Key::N, Modifiers::COMMAND, "Ctrl+N"),
-            Self::Open => (Key::O, Modifiers::COMMAND, "Ctrl+O"),
-            Self::Save => (Key::S, Modifiers::COMMAND, "Ctrl+S"),
-            Self::SaveAs => (
-                Key::S,
-                Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                "Ctrl+Shift+S",
-            ),
-            Self::Undo | Self::Redo => {
-                return HISTORY
-                    .iter()
-                    .find(|item| item.entry.action == self)
-                    .map(|item| item.shortcut);
-            }
-            Self::Delete => (Key::Delete, Modifiers::NONE, "Delete"),
-            Self::Commands => (Key::K, Modifiers::COMMAND, "Ctrl+K"),
-            _ => return None,
-        };
-        Some(Shortcut {
-            key,
-            modifiers,
-            text,
-        })
-    }
-
-    pub fn shortcut_text(self) -> Option<&'static str> {
-        self.shortcut().map(|shortcut| shortcut.text)
-    }
-
-    fn display_shortcut(self, keys: &ToolKeys, tools: &[Tool]) -> Option<&'static str> {
-        match self {
-            Self::Tool(tool) if tools.contains(&tool) => tool.shortcut_text(keys),
-            _ => self.shortcut_text(),
-        }
-    }
-
-    pub fn shortcut_pressed(self, input: &egui::InputState) -> bool {
-        self.shortcut().is_some_and(|shortcut| {
-            if shortcut.modifiers.command
-                && (!input.modifiers.command
-                    || (matches!(self, Self::Save | Self::SaveAs | Self::Undo | Self::Redo)
-                        && input.modifiers.shift != shortcut.modifiers.shift))
-            {
-                return false;
-            }
-            input.key_pressed(shortcut.key)
-                || (self == Self::Delete && input.key_pressed(egui::Key::Backspace))
-        })
-    }
-
-    pub fn consume_shortcut(self, input: &mut egui::InputState) -> bool {
-        self.shortcut()
-            .is_some_and(|shortcut| input.consume_key(shortcut.modifiers, shortcut.key))
-    }
-}
+#[path = "workspace_dialogs/action_shortcuts.rs"]
+mod action_shortcuts;
+use action_shortcuts::{Shortcut, selected_frame};
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -235,6 +179,20 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "eraser",
     },
     Entry {
+        action: Action::Group,
+        label: "编组",
+        icon: Icon::Group(true),
+        group: "编辑",
+        keywords: "合并 组合 group",
+    },
+    Entry {
+        action: Action::Ungroup,
+        label: "解组",
+        icon: Icon::Group(false),
+        group: "编辑",
+        keywords: "分离 取消组合 ungroup",
+    },
+    Entry {
         action: Action::ToggleLock,
         label: "锁定或解锁所选对象",
         icon: Icon::Lock(true),
@@ -286,6 +244,34 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "图片 照片 image PNG JPEG",
     },
     HISTORY[1].entry,
+    Entry {
+        action: Action::SaveBlock,
+        label: "保存为块",
+        icon: Icon::Save,
+        group: "文件",
+        keywords: "选区 模板 复用 save block",
+    },
+    Entry {
+        action: Action::BlockLibrary,
+        label: "块库",
+        icon: Icon::Open,
+        group: "文件",
+        keywords: "插入 模板 复用 insert block",
+    },
+    Entry {
+        action: Action::Tool(Tool::Vertices),
+        label: "编辑顶点",
+        icon: Icon::Vertices,
+        group: "编辑",
+        keywords: "轮廓 自定义形状 拖动 加点 右键删点 vertices",
+    },
+    Entry {
+        action: Action::Tool(Tool::Fill),
+        label: "区域填色",
+        icon: Icon::Fill,
+        group: "绘图",
+        keywords: "填充 油漆桶 闭合 fill",
+    },
     Entry {
         action: Action::Tool(Tool::Frame),
         label: "画框工具",
@@ -357,38 +343,6 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "配置 偏好 预设 settings",
     },
 ];
-impl Action {
-    pub fn enabled(self, session: &Session, editing: bool) -> bool {
-        match self {
-            Self::Commands | Self::Help => true,
-            Self::Undo => !editing && session.history().can_undo(),
-            Self::Redo => !editing && session.history().can_redo(),
-            Self::Delete => {
-                !editing
-                    && session
-                        .selection()
-                        .ids()
-                        .iter()
-                        .any(|id| session.doc().can_delete(*id))
-            }
-            Self::ToggleLock => !editing && !session.selection().ids().is_empty(),
-            Self::InsertImage | Self::Export => cfg!(windows) && !editing,
-            Self::RenameFrame => !editing && selected_frame(session).is_some(),
-            // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
-            _ => !editing,
-        }
-    }
-}
-fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
-    let [id] = session.selection().ids() else {
-        return None;
-    };
-    session
-        .doc()
-        .elements()
-        .get(*id)
-        .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Dialog {
@@ -398,6 +352,7 @@ pub(super) enum Dialog {
     RenameFrame(lineto_doc::ElementId),
     ImportMermaid,
     Export,
+    Block(BlockDialog),
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -411,8 +366,23 @@ pub(super) struct WorkspaceDialogs {
     mermaid_preview: Option<Result<(lineto_doc::Document, lineto_render::Display), String>>,
     mermaid_import: Option<lineto_doc::Document>,
     export: ExportDialog,
+    blocks: Blocks,
 }
 impl WorkspaceDialogs {
+    pub fn open_blocks(&mut self, ctx: &egui::Context, session: &Session, save: bool) {
+        let kind = if save {
+            BlockDialog::Save
+        } else {
+            BlockDialog::Library
+        };
+        self.open(ctx, Dialog::Block(kind), None);
+        self.blocks.begin(kind, session);
+    }
+
+    pub fn take_block_event(&mut self) -> Option<BlockEvent> {
+        self.blocks.take_event()
+    }
+
     pub fn open_export(
         &mut self,
         ctx: &egui::Context,
@@ -476,6 +446,9 @@ impl WorkspaceDialogs {
     fn close(&mut self, ctx: &egui::Context) {
         if matches!(self.active, Some(Dialog::Export)) {
             self.export.close();
+        }
+        if matches!(self.active, Some(Dialog::Block(_))) {
+            self.blocks.close(ctx);
         }
         self.active = None;
         ctx.memory_mut(|m| {
@@ -542,6 +515,7 @@ impl WorkspaceDialogs {
             Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
             Dialog::RenameFrame(_) => 112.0,
+            Dialog::Block(kind) => kind.height(screen.height()),
             Dialog::Export => (screen.height() - 64.0).clamp(264.0, 540.0),
             Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
         }
@@ -578,99 +552,19 @@ impl WorkspaceDialogs {
                 Dialog::RenameFrame(id) => {
                     close = self.show_frame_name(ui, width, id, composing_this_frame)
                 }
+                Dialog::Block(kind) => {
+                    close = self.blocks.show(
+                        ui,
+                        kind,
+                        &mut self.query,
+                        &mut self.focus,
+                        composing_this_frame,
+                    );
+                }
                 Dialog::Settings => {
                     close = settings.show(ui, height);
                 }
-                Dialog::Help => {
-                    ui.horizontal(|ui| {
-                        ui.heading("操作说明");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui_style::icon_button(
-                                ui,
-                                "workspace_dialog_close",
-                                Icon::Close,
-                                "关闭",
-                                true,
-                            )
-                            .clicked();
-                        });
-                    });
-                    ui.separator();
-                    let note = ui.painter().layout(
-                        "绘图尚未保存到文件，关闭绘图窗口会丢失内容。".into(),
-                        egui::TextStyle::Small.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                        ui.available_width(),
-                    );
-                    let footer_height = note.size().y + ui.spacing().item_spacing.y * 3.0;
-                    egui::ScrollArea::vertical()
-                        .max_height((ui.available_height() - footer_height).max(0.0))
-                        .show(ui, |ui| {
-                            for (icon, label, key) in [
-                                (
-                                    Icon::Select,
-                                    "选择与移动",
-                                    Tool::Select.shortcut_text(tool_keys).unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Shape(ShapeKind::Rect),
-                                    "矩形工具",
-                                    Tool::Place(ShapeKind::Rect)
-                                        .shortcut_text(tool_keys)
-                                        .unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Shape(ShapeKind::Ellipse),
-                                    "圆形工具",
-                                    Tool::Place(ShapeKind::Ellipse)
-                                        .shortcut_text(tool_keys)
-                                        .unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Shape(ShapeKind::Diamond),
-                                    "多边形工具",
-                                    Tool::Place(ShapeKind::Diamond)
-                                        .shortcut_text(tool_keys)
-                                        .unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Arrow,
-                                    "箭头",
-                                    Tool::Connect.shortcut_text(tool_keys).unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Text,
-                                    "原位文字",
-                                    Tool::Text.shortcut_text(tool_keys).unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Pen,
-                                    "画笔",
-                                    Tool::Pen.shortcut_text(tool_keys).unwrap_or(""),
-                                ),
-                                (
-                                    Icon::Eraser,
-                                    "橡皮",
-                                    Tool::Eraser.shortcut_text(tool_keys).unwrap_or(""),
-                                ),
-                                (Icon::Font, "完成文字", "Ctrl+Enter"),
-                                (Icon::Close, "取消草稿", "Escape"),
-                                (Icon::View, "平移画布", "中键 / 空格拖动"),
-                                (Icon::ZoomIn, "缩放画布", "滚轮"),
-                                HISTORY[0].help_row(),
-                                HISTORY[1].help_row(),
-                                (
-                                    Icon::Search,
-                                    "命令查找",
-                                    Action::Commands.shortcut_text().unwrap_or(""),
-                                ),
-                            ] {
-                                ui_style::shortcut_row(ui, icon, label, key);
-                            }
-                        });
-                    ui.separator();
-                    ui.label(note);
-                }
+                Dialog::Help => close = action_shortcuts::show_help(ui, tool_keys),
                 Dialog::Commands => {
                     ui.horizontal(|ui| {
                         let input_width = ui.available_width()
@@ -920,9 +814,38 @@ fn truncate_utf8(value: &mut String, limit: usize) {
     value.truncate(end);
 }
 
+impl super::LineToIoApp {
+    pub(super) fn apply_dialog_results(&mut self, ctx: &egui::Context) {
+        if let Some((id, name)) = self.dialogs.take_frame_rename() {
+            self.session
+                .execute(lineto_engine::Command::RenameFrame { id, name });
+            ctx.request_repaint();
+        }
+        if let Some(event) = self.dialogs.take_block_event() {
+            self.apply_block_event(ctx, event);
+        }
+        if let Some(doc) = self.dialogs.take_mermaid_import()
+            && let Some(bounds) = doc.elements().bounds()
+        {
+            let center = self.canvas.viewport_center();
+            let outcome = self.session.execute(lineto_engine::Command::Paste {
+                elements: doc.elements().iter().cloned().collect(),
+                dx: center.x - bounds.center().x,
+                dy: center.y - bounds.center().y,
+            });
+            if let lineto_engine::CommandOutcome::Rejected { reason } = outcome {
+                self.notify(ctx.input(|i| i.time), format!("无法导入流程图：{reason}"));
+            }
+            self.toolbar.active = Tool::Select;
+            ctx.request_repaint();
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use lineto_doc::ShapeKind;
 
     #[test]
     fn mermaid_input_truncates_on_utf8_boundary() {
@@ -946,7 +869,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }
     }
-    fn ready(ctx: &egui::Context, app: &mut LineToIoApp) {
+    pub(super) fn ready(ctx: &egui::Context, app: &mut LineToIoApp) {
         for _ in 0..3 {
             workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
         }
@@ -958,6 +881,7 @@ mod tests {
         workspace_click(ctx, app, p);
         ready(ctx, app);
     }
+
     #[test]
     fn search_empty_results_keyboard_navigation_and_escape_preserve_canvas() {
         let ctx = egui::Context::default();

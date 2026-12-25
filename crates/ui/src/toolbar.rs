@@ -19,6 +19,8 @@ pub enum Tool {
     SmartPen,
     Eraser,
     Frame,
+    Fill,
+    Vertices,
 }
 
 impl Tool {
@@ -34,7 +36,7 @@ impl Tool {
             Self::Text => keys.text,
             Self::Pen | Self::SmartPen => keys.ink_keys()[0],
             Self::Eraser => keys.ink_keys()[1],
-            Self::Frame => return None,
+            Self::Frame | Self::Fill | Self::Vertices => return None,
         };
         egui::Key::from_name(key.encode_utf8(&mut [0; 4]))
     }
@@ -54,6 +56,8 @@ impl Tool {
             Tool::SmartPen => "smart_pen",
             Tool::Eraser => "eraser",
             Tool::Frame => "frame",
+            Tool::Fill => "fill",
+            Tool::Vertices => "vertices",
         }
     }
 
@@ -194,6 +198,7 @@ pub(crate) struct ToolStyles {
     arrow: lineto_doc::Style,
     text: lineto_doc::Style,
     pen: lineto_doc::Style,
+    fill: lineto_doc::Style,
 }
 impl ToolStyles {
     pub fn shape_styles(&self) -> &lineto_engine::SmartPenStyles {
@@ -206,6 +211,10 @@ impl ToolStyles {
             arrow: prefs.arrow_style(),
             text: prefs.text_style(),
             pen: lineto_doc::Style::default(),
+            fill: lineto_doc::Style {
+                fill: [94, 115, 224, 210],
+                ..lineto_doc::Style::default()
+            },
         }
     }
 
@@ -234,7 +243,8 @@ impl ToolStyles {
             Tool::Connect => self.arrow.clone(),
             Tool::Text => self.text.clone(),
             Tool::Pen => self.pen.clone(),
-            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {
+            Tool::Fill => self.fill.clone(),
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame | Tool::Vertices => {
                 lineto_doc::Style::default()
             }
         }
@@ -245,7 +255,8 @@ impl ToolStyles {
             Tool::Connect => self.arrow = style,
             Tool::Text => self.text = style,
             Tool::Pen => self.pen = style,
-            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
+            Tool::Fill => self.fill = style,
+            Tool::Select | Tool::SmartPen | Tool::Eraser | Tool::Frame | Tool::Vertices => {}
         }
     }
 }

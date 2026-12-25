@@ -135,15 +135,25 @@ pub(crate) fn hit_candidates<'a>(
                 }
             }
             ElementKind::Shape { kind, bounds, .. } => {
-                let hit = match shapes {
-                    ShapeHitMode::Bounds => bounds.contains(point),
-                    ShapeHitMode::Outline { margin } => lineto_doc::outline_proximity(
-                        *kind,
-                        *bounds,
-                        f64::from(element.style.corner_radius),
-                        point,
-                    )
-                    .is_some_and(|proximity| proximity.distance <= margin),
+                let hit = if let Some(points) = elements.custom_outline(element.id) {
+                    let margin = match shapes {
+                        ShapeHitMode::Bounds => tolerance.stroke,
+                        ShapeHitMode::Outline { margin } => margin,
+                    };
+                    lineto_geom::polygon_contains(&points, point)
+                        || lineto_geom::polygon_edges(&points)
+                            .any(|edge| edge.distance_to_point(point) <= margin)
+                } else {
+                    match shapes {
+                        ShapeHitMode::Bounds => bounds.contains(point),
+                        ShapeHitMode::Outline { margin } => lineto_doc::outline_proximity(
+                            *kind,
+                            *bounds,
+                            f64::from(element.style.corner_radius),
+                            point,
+                        )
+                        .is_some_and(|proximity| proximity.distance <= margin),
+                    }
                 };
                 if hit {
                     return Some(element.id);
@@ -252,7 +262,12 @@ pub(crate) fn marquee_candidates<'a>(
 fn geometry_intersects(elements: &ElementStore, element: &Element, area: Rect) -> bool {
     match &element.kind {
         ElementKind::Shape { kind, bounds, .. } => {
-            // All current shapes are symmetric and monotone away from each
+            if let Some(points) = elements.custom_outline(element.id) {
+                return lineto_geom::polygon_contains(&points, area.center())
+                    || lineto_geom::polygon_edges(&points)
+                        .any(|edge| edge.clip_to_rect(area).is_some());
+            }
+            // Native shapes are symmetric and monotone away from each
             // center axis. Clamping the center minimizes both absolute offsets.
             let center = Point::new(
                 bounds.min_x * 0.5 + bounds.max_x * 0.5,

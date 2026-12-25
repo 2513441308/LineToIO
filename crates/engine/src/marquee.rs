@@ -46,7 +46,7 @@ impl MarqueeGesture {
             return false;
         }
         let hits = crate::elements_in_marquee_with_mode(session.doc(), self.rect(), mode);
-        session.selection_mut().set(hits);
+        session.select(hits);
         true
     }
 }

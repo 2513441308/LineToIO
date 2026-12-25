@@ -45,11 +45,25 @@ pub(crate) fn paint_geometry(
             painter.add(Shape::ellipse_stroke(center, radius, stroke));
         }
         ShapeGeometry::Polygon(points) => {
-            painter.add(Shape::convex_polygon(
-                points.iter().copied().map(map).collect(),
-                fill,
-                stroke,
-            ));
+            let outline: Vec<_> = points.iter().copied().map(map).collect();
+            let mut turns = points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .zip(points.iter().cycle().skip(2))
+                .map(|((a, b), c)| (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x))
+                .filter(|&turn| turn != 0.0);
+            let first = turns.next().unwrap_or_default().signum();
+            if turns.all(|turn| turn.signum() == first) {
+                painter.add(Shape::convex_polygon(outline, fill, stroke));
+            } else {
+                crate::brush::paint_fill(
+                    painter,
+                    outline.iter().copied(),
+                    lineto_doc::BrushFill::Solid,
+                    fill,
+                );
+                painter.add(Shape::closed_line(outline, stroke));
+            }
         }
         ShapeGeometry::Rectangle { bounds, radius } => {
             let rect = Rect::from_min_max(

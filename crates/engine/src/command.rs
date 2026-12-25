@@ -27,6 +27,20 @@ pub enum Command {
         child: ElementId,
         parent: Option<ElementId>,
     },
+    Group {
+        ids: Vec<ElementId>,
+    },
+    SetVertices {
+        id: ElementId,
+        points: Vec<Point>,
+    },
+    FillRegion {
+        point: Point,
+        color: [u8; 4],
+    },
+    Ungroup {
+        ids: Vec<ElementId>,
+    },
     PasteFragment {
         fragment: crate::DocumentFragment,
         layer: lineto_doc::LayerId,
@@ -166,6 +180,10 @@ impl Command {
             Command::RemoveDocumentLayer { .. } => "remove_document_layer",
             Command::MoveToDocumentLayer { .. } => "move_to_document_layer",
             Command::SetContainer { .. } => "set_container",
+            Command::Group { .. } => "group",
+            Command::SetVertices { .. } => "set_vertices",
+            Command::FillRegion { .. } => "fill_region",
+            Command::Ungroup { .. } => "ungroup",
             Command::PasteFragment { .. } => "paste_fragment",
             Command::AddWebpage { .. } => "add_webpage",
             Command::SetWebpageSource { .. } => "set_webpage_source",

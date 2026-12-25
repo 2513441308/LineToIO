@@ -6,17 +6,31 @@ use lineto_doc::{
 };
 use lineto_geom::Rect;
 
-use super::{Error, invalid, syntax, valid_font_name, valid_webpage_bounds, validate_arrows};
+use super::{
+    Error, groups, invalid, syntax, valid_font_name, valid_webpage_bounds, validate_arrows,
+};
 use crate::FORMAT_VERSION;
 
 // ---------------------------------------------------------------- 写出
 
 /// 把文档写成 JSON 文本。
 pub fn to_string(doc: &Document) -> Result<String, Error> {
+    encode(doc, false)
+}
+
+pub(crate) fn encode_legacy(doc: &Document) -> Result<String, Error> {
+    if groups::needs_v10(doc) {
+        return Err(Error::UnsupportedDocumentStructure);
+    }
+    to_string(doc)
+}
+
+pub(crate) fn encode(doc: &Document, block: bool) -> Result<String, Error> {
     if doc.settings() != lineto_doc::DocumentSettings::default() {
         return Err(Error::UnsupportedDocumentSettings);
     }
-    if doc.elements().has_extended_structure() {
+    if doc.elements().has_extended_structure() && !(block && groups::block_structure_supported(doc))
+    {
         return Err(Error::UnsupportedDocumentStructure);
     }
     let mut out = String::with_capacity(256 + doc.elements().len() * 256);
@@ -72,7 +86,9 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
             _ => None,
         })
         .max();
-    out.push_str(if let Some(version) = webpage_version {
+    out.push_str(if groups::needs_v10(doc) {
+        "10"
+    } else if let Some(version) = webpage_version {
         version
     } else if has_frames {
         "7"
@@ -99,6 +115,7 @@ pub fn to_string(doc: &Document) -> Result<String, Error> {
         }
         out.push(']');
     }
+    groups::write(&mut out, doc, block)?;
     write_elements(&mut out, doc, &image_ids)?;
     out.push_str("}\n");
     syntax::check_generated(&out)?;

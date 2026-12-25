@@ -7,6 +7,8 @@ const FILES: &[(Action, Icon, &str)] = &[
     (Action::Open, Icon::Open, "打开…"),
     (Action::Save, Icon::Save, "保存"),
     (Action::SaveAs, Icon::Save, "另存为…"),
+    (Action::SaveBlock, Icon::Save, "保存为块…"),
+    (Action::BlockLibrary, Icon::Open, "块库…"),
     #[cfg(windows)]
     (Action::Export, Icon::Image, "导出图像…"),
     (Action::InsertImage, Icon::Image, "插入图像…"),
@@ -14,6 +16,11 @@ const FILES: &[(Action, Icon, &str)] = &[
         Action::Tool(crate::toolbar::Tool::Frame),
         Icon::Frame,
         "画框工具",
+    ),
+    (
+        Action::Tool(crate::toolbar::Tool::Fill),
+        Icon::Fill,
+        "区域填色",
     ),
     (Action::ImportMermaid, Icon::Flowchart, "导入 Mermaid…"),
     (Action::EmbedWebpage, Icon::Webpage, "放置网页"),
@@ -67,7 +74,12 @@ fn rows(ui: &mut egui::Ui, width: f32, below: f32, show: impl FnOnce(&mut egui::
 #[derive(Default)]
 pub(super) struct MainMenu;
 impl MainMenu {
-    pub fn show(&mut self, response: &egui::Response, editing: bool) -> Option<Action> {
+    pub fn show(
+        &mut self,
+        response: &egui::Response,
+        session: &lineto_engine::Session,
+        editing: bool,
+    ) -> Option<Action> {
         let mut action = None;
         let search = (Icon::Search, "命令查找", Action::Commands.shortcut_text());
         let view = (Icon::View, "视图", Some("›"));
@@ -92,7 +104,7 @@ impl MainMenu {
                 rows(ui, content_width(ui.ctx(), &root), remaining, |ui| {
                     // 主菜单只有当前已实现的命令；标签与快捷键同源，不在两处各写一份。
                     for &(value, icon, label) in FILES {
-                        let enabled = !editing && (value != Action::InsertImage || cfg!(windows));
+                        let enabled = value.enabled(session, editing);
                         if ui_style::main_menu_item(ui, icon, label, value.shortcut_text(), enabled)
                             .clicked()
                         {

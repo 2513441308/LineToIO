@@ -224,6 +224,15 @@ impl CanvasView {
                             fill,
                             stroke,
                         );
+                    } else if let Some(points) = &shape.outline {
+                        crate::shape_paint::paint_geometry(
+                            painter,
+                            &lineto_render::ShapeGeometry::Polygon(points.clone()),
+                            |p| self.paint_point(origin, p),
+                            zoom,
+                            fill,
+                            stroke,
+                        );
                     } else {
                         crate::shape_paint::paint(
                             painter,
@@ -447,7 +456,7 @@ impl CanvasView {
         );
     }
 
-    fn paint_point(&self, origin: Pos2, point: Point) -> Pos2 {
+    pub(super) fn paint_point(&self, origin: Pos2, point: Point) -> Pos2 {
         let (x, y) = self.to_screen(point.x, point.y);
         origin + egui::vec2(x as f32, y as f32)
     }

@@ -1,6 +1,48 @@
 //! 多边形点包含判断。
 
-use crate::Point;
+use crate::{Point, Segment, SegmentIntersection};
+
+pub fn polygon_edges(points: &[Point]) -> impl Iterator<Item = Segment> {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::new(a, b))
+}
+
+/// Edit a simple, nondegenerate contour with an implicit closing edge.
+pub fn valid_polygon(points: &[Point]) -> bool {
+    if !(3..=256).contains(&points.len())
+        || points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return false;
+    }
+    let origin = points[0];
+    let edges: Vec<_> = polygon_edges(points).collect();
+    let twice_area: f64 = edges
+        .iter()
+        .map(|edge| {
+            let (a, b) = (edge.start, edge.end);
+            (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x)
+        })
+        .sum();
+    if !twice_area.is_finite() || twice_area.abs() < 1e-12 {
+        return false;
+    }
+    for (i, edge) in edges.iter().enumerate() {
+        if edge.start.distance(edge.end) <= 1e-9 {
+            return false;
+        }
+        for (j, other) in edges.iter().enumerate().skip(i + 1) {
+            match edge.relation(*other) {
+                Some(SegmentIntersection::Disjoint) => {}
+                Some(SegmentIntersection::Point(_))
+                    if j == i + 1 || (i == 0 && j + 1 == edges.len()) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
 
 /// 偶奇规则判断点是否在多边形内部，边界按现有填充命中语义处理。
 pub fn polygon_contains(points: &[Point], point: Point) -> bool {

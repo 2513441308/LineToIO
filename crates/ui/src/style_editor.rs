@@ -105,6 +105,7 @@ impl StyleEditor {
                         | PropertyKind::Stroke
                         | PropertyKind::Eraser
                         | PropertyKind::Text
+                        | PropertyKind::Fill
                 )
             );
     }
@@ -227,6 +228,7 @@ impl StyleEditor {
             _ => {
                 let mut bottom_width = match kind {
                     PropertyKind::Shape => 584.0,
+                    PropertyKind::Fill => 196.0,
                     PropertyKind::Arrow => 634.0,
                     PropertyKind::Text => 694.0,
                     PropertyKind::Stroke => brush_controls::BOTTOM_PEN_WIDTH,
@@ -269,6 +271,14 @@ impl StyleEditor {
                     let mut contents = |ui: &mut egui::Ui| {
                         match kind {
                             PropertyKind::Shape => controls::shape(ui, style, shortcuts, placement),
+                            PropertyKind::Fill => controls::color_row_with_placement(
+                                ui,
+                                "填充",
+                                &mut style.fill,
+                                true,
+                                &shortcuts.colors,
+                                Some(placement),
+                            ),
                             PropertyKind::Arrow => controls::arrow(ui, style, shortcuts, placement),
                             PropertyKind::Text => controls::text(
                                 ui,

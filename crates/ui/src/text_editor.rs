@@ -8,6 +8,10 @@ use lineto_log::{next_op, with_op};
 #[path = "text_editor_independent.rs"]
 mod independent;
 
+#[cfg(test)]
+#[path = "text_editor_input_tests.rs"]
+mod input_tests;
+
 #[derive(Debug)]
 struct Draft {
     target: Option<ElementId>,
@@ -567,80 +571,7 @@ mod tests {
         editor.cancel();
         assert!(s.history().can_redo());
     }
-    #[test]
-    fn editor_target_is_stable_and_composition_does_not_confirm() {
-        let ctx = egui::Context::default();
-        let mut editor = TextEditor::default();
-        let mut s = Session::new();
-        s.execute(Command::AddShape {
-            kind: lineto_doc::ShapeKind::Rect,
-            bounds: Rect::new(0.0, 0.0, 160.0, 100.0),
-            style: Style::default(),
-        });
-        let id = s.selection().ids()[0];
-        editor.begin(
-            Some(id),
-            Rect::default(),
-            "original".into(),
-            Style::default(),
-        );
-        editor.begin(
-            None,
-            Rect::default(),
-            "wrong target".into(),
-            Style::default(),
-        );
-        let run =
-            |editor: &mut TextEditor, s: &mut Session, mut events: Vec<egui::Event>, modifiers| {
-                events.insert(0, egui::Event::ModifiersChanged(modifiers));
-                ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(640.0, 400.0),
-                        )),
-                        events,
-                        ..Default::default()
-                    },
-                    |_| editor.show(&ctx, s),
-                )
-                .drop_without_applying_deltas();
-            };
-        run(&mut editor, &mut s, vec![], egui::Modifiers::NONE);
-        let enter = egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::CTRL,
-        };
-        run(
-            &mut editor,
-            &mut s,
-            vec![
-                egui::Event::Ime(egui::ImeEvent::Preedit {
-                    text: "zhong".into(),
-                    active_range_chars: None,
-                }),
-                enter.clone(),
-            ],
-            egui::Modifiers::CTRL,
-        );
-        assert!(editor.is_open());
-        assert_eq!(s.doc().elements().len(), 1);
-        run(
-            &mut editor,
-            &mut s,
-            vec![egui::Event::Ime(egui::ImeEvent::Commit("中".into()))],
-            egui::Modifiers::NONE,
-        );
-        run(&mut editor, &mut s, vec![enter], egui::Modifiers::CTRL);
-        assert!(!editor.is_open());
-        assert_eq!(s.doc().elements().len(), 1);
-        assert!(
-            matches!(s.doc().elements().get(id).map(|e|&e.kind),Some(lineto_doc::ElementKind::Shape{text,..}) if !text.contains("wrong target") && !text.ends_with('\n'))
-        );
-    }
+
     #[test]
     fn text_tool_opens_a_draft_and_does_not_pan_while_editing() {
         use super::super::{CanvasView, Tool, Toolbar};

@@ -16,6 +16,7 @@ mod raster;
 mod store;
 mod stroke;
 mod structure;
+mod vertices;
 
 pub use document::{Document, DocumentGrid, DocumentSettings, DocumentSettingsError};
 pub use element::{

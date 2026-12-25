@@ -2,6 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+#[path = "groups.rs"]
+mod groups;
+
 use crate::{Element, ElementId, ElementKind, ElementStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,8 +47,10 @@ impl ParentRelation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Structure {
+    pub(crate) outlines: BTreeMap<ElementId, Arc<[lineto_geom::Point]>>,
+    groups: groups::Groups,
     layers: Vec<DocumentLayer>,
     next_layer: u64,
     membership: BTreeMap<ElementId, LayerId>,
@@ -56,6 +61,8 @@ pub(crate) struct Structure {
 impl Default for Structure {
     fn default() -> Self {
         Self {
+            outlines: BTreeMap::new(),
+            groups: groups::Groups::default(),
             layers: vec![DocumentLayer::default_layer()],
             next_layer: 1,
             membership: BTreeMap::new(),
@@ -82,6 +89,8 @@ impl Structure {
     }
 
     pub(crate) fn forget(&mut self, id: ElementId) {
+        self.outlines.remove(&id);
+        self.groups.forget(id);
         self.membership.remove(&id);
         self.link(id, None);
         if let Some(children) = self.children.remove(&id) {
@@ -153,6 +162,8 @@ impl ElementStore {
             return Err("missing_default_layer");
         }
         let mut next = Structure {
+            outlines: self.structure.outlines.clone(),
+            groups: self.structure.groups.clone(),
             next_layer: layer_ids
                 .last()
                 .ok_or("missing_default_layer")?
@@ -179,6 +190,12 @@ impl ElementStore {
                 .copied()
                 .unwrap_or(LayerId::DEFAULT)
         };
+        if self
+            .groups()
+            .any(|group| group.iter().any(|&id| layer_of(id) != layer_of(group[0])))
+        {
+            return Err("cross_layer_group");
+        }
         let mut framed = BTreeSet::new();
         for element in self.iter() {
             if let ElementKind::Frame { members, .. } = &element.kind {
@@ -359,13 +376,28 @@ impl ElementStore {
 
     /// Breadth-first expansion preserves the caller's roots and never visits an object twice.
     pub fn with_descendants(&self, roots: &[ElementId]) -> Vec<ElementId> {
+        self.expand_relationships(roots, false)
+    }
+
+    pub fn groups_with_descendants(&self, roots: &[ElementId]) -> Vec<ElementId> {
+        self.expand_relationships(roots, true)
+    }
+
+    fn expand_relationships(&self, roots: &[ElementId], include_groups: bool) -> Vec<ElementId> {
         let mut queue: VecDeque<_> = roots.iter().copied().collect();
         let mut seen = BTreeSet::new();
+        let mut groups_seen = BTreeSet::new();
         let mut result = Vec::new();
         while let Some(id) = queue.pop_front() {
             if seen.insert(id) {
                 result.push(id);
                 queue.extend(self.children_of(id));
+                if include_groups
+                    && let Some(group) = self.group_of(id)
+                    && groups_seen.insert(group[0])
+                {
+                    queue.extend(group.iter().copied());
+                }
             }
         }
         result
@@ -433,7 +465,7 @@ impl ElementStore {
         if roots.is_empty() {
             return Err("missing_target");
         }
-        let targets = self.with_descendants(roots);
+        let targets = self.groups_with_descendants(roots);
         let selected: BTreeSet<_> = targets.iter().copied().collect();
         for &id in &targets {
             if self.get(id).is_none() {

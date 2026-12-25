@@ -27,6 +27,7 @@ mod document_storage;
 mod export_dialog;
 #[path = "main_menu.rs"]
 mod main_menu;
+mod selection_actions;
 #[path = "app/session_bridge.rs"]
 mod session_bridge;
 #[path = "app/top_toolbar.rs"]
@@ -596,9 +597,9 @@ impl LineToIoApp {
                 });
             });
         if let Some(response) = response
-            && let Some(action) = self
-                .main_menu
-                .show(&response, self.canvas.text_editor.is_open())
+            && let Some(action) =
+                self.main_menu
+                    .show(&response, &self.session, self.canvas.text_editor.is_open())
         {
             self.execute_action(ctx, action);
         }
@@ -622,7 +623,12 @@ impl LineToIoApp {
             || (self.canvas.has_smart_pen_draft()
                 && matches!(
                     action,
-                    Action::Undo | Action::Redo | Action::Delete | Action::ToggleLock
+                    Action::Undo
+                        | Action::Redo
+                        | Action::Delete
+                        | Action::ToggleLock
+                        | Action::Group
+                        | Action::Ungroup
                 ))
             || !action.enabled(&self.session, self.canvas.text_editor.is_open())
         {
@@ -649,16 +655,8 @@ impl LineToIoApp {
             }
             Action::Undo => self.session.undo(),
             Action::Redo => self.session.redo(),
-            Action::Delete => {
-                self.session.execute(lineto_engine::Command::Delete {
-                    ids: self.session.selection().ids().to_vec(),
-                });
-            }
-            Action::ToggleLock => {
-                self.session.execute(lineto_engine::Command::SetLocked {
-                    ids: self.session.selection().ids().to_vec(),
-                    locked: !self.selection_is_locked(),
-                });
+            Action::Delete | Action::Group | Action::Ungroup | Action::ToggleLock => {
+                self.execute_selection_action(action);
             }
             Action::ZoomIn => self.canvas.nudge_zoom(1.25),
             Action::ZoomOut => self.canvas.nudge_zoom(0.8),
@@ -672,6 +670,10 @@ impl LineToIoApp {
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
             Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
+            Action::SaveBlock | Action::BlockLibrary => {
+                self.dialogs
+                    .open_blocks(ctx, &self.session, action == Action::SaveBlock);
+            }
             Action::ImportMermaid => self.dialogs.open(ctx, Dialog::ImportMermaid, return_focus),
             Action::EmbedWebpage => {
                 self.toolbar.active = Tool::Select;
@@ -1147,19 +1149,7 @@ impl LineToIoApp {
             {
                 self.execute_action(&ctx, Action::Tool(tool));
             }
-            let (history, delete) = ctx.input(|i| {
-                (
-                    workspace_dialogs::history_shortcut(i),
-                    Action::Delete.shortcut_pressed(i).then_some(Action::Delete),
-                )
-            });
-            for action in [history, delete].into_iter().flatten() {
-                // 禁用的快捷键仍须中断拖动，避免松手误提交。
-                if !self.canvas.has_smart_pen_draft() && !action.enabled(&self.session, false) {
-                    self.canvas.cancel_drag_drafts();
-                }
-                self.execute_action(&ctx, action);
-            }
+            self.handle_selection_shortcuts(&ctx);
             // 文件与剪贴板快捷键。对话框会阻塞当前帧，所以放在输入块之外处理。
             let mut chord = self.paste_chord;
             let (
@@ -1406,7 +1396,7 @@ impl LineToIoApp {
         self.canvas.confirm_tool_style_on_blank = self.style_editor.tool_draft().is_some();
         if !editing
             && self.canvas.confirm_tool_style_on_blank
-            && matches!(property_tool, Tool::Pen | Tool::Text)
+            && matches!(property_tool, Tool::Pen | Tool::Text | Tool::Fill)
         {
             self.style_editor
                 .apply(&mut self.session, &mut self.canvas.new_style);
@@ -1492,26 +1482,7 @@ impl LineToIoApp {
             self.notify(ctx.input(|i| i.time), "已导出图像副本");
             ctx.request_repaint();
         }
-        if let Some((id, name)) = self.dialogs.take_frame_rename() {
-            self.session
-                .execute(lineto_engine::Command::RenameFrame { id, name });
-            ctx.request_repaint();
-        }
-        if let Some(doc) = self.dialogs.take_mermaid_import()
-            && let Some(bounds) = doc.elements().bounds()
-        {
-            let center = self.canvas.viewport_center();
-            let outcome = self.session.execute(lineto_engine::Command::Paste {
-                elements: doc.elements().iter().cloned().collect(),
-                dx: center.x - bounds.center().x,
-                dy: center.y - bounds.center().y,
-            });
-            if let lineto_engine::CommandOutcome::Rejected { reason } = outcome {
-                self.notify(ctx.input(|i| i.time), format!("无法导入流程图：{reason}"));
-            }
-            self.toolbar.active = Tool::Select;
-            ctx.request_repaint();
-        }
+        self.apply_dialog_results(&ctx);
         self.open_webpage_external(&ctx);
         if let Some(preferences) = self.settings.take_update() {
             self.apply_preferences(preferences);

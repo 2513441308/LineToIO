@@ -1,20 +1,63 @@
 //! 只避让连线自己的绑定图形；路径为展示派生值，不写入文件或历史。
-use crate::{ArrowEndpoint, ElementStore, ShapeKind, ShapeOutline, boundary_point};
-use lineto_geom::{Point, Rect};
+use crate::{ArrowEndpoint, ElementId, ElementStore, ShapeKind, ShapeOutline};
+use lineto_geom::{Point, Rect, Segment, SegmentIntersection, polygon_contains, polygon_edges};
 
 /// 绕行候选按文档单位留出余量，狭窄时再试较小的值。
 const DETOUR_CLEARANCES: [f64; 2] = [8.0, 0.25];
 
 #[derive(Clone, Copy)]
-struct Obstacle {
+struct Obstacle<'a> {
+    id: ElementId,
+    outline: Option<&'a [Point]>,
     kind: ShapeKind,
     bounds: Rect,
     radius: f64,
 }
 
-impl Obstacle {
+impl Obstacle<'_> {
+    fn local(self, point: Point) -> Point {
+        Point::new(
+            (point.x - self.bounds.min_x) / self.bounds.width(),
+            (point.y - self.bounds.min_y) / self.bounds.height(),
+        )
+    }
+
+    fn crosses_polygon(self, a: Point, b: Point, points: &[Point]) -> bool {
+        if self.signed(a) < 0.0 || self.signed(b) < 0.0 {
+            return true;
+        }
+        let line = Segment::new(self.local(a), self.local(b));
+        let mut cuts = vec![line.start, line.end];
+        for edge in polygon_edges(points) {
+            match line.relation(edge) {
+                Some(SegmentIntersection::Point(p)) => cuts.push(p),
+                Some(SegmentIntersection::Overlap(s)) => cuts.extend([s.start, s.end]),
+                _ => {}
+            }
+        }
+        cuts.sort_by(|a, b| a.distance(line.start).total_cmp(&b.distance(line.start)));
+        cuts.windows(2).any(|pair| {
+            let a = pair[0];
+            let b = pair[1];
+            let midpoint = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            polygon_contains(points, midpoint)
+                && polygon_edges(points).all(|edge| edge.distance_to_point(midpoint) > 1e-9)
+        })
+    }
+
     /// 凸轮廓的有符号隐式函数：负值是内部，零是轮廓。
     fn signed(self, p: Point) -> f64 {
+        if let Some(points) = self.outline {
+            let point = self.local(p);
+            if polygon_edges(points).any(|edge| edge.distance_to_point(point) <= 1e-9) {
+                return 0.0;
+            }
+            return if polygon_contains(points, point) {
+                -1.0
+            } else {
+                1.0
+            };
+        }
         let c = self.bounds.center();
         let (x, y) = ((p.x - c.x).abs(), (p.y - c.y).abs());
         let (hx, hy) = (self.bounds.width() * 0.5, self.bounds.height() * 0.5);
@@ -37,6 +80,9 @@ impl Obstacle {
     fn crosses(self, a: Point, b: Point) -> bool {
         if !self.bounds.intersects(Rect::from_points(a, b)) {
             return false;
+        }
+        if let Some(points) = self.outline {
+            return self.crosses_polygon(a, b, points);
         }
         // 凸函数沿线段只有一个最小值区间；求内部最深点，不靠固定间隔采样。
         let at = |t: f64| {
@@ -123,8 +169,11 @@ impl ElementStore {
             return None;
         }
         let obstacle = |endpoint: ArrowEndpoint| {
-            let (kind, bounds, radius) = self.anchor_shape(endpoint.binding()?)?;
+            let id = endpoint.binding()?;
+            let (kind, bounds, radius) = self.anchor_shape(id)?;
             Some(Obstacle {
+                id,
+                outline: self.outline_vertices(id),
                 kind,
                 bounds,
                 radius,
@@ -136,8 +185,9 @@ impl ElementStore {
         if clear(a, b) {
             return Some(vec![a, b]);
         }
-        let facing = |shape: Obstacle, towards| {
-            boundary_point(shape.kind, shape.bounds, shape.radius, towards)
+        let facing = |shape: Obstacle<'_>, towards| {
+            self.shape_boundary_point(shape.id, towards)
+                .unwrap_or(towards)
         };
         let (mut p, mut q) = (a, b);
         // 只有需要避让时才重算自动端点，优先让它朝向对方实际落点。

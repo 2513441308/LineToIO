@@ -1,8 +1,8 @@
 //! Versioned manifest for the binary `.lto` container.
 
 use super::{
-    Error, Object, Value, get_number, get_str, get_unsigned, invalid, read_document, read_rect,
-    read_rgba, syntax,
+    Error, Object, Value, get_number, get_str, get_unsigned, groups, invalid, read_document,
+    read_rect, read_rgba, syntax,
     writer::{ImageIds, write_elements, write_f64, write_rect, write_rgba, write_string},
 };
 use lineto_doc::{
@@ -59,6 +59,8 @@ impl Manifest {
                     "layers",
                     "assignments",
                     "containers",
+                    "groups",
+                    "outlines",
                     "elements",
                 ]
                 .contains(&key.as_str())
@@ -118,6 +120,7 @@ impl Manifest {
         doc.elements_mut()
             .restore_persisted_structure(layers, &assignments, &links)
             .map_err(invalid)?;
+        groups::read(&self.root, VERSION, &mut doc, false)?;
         Ok(doc)
     }
 }
@@ -195,6 +198,7 @@ pub(crate) fn encode(
         let _ = write!(out, "{{\"child\":{},\"parent\":{}}}", child.0, parent.0);
     }
     out.push(']');
+    groups::write(&mut out, doc, false)?;
     write_elements(&mut out, doc, ids)?;
     out.push('}');
     syntax::check_generated(&out)?;

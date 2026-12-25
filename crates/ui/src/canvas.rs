@@ -16,8 +16,14 @@ use lineto_render::Scene;
 use lineto_render::{DisplayItem, SceneGeometry};
 
 mod asset_placement;
+#[path = "canvas/primary_click.rs"]
+mod primary_click;
 #[path = "canvas/scene_paint.rs"]
 mod scene_paint;
+#[path = "select_drag.rs"]
+mod select_drag;
+#[path = "canvas/vertex_edit.rs"]
+mod vertex_edit;
 use lineto_theme::Theme;
 use std::collections::VecDeque;
 
@@ -141,6 +147,7 @@ pub struct CanvasView {
     dragging: Option<(ElementId, f64, f64)>,
     /// 框选：选择工具在空白处拖动时拉出的文档坐标矩形。
     marquee: Option<MarqueeGesture>,
+    vertex_drag: Option<vertex_edit::VertexDrag>,
     /// 中键或空格+左键按下中，整块画布平移。
     panning: bool,
     /// 本帧的点击来自平移手势的收尾，应忽略。
@@ -296,6 +303,7 @@ impl CanvasView {
             shape_drag: None,
             dragging: None,
             marquee: None,
+            vertex_drag: None,
             panning: false,
             suppress_click: false,
             last_pointer: None,
@@ -510,6 +518,7 @@ impl CanvasView {
         self.placement_moved = false;
         self.dragging = None;
         self.marquee = None;
+        self.vertex_drag = None;
     }
 
     fn interrupt_gesture(&mut self, session: &mut Session, held: bool) {
@@ -821,7 +830,9 @@ impl CanvasView {
             if let [id] = session.selection().ids() {
                 self.webpage.cards.remove(id);
             }
-            if toolbar.active == Tool::Frame && self.frame_creation.is_none() {
+            if (toolbar.active == Tool::Frame && self.frame_creation.is_none())
+                || (toolbar.active == Tool::Vertices && self.vertex_drag.is_none())
+            {
                 toolbar.active = Tool::Select;
             }
         }
@@ -988,63 +999,7 @@ impl CanvasView {
                             log_arrow_begin(edit.op, edit.label(), toolbar.active);
                             self.arrow_edit = Some(edit);
                         } else {
-                            match self.hit_test(session, start_x, start_y) {
-                                Some(id) if session.doc().elements().is_locked(id) => {
-                                    session.selection_mut().set(vec![id]);
-                                }
-                                Some(id) => {
-                                    if session
-                                        .doc()
-                                        .elements()
-                                        .get(id)
-                                        .is_some_and(|e| e.is_shape())
-                                    {
-                                        self.dragging = None;
-                                        self.shape_drag = ShapeDragGesture::begin(
-                                            session,
-                                            id,
-                                            Point::new(start_x, start_y),
-                                            self.preferences.snap_radius / self.zoom,
-                                        );
-                                    } else if let Some(draft) = ArrowEditGesture::begin(
-                                        session,
-                                        id,
-                                        ArrowEditTarget::Body,
-                                        Point::new(start_x, start_y),
-                                    ) {
-                                        let edit = arrow_edit::ArrowEdit {
-                                            draft,
-                                            op: next_op(),
-                                        };
-                                        log_arrow_begin(edit.op, edit.label(), toolbar.active);
-                                        self.arrow_edit = Some(edit);
-                                    } else {
-                                        self.shape_drag = None;
-                                        self.dragging = Some((id, start_x, start_y));
-                                        let op = next_op();
-                                        self.live_drag = Some((op, session.doc_version()));
-                                        tracing::event!(
-                                            target: "ui",
-                                            tracing::Level::INFO,
-                                            event = "translate.drag.begin",
-                                            op = op,
-                                            kind = "live_translate",
-                                            tool = toolbar.active.label(),
-                                            doc = session.doc_version().packed()
-                                        );
-                                        session.begin_translation(id);
-                                    }
-                                    session.selection_mut().set(vec![id]);
-                                }
-                                None => {
-                                    // 空白处拖动改为框选；平移仍可用中键或空格+左键。
-                                    self.marquee = MarqueeGesture::begin(
-                                        session,
-                                        Point::new(start_x, start_y),
-                                    );
-                                    session.selection_mut().clear();
-                                }
-                            }
+                            self.begin_select_drag(session, start_x, start_y);
                         }
                     }
                     Tool::Connect if focused && !self.cancel_placement_until_release => {
@@ -1086,6 +1041,8 @@ impl CanvasView {
                     | Tool::Connect
                     | Tool::Pen
                     | Tool::SmartPen
+                    | Tool::Fill
+                    | Tool::Vertices
                     | Tool::Eraser => {}
                 }
             }
@@ -1224,32 +1181,18 @@ impl CanvasView {
                 && !self.suppress_click
                 && !self.cancel_placement_until_release
             {
-                let hit = self.hit_test(session, doc_x, doc_y);
-                self.blank_clicked = hit.is_none();
-                match toolbar.active {
-                    Tool::Select => {
-                        match hit {
-                            Some(id) => session.selection_mut().set(vec![id]),
-                            None => session.selection_mut().clear(),
-                        }
-                        repaint = true;
-                    }
-                    Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
-                    Tool::Place(kind) => {
-                        PlacementGesture::place_centered(
-                            session,
-                            kind,
-                            Point::new(doc_x, doc_y),
-                            self.shape_sizes.size(kind),
-                            self.new_style.clone(),
-                        );
-                    }
-                    Tool::Text => {
-                        self.begin_text(session, doc_x, doc_y);
-                    }
-                    Tool::Connect | Tool::Pen | Tool::SmartPen | Tool::Eraser | Tool::Frame => {}
-                }
+                repaint |=
+                    self.handle_primary_click(session, toolbar.active, Point::new(doc_x, doc_y));
             }
+        }
+        if !interrupted && toolbar.active == Tool::Vertices {
+            repaint |= self.edit_vertices(
+                ui,
+                &response,
+                session,
+                origin,
+                top_layer_owns_pointer && !self.cancel_placement_until_release,
+            );
         }
         if !interrupted
             && !self.suppress_click
@@ -1260,25 +1203,8 @@ impl CanvasView {
         {
             let p = pos - origin;
             let (x, y) = self.to_doc(p.x as f64, p.y as f64);
-            if let Some(element) = self
-                .hit_test(session, x, y)
-                .and_then(|id| session.doc().elements().get(id))
-                .filter(|e| !session.doc().elements().is_locked(e.id))
-            {
-                match element.kind {
-                    ElementKind::Frame { .. } => {
-                        let id = element.id;
-                        session.selection_mut().set(vec![id]);
-                        self.rename_frame_requested = true;
-                    }
-                    ElementKind::Shape { .. } | ElementKind::Text { .. } => {
-                        self.begin_text(session, x, y)
-                    }
-                    _ => {}
-                }
-            }
+            self.handle_double_click(session, x, y);
         }
-        // 指针丢失或失焦时可能没有可用坐标；收尾不能依赖 pointer_pos。
         if !primary_down || !focused {
             self.interrupt_gesture(session, primary_down);
         }
@@ -1354,6 +1280,9 @@ impl CanvasView {
         }
         if self.webpage.placement && !interrupted && top_layer_owns_pointer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        if toolbar.active == Tool::Vertices {
+            self.paint_vertices(&painter, origin, session);
         }
         if let Some(marquee) = &self.marquee {
             let rect = self.screen_rect(origin, marquee.rect());

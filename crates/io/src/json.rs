@@ -25,6 +25,8 @@ use lineto_doc::{
 use lineto_geom::{Point, Rect};
 
 use crate::FORMAT_VERSION;
+mod groups;
+use groups::get_unsigned;
 
 pub(crate) mod manifest;
 mod syntax;
@@ -34,6 +36,7 @@ pub(crate) use writer::collect_images;
 #[cfg(test)]
 use writer::shape_name;
 pub use writer::to_string;
+pub(crate) use writer::{encode, encode_legacy};
 
 /// 序列化错误。
 #[derive(Debug)]
@@ -84,7 +87,7 @@ pub(crate) fn valid_font_name(name: &str) -> bool {
 
 /// 从 JSON 文本读入文档。
 pub fn from_str(text: &str) -> Result<Document, Error> {
-    decode(text).map_err(|failure| failure.error)
+    decode(text, false).map_err(|failure| failure.error)
 }
 
 /// 解码失败时的固定类别。日志只记类别，不记原始错误串（可能带字段值）。
@@ -100,11 +103,11 @@ pub enum FailureKind {
 impl FailureKind {
     pub fn label(self) -> &'static str {
         match self {
-            FailureKind::Syntax => "syntax",
-            FailureKind::Version => "unsupported_version",
-            FailureKind::Structure => "structure",
-            FailureKind::Element => "element",
-            FailureKind::Arrow => "arrow",
+            Self::Syntax => "syntax",
+            Self::Version => "unsupported_version",
+            Self::Structure => "structure",
+            Self::Element => "element",
+            Self::Arrow => "arrow",
         }
     }
 }
@@ -116,7 +119,7 @@ pub struct DecodeFailure {
     pub kind: FailureKind,
 }
 
-pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
+pub(crate) fn decode(text: &str, block: bool) -> Result<Document, DecodeFailure> {
     let fail = |kind: FailureKind, error: Error| DecodeFailure { error, kind };
     let value = syntax::parse(text).map_err(|error| fail(FailureKind::Syntax, error))?;
     let root = value
@@ -149,7 +152,10 @@ pub(crate) fn decode(text: &str) -> Result<Document, DecodeFailure> {
         None => &[],
     };
     let mut images = LegacyImages::new(images);
-    read_document(version, elements, |id| images.get(id))
+    let mut doc = read_document(version, elements, |id| images.get(id))?;
+    groups::read(root, version, &mut doc, block)
+        .map_err(|error| fail(FailureKind::Structure, error))?;
+    Ok(doc)
 }
 
 fn read_document(
@@ -644,16 +650,6 @@ fn opt_f32(obj: &Object, key: &str) -> Result<Option<f32>, Error> {
             }
         })
         .transpose()
-}
-
-fn get_unsigned<T: std::str::FromStr>(obj: &Object, key: &str) -> Result<T, Error> {
-    if let Some(Value::Number(raw)) = obj.get(key)
-        && raw.bytes().all(|digit| digit.is_ascii_digit())
-        && let Ok(number) = raw.parse()
-    {
-        return Ok(number);
-    }
-    Err(invalid(&format!("字段 {key} 必须是范围内的非负整数")))
 }
 
 fn get_number(obj: &Object, key: &str) -> Result<f64, Error> {

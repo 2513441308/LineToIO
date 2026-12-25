@@ -73,6 +73,9 @@ impl CanvasView {
         press: Point,
     ) -> Option<ArrowEditGesture> {
         let id = *session.selection().ids().first()?;
+        if session.doc().elements().group_of(id).is_some() {
+            return None;
+        }
         let e = session.doc().elements().get(id).filter(|e| {
             session.doc().elements().is_visible(e) && !session.doc().elements().is_locked(id)
         })?;

@@ -136,4 +136,12 @@ Excalidraw 的许可证为 [MIT](https://github.com/excalidraw/excalidraw/blob/m
 
 现有文件为 v9，已支持图层与形状容器。编组需要保存独立于画框裁切和形状容器的组关系，填充及顶点编辑需要保存自由轮廓。建议在这些能力首次写入时升级到 v10，继续读取 v1–v9，普通文档沿用原版本选择逻辑。块库可沿用现有文档片段复制入口，单独评审本地存储和版本迁移。
 
-SP1 已接入 `geom` 轮廓匹配、`engine` 手势和 `ui` 样式取值。`cargo test -p lineto-engine smart_pen_recognizes_curved_native_shapes_and_small_gaps` 覆盖新形状、样式、噪声和缺口；`cargo test -p lineto-ui smart_pen_previews_and_commits_once_on_release` 通过现有画布入口覆盖预览、松手、拒识、恢复和保存往返。真实手绘样本待实测。SP2–SP5 待落地。
+SP1 已接入 `geom` 轮廓匹配、`engine` 手势和 `ui` 样式取值。`cargo test -p lineto-engine smart_pen_recognizes_curved_native_shapes_and_small_gaps` 覆盖新形状、样式、噪声和缺口；`cargo test -p lineto-ui smart_pen_previews_and_commits_once_on_release` 通过现有画布入口覆盖预览、松手、拒识、恢复和保存往返。真实手绘样本待实测。
+
+SP2 已接入命令查找和快捷键。框选后用 `Ctrl+G` 编组，`Ctrl+Shift+G` 解组。再次编组会合成一个组。`cargo test -p lineto-engine -p lineto-io -p lineto-ui canvas_group` 对应框选、整体拖动与撤销、连线绑定、锁定与图层规则、复制、删除清理和 v10 保存往返。已有图层或容器关系的文档仍受当前本地文件格式的保存限制。
+
+SP3 已接入主菜单和命令查找的「区域填色」。在属性卡选择颜色后，点封闭区域生成独立可选的闭合笔迹，沿用笔迹的保存和样式编辑。首版以可见笔迹、连线、矩形和菱形作为边界，支持共用边。分离内环需要可保存多轮廓的对象，首版会拒绝这类区域。`cargo test -p lineto-ui fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries` 覆盖开放缺口、共用边、缩放、撤销和文件内容往返。
+
+SP4 已接入命令查找的「编辑顶点」。选择矩形、菱形或简单闭合笔迹后进入，拖顶点松手提交，点边加点，右键顶点删点。至少保留三个顶点，拒绝自交；Esc 中断拖动。自定义形状轮廓按边界框相对坐标写入 v10，渲染、点击、框选、连线和复制均读取它。`cargo test -p lineto-ui vertex_edit_drag_add_delete_cancel_and_reload` 覆盖上述交互、连线定位、撤销和重新打开。
+
+SP5 已接入主菜单和命令查找。选中对象后用「保存为块」命名，块存放在本机设置目录旁的 `blocks` 目录。用「块库」点名称即可插入到画布视口中心。插入时分配新编号，保留组、图片、自定义轮廓和块内的连线与容器关系。原来连到选区外的端点会保留当时的位置。`cargo test -p lineto-ui canvas_block_library_saves_and_inserts_editable_objects` 从主菜单验证保存、同名提示、新应用实例插入、继续编辑和一次撤销。合入 B6 后，含形状容器关系的整张画布写入 v10 单文件容器；本地块库仍读写原有 JSON 块。Windows 原生鼠标与手绘样本待补验。

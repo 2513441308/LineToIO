@@ -16,12 +16,13 @@ use std::{
 
 pub use lineto_doc::Document;
 
+pub mod blocks;
 mod container;
 pub mod recovery;
 pub mod storage;
 
-/// Highest supported legacy JSON version. The portable container has its own version.
-pub const FORMAT_VERSION: u32 = 9;
+/// Highest supported JSON version; the portable container also uses version 10.
+pub const FORMAT_VERSION: u32 = 10;
 pub mod export;
 pub mod raster;
 
@@ -87,7 +88,7 @@ fn open_logged(path: &Path) -> Result<Document, json::Error> {
         return container::read(&mut file);
     }
     let text = read_utf8(file, MAX_DOCUMENT_BYTES).map_err(|error| read_error(path, error))?;
-    match json::decode(&text) {
+    match json::decode(&text, false) {
         Ok(doc) => Ok(doc),
         Err(failure) => {
             tracing::event!(
@@ -191,7 +192,7 @@ fn log_write_result(success: bool, elapsed: std::time::Duration) {
 }
 
 pub fn save_legacy(path: &Path, doc: &Document) -> Result<(), json::Error> {
-    let text = json::to_string(doc)?;
+    let text = json::encode_legacy(doc)?;
     write_atomic(path, text.as_bytes())
         .map_err(|error| json::Error::Invalid(format!("无法保存到 {}：{error}", path.display())))
 }
