@@ -13,6 +13,7 @@ mod property_panel;
 #[path = "webpage_properties.rs"]
 pub(crate) mod webpage_properties;
 use lineto_engine::{Command, Session};
+use lineto_io::settings::BrushPanelPosition;
 use property_panel::{PanelKind, PropertyPanel};
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ pub(crate) struct StyleEditor {
     eraser_panel: PropertyPanel,
     standard_panel: PropertyPanel,
     pub(crate) panel_captures_pointer: bool,
+    pub(crate) panel_dock: Option<BrushPanelPosition>,
 }
 
 pub(crate) fn font_popup_id() -> egui::Id {
@@ -150,6 +152,7 @@ impl StyleEditor {
         actions: impl Fn(&mut egui::Ui, &Session, Option<crate::ui_style::BrushPopup>),
     ) {
         self.panel_captures_pointer = false;
+        self.panel_dock = None;
         let mut requested = self.requested_font.take();
         // 同一目标尚未应用的属性移交给文字草稿，完成时原子提交，避免两份草稿互相覆盖。
         if let Some((target, style)) = &mut editing
@@ -317,6 +320,7 @@ impl StyleEditor {
             ctx.request_repaint();
         }
         self.panel_captures_pointer = captured;
+        self.panel_dock = rect.and_then(|_| panel.docked_position());
         ctx.data_mut(|d| {
             if let Some(rect) = rect {
                 d.insert_temp(rect_id, rect);

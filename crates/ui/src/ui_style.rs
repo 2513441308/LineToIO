@@ -12,6 +12,7 @@ pub(crate) struct WorkspaceControls {
     pub zoom: Rect,
     pub history: Rect,
     pub panel: Rect,
+    pub blocks: Rect,
 }
 
 impl WorkspaceControls {
@@ -22,13 +23,14 @@ impl WorkspaceControls {
         zoom: Rect::NOTHING,
         history: Rect::NOTHING,
         panel: Rect::NOTHING,
+        blocks: Rect::NOTHING,
     };
 
     pub fn contains(self, point: egui::Pos2) -> bool {
         self.rects().iter().any(|r| r.contains(point))
     }
 
-    pub fn rects(self) -> [Rect; 6] {
+    pub fn rects(self) -> [Rect; 7] {
         [
             self.tools,
             self.tools_hub,
@@ -36,6 +38,7 @@ impl WorkspaceControls {
             self.history,
             self.zoom,
             self.panel,
+            self.blocks,
         ]
     }
 

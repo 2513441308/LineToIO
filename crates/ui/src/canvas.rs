@@ -1732,45 +1732,6 @@ impl CanvasView {
         }
     }
 
-    fn draw_ink_cursor(&self, painter: &egui::Painter, pos: Pos2, tool: Tool) {
-        let theme = self.theme.palette;
-        let outline = Stroke::new(1.0, color32(theme.on_surface));
-        let backdrop = Stroke::new(3.0, Color32::WHITE);
-        match tool {
-            Tool::Pen => {
-                let style = match &self.ink {
-                    Some(InkGesture::Pen(draft)) => draft.style(),
-                    _ => &self.new_style,
-                };
-                let width = (style.stroke_width * self.zoom as f32).clamp(0.5, 512.0);
-                if width >= 3.0 || style.brush.kind == BrushKind::Laser {
-                    let ink = brush::color(style.stroke);
-                    painter.circle_stroke(pos, (width * 0.5).max(2.0), backdrop);
-                    painter.circle_stroke(pos, (width * 0.5).max(2.0), Stroke::new(1.0, ink));
-                } else {
-                    painter.circle_filled(pos, 1.8, Color32::WHITE);
-                    painter.circle_filled(pos, 1.1, outline.color);
-                }
-                if self.ink.is_none() {
-                    let center = pos + egui::vec2(11.0, -11.0);
-                    painter.circle_filled(center, 10.0, Color32::WHITE);
-                    crate::ui_icons::ToolbarIcon::Pen.paint(painter, center, outline.color);
-                }
-            }
-            Tool::Eraser => {
-                let radius = match self.ink {
-                    Some(InkGesture::Eraser { radius, .. }) => radius,
-                    _ => self.eraser_radius,
-                };
-                painter.circle_stroke(pos, radius, backdrop);
-                painter.circle_stroke(pos, radius, outline);
-                painter.circle_filled(pos, 1.0, outline.color);
-            }
-            _ => return,
-        }
-        painter.ctx().set_cursor_icon(egui::CursorIcon::None);
-    }
-
     fn paint_arrow_route(
         &self,
         painter: &egui::Painter,

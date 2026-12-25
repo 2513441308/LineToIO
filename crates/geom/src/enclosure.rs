@@ -26,6 +26,7 @@ type Neighbors = BTreeMap<Vertex, Vec<Vertex>>;
 
 /// Finds the bounded face containing the pointer, in document coordinates.
 /// Intersections and overlapping edges are split before walking the faces.
+/// Interior contours are joined by retraced edges for even-odd filling.
 pub fn enclosing_face(segments: &[Segment], pointer: Point) -> Option<Vec<Point>> {
     if segments.len() > MAX_ENCLOSURE_SEGMENTS
         || !valid(pointer)
@@ -49,21 +50,38 @@ pub fn enclosing_face(segments: &[Segment], pointer: Point) -> Option<Vec<Point>
             }
         }
     }
-    let (index, face) = faces
+    let (outer, _) = faces
         .iter()
-        .enumerate()
-        .filter(|(_, (face, _))| polygon_contains(face, pointer))
-        .min_by(|(_, (_, a)), (_, (_, b))| a.total_cmp(b))?;
-    // A single contour cannot represent a separate island inside this region.
-    if faces.iter().enumerate().any(|(i, (inner, area))| {
-        i != index
-            && *area < face.1
-            && inner.iter().all(|&p| polygon_contains(&face.0, p))
-            && !inner.iter().any(|p| face.0.contains(p))
-    }) {
-        return None;
+        .filter(|(face, area)| *area > 0.0 && polygon_contains(face, pointer))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
+    let outer_vertices: BTreeSet<_> = outer.iter().copied().map(Vertex::of).collect();
+    // Negative walks outline entire disconnected components, including any
+    // intersecting shapes within one island.
+    let mut islands: Vec<_> = faces
+        .iter()
+        .filter(|(island, signed)| {
+            *signed < 0.0
+                && polygon_contains(outer, island[0])
+                && !island
+                    .iter()
+                    .any(|&point| outer_vertices.contains(&Vertex::of(point)))
+        })
+        .collect();
+    islands.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+    let mut holes: Vec<&[Point]> = Vec::new();
+    for (island, _) in islands {
+        if !holes.iter().any(|hole| polygon_contains(hole, island[0])) {
+            holes.push(island);
+        }
     }
-    Some(face.0.clone())
+    let mut path = outer.clone();
+    let anchor = outer[0];
+    for hole in holes {
+        path.push(anchor);
+        path.extend_from_slice(hole);
+        path.push(hole[0]);
+    }
+    Some(path)
 }
 
 fn valid(p: Point) -> bool {
@@ -132,7 +150,7 @@ fn walk_face(
         if !visited.insert(edge) {
             return None;
         }
-        path.push(edge);
+        path.push(edge.0.point());
         let (a, b) = edge;
         let neighbors = graph.get(&b)?;
         let reverse = neighbors.iter().position(|&p| p == a)?;
@@ -144,17 +162,13 @@ fn walk_face(
             break;
         }
     }
-    let edges: BTreeSet<_> = path.iter().copied().collect();
-    let points: Vec<_> = path
-        .into_iter()
-        .filter(|&(a, b)| !edges.contains(&(b, a)))
-        .map(|(a, _)| a.point())
-        .collect();
-    let &origin = points.first()?;
-    let area: f64 = points
+    // A bridge can connect two contours. Its two traversals cancel, and
+    // retaining them keeps the contours connected without adding a new edge.
+    let origin = path[0];
+    let area: f64 = path
         .iter()
-        .zip(points.iter().cycle().skip(1))
+        .zip(path.iter().cycle().skip(1))
         .map(|(a, b)| (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x))
         .sum();
-    (points.len() >= 3 && area > 1e-10).then_some((points, area))
+    (path.len() >= 3 && area.abs() > 1e-10).then_some((path, area))
 }

@@ -204,6 +204,167 @@ fn fill_region_shares_edges_ignores_zoom_and_preserves_open_boundaries()
 }
 
 #[test]
+fn fill_region_leaves_a_hole_around_a_nested_shape() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    let gap = egui::pos2(150., 185.);
+    let island = egui::pos2(231., 191.);
+    let island_color = [35, 94, 220, 255];
+    for (kind, bounds, fill) in [
+        (
+            ShapeKind::Ellipse,
+            Rect::new(100., 100., 360., 280.),
+            [0; 4],
+        ),
+        (
+            ShapeKind::Rect,
+            Rect::new(190., 160., 280., 225.),
+            island_color,
+        ),
+    ] {
+        session.execute(Command::AddShape {
+            kind,
+            bounds,
+            style: Style {
+                fill,
+                ..Style::default()
+            },
+        });
+    }
+    let before = session.doc().clone();
+    let color = [214, 84, 31, 220];
+    view.new_style.fill = color;
+    frame(&ctx, &mut view, &mut session, Tool::Fill, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Fill,
+        vec![egui::Event::PointerMoved(gap), button(gap, true)],
+    );
+    let output = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Fill,
+        vec![button(gap, false)],
+    );
+    assert_eq!(session.doc().elements().len(), 3, "应填充椭圆和矩形之间");
+    let fill = session
+        .doc()
+        .elements()
+        .iter()
+        .last()
+        .ok_or("missing fill")?;
+    assert_eq!(fill.style.fill, color);
+    let ElementKind::Stroke { points } = &fill.kind else {
+        return Err("missing fill geometry".into());
+    };
+    assert!(lineto_geom::polygon_contains(
+        points,
+        Point::new(150., 185.)
+    ));
+    assert!(!lineto_geom::polygon_contains(
+        points,
+        Point::new(231., 191.)
+    ));
+    let ink = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]);
+    let painted = |point| {
+        output.shapes.iter().any(|shape| {
+            let egui::Shape::Mesh(mesh) = &shape.shape else {
+                return false;
+            };
+            mesh.vertices.chunks_exact(4).any(|quad| {
+                quad[0].color == ink
+                    && egui::Rect::from_two_pos(quad[0].pos, quad[3].pos).contains(point)
+            })
+        })
+    };
+    assert!(painted(gap));
+    assert!(!painted(island));
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None);
+    output.drop_without_applying_deltas();
+    let reopened = lineto_io::json::from_str(&lineto_io::json::to_string(session.doc())?)?;
+    assert_eq!(reopened.elements().get(fill.id), Some(fill));
+    session.undo();
+    assert_eq!(
+        session.doc().elements().iter().collect::<Vec<_>>(),
+        before.elements().iter().collect::<Vec<_>>()
+    );
+    let output = frame_output(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Fill,
+        vec![egui::Event::PointerGone],
+    );
+    assert_eq!(
+        output.platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
+    output.drop_without_applying_deltas();
+    Ok(())
+}
+
+#[test]
+fn fill_region_uses_only_the_overlap_of_intersecting_shapes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = egui::Context::default();
+    let mut session = Session::new();
+    let mut view = CanvasView::new();
+    view.new_style.fill = [200, 90, 30, 255];
+    for (kind, bounds) in [
+        (ShapeKind::Rect, Rect::new(160., 120., 300., 220.)),
+        (ShapeKind::Ellipse, Rect::new(85., 130., 240., 290.)),
+    ] {
+        session.execute(Command::AddShape {
+            kind,
+            bounds,
+            style: Style::default(),
+        });
+    }
+    let click = egui::pos2(192., 185.);
+    frame(&ctx, &mut view, &mut session, Tool::Fill, vec![]);
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Fill,
+        vec![egui::Event::PointerMoved(click), button(click, true)],
+    );
+    frame(
+        &ctx,
+        &mut view,
+        &mut session,
+        Tool::Fill,
+        vec![button(click, false)],
+    );
+    let fill = session
+        .doc()
+        .elements()
+        .iter()
+        .last()
+        .ok_or("missing fill")?;
+    let ElementKind::Stroke { points } = &fill.kind else {
+        return Err("missing fill geometry".into());
+    };
+    assert!(lineto_geom::polygon_contains(
+        points,
+        Point::new(192., 185.)
+    ));
+    assert!(!lineto_geom::polygon_contains(
+        points,
+        Point::new(120., 200.)
+    ));
+    assert!(!lineto_geom::polygon_contains(
+        points,
+        Point::new(270., 190.)
+    ));
+    Ok(())
+}
+
+#[test]
 fn canvas_group_marquee_click_drag_reopen_and_undo() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = egui::Context::default();
     let mut view = CanvasView::new();

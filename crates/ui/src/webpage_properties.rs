@@ -30,6 +30,10 @@ pub(crate) enum Change {
 }
 
 impl WebpageProperties {
+    pub(crate) fn docked_position(&self) -> Option<BrushPanelPosition> {
+        self.panel.docked_position()
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn set_next_import(&mut self, path: std::path::PathBuf) {
         self.draft.next_import = Some(path);

@@ -6,7 +6,7 @@ use lineto_io::settings::ToolKeys;
 
 #[path = "workspace_dialogs/blocks.rs"]
 mod blocks;
-use blocks::{BlockDialog, BlockEvent, Blocks};
+use blocks::Blocks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -352,7 +352,6 @@ pub(super) enum Dialog {
     RenameFrame(lineto_doc::ElementId),
     ImportMermaid,
     Export,
-    Block(BlockDialog),
 }
 #[derive(Default)]
 pub(super) struct WorkspaceDialogs {
@@ -369,20 +368,6 @@ pub(super) struct WorkspaceDialogs {
     blocks: Blocks,
 }
 impl WorkspaceDialogs {
-    pub fn open_blocks(&mut self, ctx: &egui::Context, session: &Session, save: bool) {
-        let kind = if save {
-            BlockDialog::Save
-        } else {
-            BlockDialog::Library
-        };
-        self.open(ctx, Dialog::Block(kind), None);
-        self.blocks.begin(kind, session);
-    }
-
-    pub fn take_block_event(&mut self) -> Option<BlockEvent> {
-        self.blocks.take_event()
-    }
-
     pub fn open_export(
         &mut self,
         ctx: &egui::Context,
@@ -446,9 +431,6 @@ impl WorkspaceDialogs {
     fn close(&mut self, ctx: &egui::Context) {
         if matches!(self.active, Some(Dialog::Export)) {
             self.export.close();
-        }
-        if matches!(self.active, Some(Dialog::Block(_))) {
-            self.blocks.close(ctx);
         }
         self.active = None;
         ctx.memory_mut(|m| {
@@ -515,7 +497,6 @@ impl WorkspaceDialogs {
             Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
             Dialog::RenameFrame(_) => 112.0,
-            Dialog::Block(kind) => kind.height(screen.height()),
             Dialog::Export => (screen.height() - 64.0).clamp(264.0, 540.0),
             Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
         }
@@ -551,15 +532,6 @@ impl WorkspaceDialogs {
                 }
                 Dialog::RenameFrame(id) => {
                     close = self.show_frame_name(ui, width, id, composing_this_frame)
-                }
-                Dialog::Block(kind) => {
-                    close = self.blocks.show(
-                        ui,
-                        kind,
-                        &mut self.query,
-                        &mut self.focus,
-                        composing_this_frame,
-                    );
                 }
                 Dialog::Settings => {
                     close = settings.show(ui, height);
@@ -821,7 +793,7 @@ impl super::LineToIoApp {
                 .execute(lineto_engine::Command::RenameFrame { id, name });
             ctx.request_repaint();
         }
-        if let Some(event) = self.dialogs.take_block_event() {
+        if let Some(event) = self.dialogs.blocks.take_event() {
             self.apply_block_event(ctx, event);
         }
         if let Some(doc) = self.dialogs.take_mermaid_import()

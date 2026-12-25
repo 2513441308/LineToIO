@@ -1,5 +1,5 @@
-use lineto_doc::{BrushFill, BrushStyle, Document, Element, ElementKind, Style};
-use lineto_geom::{MAX_ENCLOSURE_SEGMENTS, Point, Segment, enclosing_face};
+use lineto_doc::{BrushFill, BrushStyle, Document, Element, ElementKind, Style, boundary_point};
+use lineto_geom::{MAX_ENCLOSURE_SEGMENTS, Point, Segment, enclosing_face, polygon_edges};
 
 use super::{PlannedCommand, SelectionChange, planned};
 
@@ -47,7 +47,7 @@ fn boundaries(doc: &Document) -> Result<Vec<Segment>, &'static str> {
     let clips = store.frame_clips();
     let mut segments = Vec::new();
     for element in store.visible_in_draw_order() {
-        if element.style.stroke[3] == 0 {
+        if element.style.stroke[3] == 0 && !(element.is_shape() && element.style.fill[3] != 0) {
             continue;
         }
         let mut push = |a, b| {
@@ -84,11 +84,29 @@ fn boundaries(doc: &Document) -> Result<Vec<Segment>, &'static str> {
                     }
                 }
             }
-            ElementKind::Shape { .. } => {
-                if let Some(points) = store.polygon_outline(element.id) {
-                    for i in 0..points.len() {
-                        push(points[i], points[(i + 1) % points.len()]);
-                    }
+            ElementKind::Shape { kind, bounds, .. } => {
+                let points = store.polygon_outline(element.id).unwrap_or_else(|| {
+                    let center = bounds.center();
+                    // Sample in normalized shape coordinates so wide or tall
+                    // ellipses keep evenly spaced points around their outline.
+                    (0..96)
+                        .map(|i| {
+                            let angle = f64::from(i) * std::f64::consts::TAU / 96.0;
+                            let towards = Point::new(
+                                center.x + angle.cos() * bounds.width(),
+                                center.y + angle.sin() * bounds.height(),
+                            );
+                            boundary_point(
+                                *kind,
+                                *bounds,
+                                f64::from(element.style.corner_radius),
+                                towards,
+                            )
+                        })
+                        .collect()
+                });
+                for edge in polygon_edges(&points) {
+                    push(edge.start, edge.end);
                 }
             }
             _ => {}

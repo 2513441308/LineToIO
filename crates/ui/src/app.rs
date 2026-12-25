@@ -1341,7 +1341,7 @@ impl LineToIoApp {
             menu,
             zoom,
             history,
-            panel: Rect::NOTHING,
+            ..crate::ui_style::WorkspaceControls::EMPTY
         };
         let panel_bounds = controls.property_bounds(&ctx, screen, self.theme.spacing.md);
         let panel_space = controls.property_space(screen, self.theme.spacing.md);

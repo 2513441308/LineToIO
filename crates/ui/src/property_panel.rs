@@ -86,6 +86,10 @@ struct PanelDrag {
 }
 
 impl PropertyPanel {
+    pub(super) fn docked_position(&self) -> Option<BrushPanelPosition> {
+        (self.floating.is_none() && self.drag.is_none()).then_some(self.dock)
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,

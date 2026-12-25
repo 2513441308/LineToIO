@@ -101,6 +101,7 @@ impl LineToIoApp {
             self.session.doc().elements().is_locked(id),
         );
         self.style_editor.panel_captures_pointer = captured;
+        self.style_editor.panel_dock = rect.and_then(|_| self.webpage_properties.docked_position());
         if let Some(rect) = rect {
             ctx.data_mut(|d| d.insert_temp(rect_id, rect));
         }

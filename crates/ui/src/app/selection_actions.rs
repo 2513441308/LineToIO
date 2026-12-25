@@ -133,6 +133,15 @@ impl LineToIoApp {
             self.canvas.text_editor.apply_style_to_selection(selection);
         }
         controls.panel = self.show_webpage_properties(ctx, panel_space);
+        if !self.document_modal_open() {
+            controls.blocks = self.dialogs.show_blocks(
+                ctx,
+                panel_space,
+                controls.panel,
+                self.style_editor.panel_dock,
+                self.session.document_generation(),
+            );
+        }
         self.canvas.controls = *controls;
         self.canvas.overlay_input_blocked = picker_open
             || self.style_editor.panel_captures_pointer
@@ -247,7 +256,7 @@ mod tests {
             ] {
                 workspace_frame(&ctx, app, events).drop_without_applying_deltas();
             }
-            assert!(!app.dialogs.is_open());
+            assert!(!app.canvas.controls.blocks.is_positive());
         };
         click(&mut app, "选区操作");
         click(&mut app, "编辑顶点");
@@ -260,10 +269,12 @@ mod tests {
         click(&mut app, "解组");
         assert!(!app.session.doc().elements().can_ungroup(&ids));
         click(&mut app, "保存为块");
-        assert!(app.dialogs.is_open());
+        assert!(app.canvas.controls.blocks.is_positive());
+        assert!(!app.dialogs.is_open());
         close(&mut app);
         click(&mut app, "块库");
-        assert!(app.dialogs.is_open());
+        assert!(app.canvas.controls.blocks.is_positive());
+        assert!(!app.dialogs.is_open());
         close(&mut app);
         click(&mut app, "区域填色");
         assert_eq!(app.toolbar.active, Tool::Fill);
