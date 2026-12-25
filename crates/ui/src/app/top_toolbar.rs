@@ -2,7 +2,9 @@ use super::{
     Action, LineToIoApp, ShapeGroup, TOOL_BUTTON_SIZE, Tool, ToolbarIcon, arrow_variant_menu,
     color32, pen_icon, pen_variant_menu, shape_label, shape_variant_menu, tool_button,
 };
+use crate::ui_icons::Icon;
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Vec2, pos2, vec2};
+use lineto_io::settings::ToolbarItem;
 
 const HUB_DIAMETER: f32 = 80.0;
 const HUB_GAP: f32 = 4.0;
@@ -17,29 +19,54 @@ enum ToolSlot {
     Shape(ShapeGroup),
     Arrow,
     Pen,
+    Command(Action, Icon, &'static str),
     Separator(f32),
 }
 
-const LEFT_TOOLS: &[ToolSlot] = &{
-    let [rect, circle, polygon] = ShapeGroup::ALL;
-    [
-        ToolSlot::Lock,
-        ToolSlot::Separator(1.0),
-        ToolSlot::Button(Tool::Select, ToolbarIcon::Select, "选择"),
-        ToolSlot::Separator(3.0),
-        ToolSlot::Shape(rect),
-        ToolSlot::Shape(circle),
-        ToolSlot::Shape(polygon),
-    ]
-};
-const RIGHT_TOOLS: &[ToolSlot] = &[
-    ToolSlot::Arrow,
-    ToolSlot::Button(Tool::Text, ToolbarIcon::Text, "文字"),
-    ToolSlot::Pen,
-    ToolSlot::Button(Tool::Eraser, ToolbarIcon::Eraser, "橡皮"),
-];
+pub(super) fn item_label(item: ToolbarItem) -> &'static str {
+    use ToolbarItem::*;
+    match item {
+        Lock => "锁定／解锁",
+        Select => "选择",
+        Rectangle => "矩形",
+        Circle => "圆形",
+        Polygon => "多边形",
+        Arrow => "箭头",
+        Text => "文字",
+        Pen => "画笔",
+        Eraser => "橡皮",
+        Frame => "画框工具",
+        Fill => "区域填色",
+        Vertices => "编辑顶点",
+        Group => "编组",
+        Ungroup => "解组",
+        Webpage => "放置网页",
+    }
+}
 
 impl ToolSlot {
+    fn from_item(item: ToolbarItem) -> Self {
+        use ToolbarItem::*;
+        let label = item_label(item);
+        match item {
+            Lock => Self::Lock,
+            Select => Self::Button(Tool::Select, ToolbarIcon::Select, label),
+            Rectangle => Self::Shape(ShapeGroup::Rect),
+            Circle => Self::Shape(ShapeGroup::Circle),
+            Polygon => Self::Shape(ShapeGroup::Polygon),
+            Arrow => Self::Arrow,
+            Text => Self::Button(Tool::Text, ToolbarIcon::Text, label),
+            Pen => Self::Pen,
+            Eraser => Self::Button(Tool::Eraser, ToolbarIcon::Eraser, label),
+            Frame => Self::Command(Action::Tool(Tool::Frame), Icon::Frame, label),
+            Fill => Self::Command(Action::Tool(Tool::Fill), Icon::Fill, label),
+            Vertices => Self::Command(Action::Tool(Tool::Vertices), Icon::Vertices, label),
+            Group => Self::Command(Action::Group, Icon::Group(true), label),
+            Ungroup => Self::Command(Action::Ungroup, Icon::Group(false), label),
+            Webpage => Self::Command(Action::EmbedWebpage, Icon::Webpage, label),
+        }
+    }
+
     fn width(self) -> f32 {
         match self {
             Self::Separator(width) => width,
@@ -48,10 +75,28 @@ impl ToolSlot {
     }
 }
 
+fn wing_slots(items: &[ToolbarItem]) -> Vec<ToolSlot> {
+    let mut slots = Vec::with_capacity(items.len() + 2);
+    let mut previous = None;
+    for &item in items {
+        use ToolbarItem::*;
+        match (previous, item) {
+            (Some(Lock), Select) => slots.push(ToolSlot::Separator(1.0)),
+            (Some(Select), Rectangle | Circle | Polygon) => slots.push(ToolSlot::Separator(3.0)),
+            _ => {}
+        }
+        slots.push(ToolSlot::from_item(item));
+        previous = Some(item);
+    }
+    slots
+}
+
 impl LineToIoApp {
     pub(super) fn top_toolbar(&mut self, ctx: &egui::Context, screen: Rect) -> (Rect, Rect, Rect) {
         let menu = self.menu_button(ctx, screen);
-        let (rail, hub) = self.top_toolbar_with_tools(ctx, screen, menu, [LEFT_TOOLS, RIGHT_TOOLS]);
+        let left = wing_slots(&self.preferences.toolbar.left);
+        let right = wing_slots(&self.preferences.toolbar.right);
+        let (rail, hub) = self.top_toolbar_with_tools(ctx, screen, menu, [&left, &right]);
         (rail, hub, menu)
     }
 
@@ -80,7 +125,7 @@ impl LineToIoApp {
         let left = ToolWing::new(left, left_edge - left_limit - margin.left);
         let right = ToolWing::new(right, right_limit - right_edge - margin.right);
         let rail_height = TOOL_BUTTON_SIZE + margin.sum().y;
-        let rail = if progress > 0.0 {
+        let rail = if progress > 0.0 && (left.visible_width > 0.0 || right.visible_width > 0.0) {
             Rect::from_min_max(
                 pos2(
                     center.x + (left_edge - left.visible_width - margin.left - center.x) * progress,
@@ -140,6 +185,19 @@ impl LineToIoApp {
         let (tool, icon, label) = match slot {
             ToolSlot::Separator(width) => {
                 ui.add(egui::Separator::default().spacing(width));
+                return;
+            }
+            ToolSlot::Command(action, icon, label) => {
+                if !action.enabled(&self.session, self.canvas.text_editor.is_open()) {
+                    ui.disable();
+                }
+                let active = action == Action::Tool(self.toolbar.active)
+                    || (action == Action::EmbedWebpage && self.canvas.webpage.placement);
+                if tool_button(ui, &theme, ToolbarIcon::Command(icon), label, active, None)
+                    .clicked()
+                {
+                    self.execute_action(&ctx, action);
+                }
                 return;
             }
             ToolSlot::Lock => {
@@ -436,9 +494,12 @@ fn scroll_offset(
             .last_frame_time
             .map_or(0.0, |last| (time - last).clamp(0.0, 0.05));
         state.last_frame_time = Some(time);
-        if moving {
-            state.offset = (state.offset + delta as f32 * SCROLL_SPEED).rem_euclid(cycle);
-        }
+        let advance = if moving {
+            delta as f32 * SCROLL_SPEED
+        } else {
+            0.0
+        };
+        state.offset = (state.offset + advance).rem_euclid(cycle);
         state.offset
     });
     if moving {

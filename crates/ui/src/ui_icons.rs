@@ -13,6 +13,7 @@ pub(crate) enum ToolbarIcon {
     SmartPen,
     Eraser,
     Lock(bool),
+    Command(Icon),
 }
 
 impl ToolbarIcon {
@@ -40,6 +41,7 @@ impl ToolbarIcon {
             }
             Self::Eraser => Icon::Eraser.paint(painter, center, color),
             Self::Lock(locked) => Icon::Lock(locked).paint(painter, center, color),
+            Self::Command(icon) => icon.paint(painter, center, color),
         }
     }
 }

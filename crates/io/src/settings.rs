@@ -31,6 +31,7 @@ pub struct Preferences {
     pub text: TextPreset,
     pub shortcuts: ShortcutPresets,
     pub tool_keys: ToolKeys,
+    pub toolbar: ToolbarLayout,
     pub system_fonts: Option<Vec<String>>,
 }
 
@@ -44,8 +45,81 @@ impl Default for Preferences {
             text: TextPreset::default(),
             shortcuts: ShortcutPresets::default(),
             tool_keys: ToolKeys::default(),
+            toolbar: ToolbarLayout::default(),
             system_fonts: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolbarItem {
+    Lock,
+    Select,
+    Rectangle,
+    Circle,
+    Polygon,
+    Arrow,
+    Text,
+    Pen,
+    Eraser,
+    Frame,
+    Fill,
+    Vertices,
+    Group,
+    Ungroup,
+    Webpage,
+}
+
+impl ToolbarItem {
+    pub const ALL: [Self; 15] = [
+        Self::Lock,
+        Self::Select,
+        Self::Rectangle,
+        Self::Circle,
+        Self::Polygon,
+        Self::Arrow,
+        Self::Text,
+        Self::Pen,
+        Self::Eraser,
+        Self::Frame,
+        Self::Fill,
+        Self::Vertices,
+        Self::Group,
+        Self::Ungroup,
+        Self::Webpage,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolbarLayout {
+    pub left: Vec<ToolbarItem>,
+    pub right: Vec<ToolbarItem>,
+}
+
+impl Default for ToolbarLayout {
+    fn default() -> Self {
+        use ToolbarItem::*;
+        Self {
+            left: vec![Lock, Select, Rectangle, Circle, Polygon],
+            right: vec![Arrow, Text, Pen, Eraser],
+        }
+    }
+}
+
+impl ToolbarLayout {
+    fn validate(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        if self
+            .left
+            .iter()
+            .chain(&self.right)
+            .any(|item| !seen.insert(item))
+        {
+            return Err("工具栏内的同一工具只能显示一次。".into());
+        }
+        Ok(())
     }
 }
 
@@ -438,6 +512,7 @@ impl Preferences {
         )?;
         in_range("text.font_size", self.text.font_size, FONT_RANGE)?;
         self.tool_keys.validate()?;
+        self.toolbar.validate()?;
         for (field, len) in [
             ("shortcuts.font_sizes", self.shortcuts.font_sizes.len()),
             (

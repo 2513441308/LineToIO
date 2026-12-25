@@ -1,5 +1,116 @@
-use super::super::tests::painted_shapes;
+use super::super::tests::{painted_shapes, workspace_click, workspace_frame, workspace_label};
 use super::*;
+
+#[test]
+fn toolbar_settings_save_reorder_hide_and_move_tools_across_the_hub()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::SettingsEditor;
+    use lineto_io::settings::ToolbarLayout;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.tmp")
+        .join(format!("toolbar-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("settings.toml");
+    std::fs::write(&path, "[canvas]\ngrid_spacing = 32\n")?;
+    let open = || {
+        let (editor, settings) = SettingsEditor::load(Some(path.clone()));
+        LineToIoApp::with_settings(editor, settings)
+    };
+    let ctx = egui::Context::default();
+    let mut app = open();
+    assert_eq!(app.preferences.toolbar, ToolbarLayout::default());
+    app.ensure_fonts(&ctx);
+    app.execute_action(&ctx, Action::Settings);
+    let click = |app: &mut LineToIoApp, label| {
+        let pos = workspace_label(&ctx, app, label);
+        workspace_click(&ctx, app, pos);
+    };
+    let row_action = |app: &mut LineToIoApp, name, button| -> Result<(), String> {
+        let row_y = workspace_label(&ctx, app, name).y;
+        let output = workspace_frame(&ctx, app, vec![]);
+        let point = output.shapes.iter().find_map(|item| {
+            let egui::Shape::Text(text) = &item.shape else {
+                return None;
+            };
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
+            (text.galley.text() == button
+                && (rect.center().y - row_y).abs() < 6.0
+                && item.clip_rect.contains_rect(rect))
+            .then_some(rect.center())
+        });
+        output.drop_without_applying_deltas();
+        workspace_click(
+            &ctx,
+            app,
+            point.ok_or_else(|| format!("未找到 {name} 的 {button}"))?,
+        );
+        Ok(())
+    };
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    click(&mut app, "工具栏");
+    click(&mut app, "未显示");
+    row_action(&mut app, "区域填色", "加到左侧")?;
+    click(&mut app, "左侧");
+    row_action(&mut app, "区域填色", "前移")?;
+    row_action(&mut app, "锁定／解锁", "隐藏")?;
+    click(&mut app, "右侧");
+    row_action(&mut app, "橡皮", "移到左侧")?;
+    assert_eq!(app.preferences.toolbar, ToolbarLayout::default());
+    click(&mut app, "保存设置");
+    use ToolbarItem::*;
+    let saved = ToolbarLayout {
+        left: vec![Select, Rectangle, Circle, Fill, Polygon, Eraser],
+        right: vec![Arrow, Text, Pen],
+    };
+    assert_eq!(app.preferences.toolbar, saved);
+    let mut reopened = open();
+    assert_eq!(reopened.preferences.toolbar, saved);
+    assert_eq!(reopened.preferences.canvas.grid_spacing, 32.0);
+    let ctx = egui::Context::default();
+    reopened.ensure_fonts(&ctx);
+    reopened.execute_action(&ctx, Action::Settings);
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut reopened, vec![]).drop_without_applying_deltas();
+    }
+    let click = |app: &mut LineToIoApp, label| {
+        let pos = workspace_label(&ctx, app, label);
+        workspace_click(&ctx, app, pos);
+    };
+    click(&mut reopened, "工具栏");
+    click(&mut reopened, "恢复工具栏默认");
+    click(&mut reopened, "保存设置");
+    assert_eq!(open().preferences.toolbar, ToolbarLayout::default());
+    assert_eq!(open().preferences.canvas.grid_spacing, 32.0);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn toolbar_renders_saved_tools_and_supports_hub_only_layout() {
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    app.preferences.toolbar.left = vec![ToolbarItem::Fill];
+    app.preferences.toolbar.right.clear();
+    for _ in 0..3 {
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    }
+    let controls = app.canvas.controls;
+    let fill = pos2(
+        controls.tools_hub.left() - HUB_GAP - TOOL_BUTTON_SIZE / 2.0,
+        controls.tools_hub.center().y,
+    );
+    workspace_click(&ctx, &mut app, fill);
+    assert_eq!(app.toolbar.active, Tool::Fill);
+    app.preferences.toolbar.left.clear();
+    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    assert_eq!(app.canvas.controls.tools, Rect::NOTHING);
+    assert_eq!(
+        app.canvas.controls.tools_hub.size(),
+        Vec2::splat(HUB_DIAMETER)
+    );
+}
 
 #[test]
 fn toolbar_hub_stays_round_and_centered_when_retracting_and_reopening() {
@@ -122,8 +233,10 @@ fn toolbar_new_tools_fit_or_scroll_independently_and_stay_clickable() -> Result<
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     let extra = ToolSlot::Button(Tool::Frame, ToolbarIcon::Menu, "测试工具");
-    let mut left = LEFT_TOOLS.to_vec();
-    let mut right = RIGHT_TOOLS.to_vec();
+    let base_left = wing_slots(&app.preferences.toolbar.left);
+    let base_right = wing_slots(&app.preferences.toolbar.right);
+    let mut left = base_left.clone();
+    let mut right = base_right.clone();
     left.push(extra);
     right.push(extra);
     let mut time = 0.0;
@@ -172,7 +285,7 @@ fn toolbar_new_tools_fit_or_scroll_independently_and_stay_clickable() -> Result<
         (rail, hub, extras, arrow)
     };
     let tools = [left.as_slice(), right.as_slice()];
-    let (base, ..) = frame(&mut app, 1100.0, [LEFT_TOOLS, RIGHT_TOOLS], vec![]);
+    let (base, ..) = frame(&mut app, 1100.0, [&base_left, &base_right], vec![]);
     let (wide, _, wide_icons, _) = frame(&mut app, 1100.0, tools, vec![]);
     assert_eq!(base.left() - wide.left(), TOOL_BUTTON_SIZE + TOOL_GAP);
     assert_eq!(wide.right() - base.right(), TOOL_BUTTON_SIZE + TOOL_GAP);

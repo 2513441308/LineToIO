@@ -5,7 +5,7 @@ use lineto_io::settings::{
     BrushPanelPosition, CORNER_RANGE, FONT_RANGE, GRID_RANGE, HeadType, HorizontalTextAlign,
     LineType, MAX_SHORTCUTS, PASTE_OFFSET_RANGE, Preferences, SHAPE_KINDS, SHAPE_SIZE_RANGE,
     SNAP_RANGE, STROKE_RANGE, SettingsFile, ShortcutPresets, TEXT_SIZE_RANGE, ToolKeys,
-    VerticalTextAlign, ZOOM_RANGE,
+    ToolbarItem, ToolbarLayout, VerticalTextAlign, ZOOM_RANGE,
 };
 use lineto_theme::Theme;
 use std::path::PathBuf;
@@ -19,6 +19,15 @@ enum Page {
     Text,
     ToolKeys,
     Shortcuts,
+    Toolbar,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ToolbarSection {
+    #[default]
+    Left,
+    Right,
+    Hidden,
 }
 
 #[derive(Default)]
@@ -27,6 +36,7 @@ pub(super) struct SettingsEditor {
     draft: Preferences,
     updated: Option<Preferences>,
     page: Page,
+    toolbar_section: ToolbarSection,
     load_error: Option<String>,
     feedback: Option<Result<&'static str, String>>,
     font_name: String,
@@ -264,20 +274,26 @@ impl SettingsEditor {
 
     fn navigation(&mut self, ui: &mut egui::Ui, height: f32) {
         let theme = Theme::light();
+        let pages = [
+            (Page::Canvas, "画布"),
+            (Page::Toolbar, "工具栏"),
+            (Page::Shapes, "图形"),
+            (Page::Arrows, "箭头"),
+            (Page::Text, "文字与字体"),
+            (Page::ToolKeys, "快捷键"),
+            (Page::Shortcuts, "快捷预设"),
+        ];
+        let rows = pages.len() as f32;
+        let gap = ((height - rows * ui_style::CONTROL_HEIGHT) / (rows - 1.0))
+            .floor()
+            .clamp(0.0, theme.spacing.xs);
         egui::ScrollArea::vertical()
             .id_salt("settings_navigation")
             .max_height(height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = theme.spacing.xs;
-                for (page, name) in [
-                    (Page::Canvas, "画布"),
-                    (Page::Shapes, "图形"),
-                    (Page::Arrows, "箭头"),
-                    (Page::Text, "文字与字体"),
-                    (Page::ToolKeys, "快捷键"),
-                    (Page::Shortcuts, "快捷预设"),
-                ] {
+                ui.spacing_mut().item_spacing.y = gap;
+                for (page, name) in pages {
                     let size = egui::vec2(ui.available_width(), ui_style::CONTROL_HEIGHT);
                     if ui_style::button(ui, name, self.page == page, size).clicked() {
                         self.page = page;
@@ -466,53 +482,175 @@ impl SettingsEditor {
                             });
                         }
                     }
-                    Page::Shortcuts => {
-                        let presets = &mut self.draft.shortcuts;
-                        preset_list(
-                            ui,
-                            "快捷字号",
-                            &mut presets.font_sizes,
-                            24.0,
-                            |ui, value| {
-                                ui.add_sized(
-                                    [96.0, ui_style::CONTROL_HEIGHT],
-                                    egui::DragValue::new(value).range(FONT_RANGE),
-                                );
-                            },
-                        );
-                        preset_list(
-                            ui,
-                            "快捷线宽",
-                            &mut presets.stroke_widths,
-                            1.5,
-                            |ui, value| {
-                                ui.add_sized(
-                                    [96.0, ui_style::CONTROL_HEIGHT],
-                                    egui::DragValue::new(value).range(STROKE_RANGE).speed(0.1),
-                                );
-                            },
-                        );
-                        preset_list(
-                            ui,
-                            "快捷色板",
-                            &mut presets.colors,
-                            [40, 40, 40, 255],
-                            |ui, value| {
-                                crate::color_picker::swatch(
-                                    ui,
-                                    "快捷色板",
-                                    value,
-                                    ui_style::CONTROL_HEIGHT,
-                                );
-                            },
-                        );
-                        if form_button(ui, "重置快捷预设", false) {
-                            *presets = ShortcutPresets::default();
-                        }
+                    Page::Toolbar => {
+                        show_toolbar_layout(ui, &mut self.toolbar_section, &mut self.draft.toolbar)
                     }
+                    Page::Shortcuts => show_shortcut_presets(ui, &mut self.draft.shortcuts),
                 }
             });
     }
+}
+
+fn show_shortcut_presets(ui: &mut egui::Ui, presets: &mut ShortcutPresets) {
+    preset_list(
+        ui,
+        "快捷字号",
+        &mut presets.font_sizes,
+        24.0,
+        |ui, value| {
+            ui.add_sized(
+                [96.0, ui_style::CONTROL_HEIGHT],
+                egui::DragValue::new(value).range(FONT_RANGE),
+            );
+        },
+    );
+    preset_list(
+        ui,
+        "快捷线宽",
+        &mut presets.stroke_widths,
+        1.5,
+        |ui, value| {
+            ui.add_sized(
+                [96.0, ui_style::CONTROL_HEIGHT],
+                egui::DragValue::new(value).range(STROKE_RANGE).speed(0.1),
+            );
+        },
+    );
+    preset_list(
+        ui,
+        "快捷色板",
+        &mut presets.colors,
+        [40, 40, 40, 255],
+        |ui, value| {
+            crate::color_picker::swatch(ui, "快捷色板", value, ui_style::CONTROL_HEIGHT);
+        },
+    );
+    if form_button(ui, "重置快捷预设", false) {
+        *presets = ShortcutPresets::default();
+    }
+}
+
+fn show_toolbar_layout(
+    ui: &mut egui::Ui,
+    section: &mut ToolbarSection,
+    layout: &mut ToolbarLayout,
+) {
+    ui.horizontal(|ui| {
+        let width = ui_style::column_width(ui, 3);
+        for (tab, label) in [
+            (ToolbarSection::Left, "左侧"),
+            (ToolbarSection::Right, "右侧"),
+            (ToolbarSection::Hidden, "未显示"),
+        ] {
+            let size = egui::vec2(width, ui_style::CONTROL_HEIGHT);
+            if ui_style::button(ui, label, *section == tab, size).clicked() {
+                *section = tab;
+            }
+        }
+    });
+    if form_button(ui, "恢复工具栏默认", false) {
+        *layout = ToolbarLayout::default();
+    }
+    ui.separator();
+    match *section {
+        ToolbarSection::Left => {
+            edit_toolbar_wing(ui, &mut layout.left, &mut layout.right, "移到右侧")
+        }
+        ToolbarSection::Right => {
+            edit_toolbar_wing(ui, &mut layout.right, &mut layout.left, "移到左侧")
+        }
+        ToolbarSection::Hidden => add_toolbar_items(ui, layout),
+    }
+}
+
+fn edit_toolbar_wing(
+    ui: &mut egui::Ui,
+    items: &mut Vec<ToolbarItem>,
+    other: &mut Vec<ToolbarItem>,
+    move_label: &str,
+) {
+    if items.is_empty() {
+        ui.label("这一侧没有工具，可从「未显示」添加。");
+    }
+    let mut change = None;
+    for (index, &item) in items.iter().enumerate() {
+        let controls = [
+            ("前移", index > 0),
+            ("后移", index + 1 < items.len()),
+            (move_label, true),
+            ("隐藏", true),
+        ];
+        if let Some(action) = toolbar_item_row(ui, item, controls) {
+            change = Some((index, action));
+        }
+    }
+    match change {
+        Some((index, 0)) => items.swap(index, index - 1),
+        Some((index, 1)) => items.swap(index, index + 1),
+        Some((index, 2)) => other.push(items.remove(index)),
+        Some((index, 3)) => {
+            items.remove(index);
+        }
+        _ => {}
+    }
+}
+
+fn add_toolbar_items(ui: &mut egui::Ui, layout: &mut ToolbarLayout) {
+    let mut hidden = ToolbarItem::ALL
+        .into_iter()
+        .filter(|item| !layout.left.contains(item) && !layout.right.contains(item))
+        .peekable();
+    if hidden.peek().is_none() {
+        ui.label("所有工具都已显示。");
+    }
+    let mut change = None;
+    for item in hidden {
+        if let Some(side) = toolbar_item_row(ui, item, [("加到左侧", true), ("加到右侧", true)])
+        {
+            change = Some((item, side));
+        }
+    }
+    if let Some((item, side)) = change {
+        if side == 0 {
+            layout.left.push(item);
+        } else {
+            layout.right.push(item);
+        }
+    }
+}
+
+fn toolbar_item_row<const N: usize>(
+    ui: &mut egui::Ui,
+    item: ToolbarItem,
+    controls: [(&str, bool); N],
+) -> Option<usize> {
+    ui.push_id(item, |ui| {
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let controls_width = controls
+                .iter()
+                .map(|(label, _)| form_button_width(ui, label) + gap)
+                .sum::<f32>();
+            let label = super::top_toolbar::item_label(item);
+            let width = (ui.available_width() - controls_width).max(0.0);
+            ui.add_sized(
+                [width, ui_style::CONTROL_HEIGHT],
+                egui::Label::new(label).truncate(),
+            );
+            let mut clicked = None;
+            for (index, (label, enabled)) in controls.into_iter().enumerate() {
+                if ui
+                    .add_enabled_ui(enabled, |ui| form_button(ui, label, false))
+                    .inner
+                {
+                    clicked = Some(index);
+                }
+            }
+            clicked
+        })
+        .inner
+    })
+    .inner
 }
 
 fn row(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
