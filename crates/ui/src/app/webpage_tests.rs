@@ -173,148 +173,143 @@ fn webpage_and_tool_properties_follow_saved_position_settings() -> TestResult {
 }
 
 #[test]
-fn tool_properties_stay_visible_while_dragged_above_the_workspace() -> TestResult {
-    for (tool, panel, title) in [
-        (
-            Tool::Place(ShapeKind::Rect),
-            "object_properties",
-            "新建矩形",
-        ),
-        (Tool::Connect, "object_properties", "新建箭头"),
-        (Tool::Text, "object_properties", "新建文字"),
-        (Tool::Pen, "brush_properties", "画笔"),
-        (Tool::Eraser, "eraser_properties", "橡皮擦"),
-    ] {
-        let ctx = egui::Context::default();
-        let mut app = setup(&ctx);
-        app.toolbar.active = tool;
-        for _ in 0..3 {
-            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+fn whole_property_cards_stay_visible_through_drag_and_docking() -> TestResult {
+    fn paints_card(shape: &egui::Shape, actual: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().any(|s| paints_card(s, actual)),
+            egui::Shape::Rect(r) => {
+                // Area 淡入时背景还没有完全不透明。
+                r.fill.a() > 0
+                    && r.fill
+                        == crate::ui_style::frame()
+                            .fill
+                            .gamma_multiply(r.fill.a() as f32 / 255.0)
+                    && (r.rect.min - actual.min).length() < 1.5
+                    && (r.rect.max - actual.max).length() < 1.5
+            }
+            _ => false,
         }
-        let header = egui::Id::new(panel).with("move");
-        let start = ctx
-            .read_response(header)
-            .ok_or("缺少属性标题")?
-            .rect
-            .center();
-        let output = workspace_frame(&ctx, &mut app, vec![]);
-        assert!(
-            output.shapes.iter().any(|shape| matches!(&shape.shape,
-            egui::Shape::Text(text) if text.galley.text() == title)),
-            "{tool:?} 初始标题错误"
-        );
-        output.drop_without_applying_deltas();
-        let version = app.session.doc_version();
-        workspace_frame(
-            &ctx,
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(start),
-                app_pointer_button(start, true),
-            ],
-        )
-        .drop_without_applying_deltas();
-        let edge = egui::pos2(34.0, 30.0);
-        for events in [
-            vec![egui::Event::PointerMoved(edge)],
-            vec![app_pointer_button(edge, false)],
-            vec![],
-        ] {
-            let output = workspace_frame(&ctx, &mut app, events);
-            let response = ctx.read_response(header).ok_or("拖动后标题丢失")?;
-            assert!(
-                response.rect.top()
-                    >= app
-                        .canvas
-                        .controls
-                        .property_space(ctx.content_rect(), app.theme.spacing.md)
-                        .top(),
-                "{tool:?} 标题越过可用区"
-            );
-            assert!(
-                output.shapes.iter().any(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == title => shape
-                        .clip_rect
-                        .expand(0.5)
-                        .contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
-                    _ => false,
-                }),
-                "{tool:?} 拖到上方后标题应完整可见：{title}"
-            );
-            output.drop_without_applying_deltas();
-        }
-        assert_eq!(app.session.doc_version(), version, "拖动属性卡不能修改文档");
     }
-    Ok(())
-}
-
-#[test]
-fn tool_properties_stay_visible_and_dock_when_dragged_below_the_workspace() -> TestResult {
-    use lineto_io::settings::BrushPanelPosition::Bottom;
-
-    for (tool, panel, title) in [
-        (
-            Tool::Place(ShapeKind::Rect),
-            "object_properties",
-            "新建矩形",
-        ),
-        (Tool::Connect, "object_properties", "新建箭头"),
-        (Tool::Text, "object_properties", "新建文字"),
-        (Tool::Pen, "brush_properties", "画笔"),
-        (Tool::Eraser, "eraser_properties", "橡皮擦"),
-    ] {
-        let ctx = egui::Context::default();
-        let mut app = setup(&ctx);
-        app.toolbar.active = tool;
-        for _ in 0..3 {
-            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-        }
-        let header = egui::Id::new(panel).with("move");
-        let start = ctx
-            .read_response(header)
-            .ok_or("缺少属性标题")?
-            .rect
-            .center();
-        let version = app.session.doc_version();
-        let end = egui::pos2(550.0, 690.0);
-        workspace_frame(
-            &ctx,
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(start),
-                app_pointer_button(start, true),
-            ],
-        )
-        .drop_without_applying_deltas();
-        for (events, dock) in [
-            (vec![egui::Event::PointerMoved(end)], None),
-            (vec![egui::Event::PointerMoved(end)], None),
-            (vec![app_pointer_button(end, false)], Some(Bottom)),
-            (vec![], Some(Bottom)),
+    use egui::{pos2, vec2};
+    for size in [vec2(1100.0, 720.0), vec2(640.0, 400.0)] {
+        for (tool, panel, title) in [
+            (Tool::Select, "object_properties", "选区"),
+            (Tool::Select, "webpage_properties", "网页卡片"),
+            (
+                Tool::Place(ShapeKind::Rect),
+                "object_properties",
+                "新建矩形",
+            ),
+            (Tool::Connect, "object_properties", "新建箭头"),
+            (Tool::Text, "object_properties", "新建文字"),
+            (Tool::Pen, "brush_properties", "画笔"),
+            (Tool::Eraser, "eraser_properties", "橡皮擦"),
         ] {
-            let output = workspace_frame(&ctx, &mut app, events);
-            let controls = &app.canvas.controls;
-            let space = controls.property_space(ctx.content_rect(), app.theme.spacing.md);
-            let header = ctx.read_response(header).ok_or("拖动后标题丢失")?.rect;
-            assert!(
-                space.expand(0.5).contains_rect(header),
-                "{tool:?}: {header:?} / {space:?}"
-            );
-            assert!(controls.panel.is_positive());
-            assert!(
-                output.shapes.iter().any(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == title => shape
-                        .clip_rect
-                        .expand(0.5)
-                        .contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
-                    _ => false,
-                }),
-                "{tool:?} 标题应完整可见：{title}"
-            );
-            assert_eq!(app.style_editor.panel_dock, dock, "{tool:?}");
-            output.drop_without_applying_deltas();
+            let ctx = egui::Context::default();
+            let mut app = LineToIoApp::new();
+            let bounds = lineto_geom::Rect::new(388.0, 160.0, 738.0, 507.0);
+            if tool == Tool::Select {
+                app.session.execute(if panel == "webpage_properties" {
+                    Command::AddWebpage {
+                        bounds,
+                        source: WebpageSource::Url {
+                            url: URL.into(),
+                            direct: false,
+                        },
+                    }
+                } else {
+                    Command::AddFrame { bounds }
+                });
+            }
+            app.toolbar.active = tool;
+            let frame =
+                |app: &mut LineToIoApp, events| workspace_frame_at_size(&ctx, app, size, events);
+            for _ in 0..4 {
+                frame(&mut app, vec![]).drop_without_applying_deltas();
+            }
+            let header = egui::Id::new(panel).with("move");
+            let version = app.session.doc_version();
+            for end in [
+                pos2(120.0, 30.0),
+                pos2(size.x - 5.0, size.y * 0.5),
+                pos2(5.0, size.y * 0.5),
+                pos2(size.x * 0.5, size.y - 12.0),
+            ] {
+                let start = ctx
+                    .read_response(header)
+                    .ok_or("缺少属性标题")?
+                    .rect
+                    .center();
+                let before = app.canvas.controls.panel;
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(start),
+                        app_pointer_button(start, true),
+                    ],
+                )
+                .drop_without_applying_deltas();
+                for (step, events) in [
+                    vec![egui::Event::PointerMoved(end)],
+                    vec![egui::Event::PointerMoved(end)],
+                    vec![app_pointer_button(end, false)],
+                    vec![],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let out = frame(&mut app, events);
+                    let controls = app.canvas.controls;
+                    let space = controls.property_space(ctx.content_rect(), app.theme.spacing.md);
+                    let actual = ctx
+                        .data(|data| {
+                            let audit = data.get_temp::<crate::ui_diagnostics::LayoutAudit>(
+                                egui::Id::new("ui_layout_audit"),
+                            )?;
+                            audit
+                                .nodes()
+                                .iter()
+                                .find(|n| n.id == "property_panel")
+                                .map(|n| n.actual)
+                        })
+                        .ok_or("卡片消失")?;
+                    assert!(
+                        space.expand(0.5).contains_rect(actual),
+                        "{title} {size:?} → {end:?} 第 {step} 帧：卡片 {actual:?} 超出 {space:?}"
+                    );
+                    assert!(
+                        out.shapes.iter().any(|s| paints_card(&s.shape, actual)
+                            && s.clip_rect.expand(0.5).contains_rect(actual)),
+                        "{title} {size:?} → {end:?} 第 {step} 帧：卡片外框绘制不完整"
+                    );
+                    if step < 2 {
+                        assert!(app.style_editor.panel_dock.is_none());
+                        assert!(
+                            (actual.size() - before.size()).length() < 1.5,
+                            "{title} 拖动时尺寸变化"
+                        );
+                    }
+                    assert!(
+                        out.shapes.iter().any(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == title => s
+                                .clip_rect
+                                .expand(0.5)
+                                .contains_rect(t.galley.rect.translate(t.pos.to_vec2())),
+                            _ => false,
+                        }),
+                        "{title} 标题被截断"
+                    );
+                    out.drop_without_applying_deltas();
+                }
+                if end.y == size.y - 12.0 {
+                    assert_eq!(
+                        app.style_editor.panel_dock,
+                        Some(lineto_io::settings::BrushPanelPosition::Bottom)
+                    );
+                }
+                assert_eq!(app.session.doc_version(), version);
+            }
         }
-        assert_eq!(app.session.doc_version(), version, "拖动属性卡不能修改文档");
     }
     Ok(())
 }

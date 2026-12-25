@@ -2420,11 +2420,11 @@ fn tool_panels_drag_snap_and_keep_the_canvas_ink_unchanged() -> Result<(), Strin
     frame(&mut app, start, Some(true));
     frame(&mut app, bottom_edge, None);
     let preview = snap_target().ok_or("缺少横向卡片落点")?;
-    let grip = app.canvas.controls.panel.min + (start - floating.min);
-    assert!(
-        (grip - bottom_edge).length() < 2.0,
-        "{grip:?} / {bottom_edge:?}"
-    );
+    let controls = app.canvas.controls;
+    let moving = controls.panel;
+    let space = controls.property_space(ctx.content_rect(), app.theme.spacing.md);
+    assert!((moving.left() + start.x - floating.left() - bottom_edge.x).abs() < 2.0);
+    assert!((moving.bottom() - space.bottom()).abs() < 1.0);
     frame(&mut app, bottom_edge + vec2(6.0, -4.0), None);
     assert_eq!(snap_target(), Some(preview), "吸附范围内移动不应改变落点");
     frame(&mut app, bottom_edge, Some(false));

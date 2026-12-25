@@ -190,11 +190,10 @@ impl PropertyPanel {
         let free = self.drag.is_some() || self.floating.is_some();
         let bounds = self.drag.as_ref().map_or_else(
             || self.resting_bounds(available, size, kind),
-            |drag| moving_bounds(drag, screen, available, size, kind, margin / 2.0),
+            // 停靠由 track_drag 按原始位置判断，显示时约束整张卡片。
+            |drag| free_bounds(available, drag.origin, size),
         );
-        if self.drag.is_none() || webpage {
-            inner.y = (size.y - margin).max(0.0);
-        }
+        inner.y = (size.y - margin).max(0.0);
         let position = if free && !bottom {
             if screen.right() - bounds.right() >= bounds.left() - screen.left() {
                 Left
@@ -339,12 +338,7 @@ impl PropertyPanel {
             self.set_compact(!compact);
             self.change_layout(ctx);
         }
-        let visible = if self.drag.is_some() {
-            card.inner.intersect(available)
-        } else {
-            card.inner
-        };
-        (visible.is_positive().then_some(visible), captured)
+        (card.inner.is_positive().then_some(card.inner), captured)
     }
 
     pub fn cancel_drag(&mut self) {
@@ -685,28 +679,6 @@ fn dock_bounds(
 
 fn free_bounds(available: Rect, origin: Pos2, size: Vec2) -> Rect {
     Rect::from_min_size(origin.max(available.min).min(available.max - size), size)
-}
-
-fn moving_bounds(
-    drag: &PanelDrag,
-    screen: Rect,
-    available: Rect,
-    size: Vec2,
-    kind: PanelKind,
-    inset: f32,
-) -> Rect {
-    if matches!(kind, PanelKind::Webpage) {
-        return free_bounds(available, drag.origin, size);
-    }
-    // 只限制绘制位置，停靠仍由 track_drag 按实际指针和原始位置判断。
-    let mut origin = drag
-        .origin
-        .max(screen.min - drag.offset)
-        .min(screen.max - drag.offset);
-    let lowest_header = available.bottom() - inset - ui_style::CONTROL_HEIGHT;
-    origin.y = origin.y.min(lowest_header).max(available.top());
-    origin.x = origin.x.clamp(available.left(), available.right() - size.x);
-    Rect::from_min_size(origin, size)
 }
 
 fn webpage_snap_edge(
