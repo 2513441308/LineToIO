@@ -4114,7 +4114,7 @@ fn app_drag_shape_to(
     assert!(app.canvas.is_shape_dragging(), "拖动后应存在形状草稿");
 }
 
-fn app_key(modifiers: egui::Modifiers, key: egui::Key) -> Vec<egui::Event> {
+pub(super) fn app_key(modifiers: egui::Modifiers, key: egui::Key) -> Vec<egui::Event> {
     vec![
         egui::Event::ModifiersChanged(modifiers),
         egui::Event::Key {
@@ -4127,7 +4127,7 @@ fn app_key(modifiers: egui::Modifiers, key: egui::Key) -> Vec<egui::Event> {
     ]
 }
 
-fn app_key_release(modifiers: egui::Modifiers, key: egui::Key) -> egui::Event {
+pub(super) fn app_key_release(modifiers: egui::Modifiers, key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,

@@ -42,6 +42,7 @@ pub(crate) use brush_controls::popup_open as brush_popup_open;
 
 pub(crate) fn close_property_popups(ctx: &egui::Context) {
     egui::Popup::close_id(ctx, font_popup_id());
+    egui::Popup::close_id(ctx, crate::app::property_actions_popup_id());
     brush_controls::close_popups(ctx);
     for name in ["描边", "填充", "文字色"] {
         egui::Popup::close_id(ctx, crate::color_picker::brush_swatch_id(name));
@@ -96,18 +97,7 @@ impl StyleEditor {
                 .clone();
             self.original = self.draft.clone();
         }
-        self.open = self.target.is_some()
-            || matches!(
-                context.kind(),
-                Some(
-                    PropertyKind::Shape
-                        | PropertyKind::Arrow
-                        | PropertyKind::Stroke
-                        | PropertyKind::Eraser
-                        | PropertyKind::Text
-                        | PropertyKind::Fill
-                )
-            );
+        self.open = context.kind().is_some();
     }
     pub fn refresh_tool_preset(&mut self) {
         if self.open && self.target.is_none() {
@@ -157,6 +147,7 @@ impl StyleEditor {
         loader: Option<&crate::fonts::FontLoader>,
         selection_style: Option<&mut TextStyle>,
         eraser_radius: &mut f32,
+        actions: impl Fn(&mut egui::Ui, &Session, Option<crate::ui_style::BrushPopup>),
     ) {
         self.panel_captures_pointer = false;
         let mut requested = self.requested_font.take();
@@ -232,13 +223,14 @@ impl StyleEditor {
                     PropertyKind::Arrow => 634.0,
                     PropertyKind::Text => 694.0,
                     PropertyKind::Stroke => brush_controls::BOTTOM_PEN_WIDTH,
+                    PropertyKind::Actions => 180.0,
                     PropertyKind::Eraser => unreachable!(),
                 };
                 if rounded {
                     bottom_width += 190.0;
                 }
                 if selected_layer.is_some() {
-                    bottom_width += 190.0;
+                    bottom_width += 380.0;
                 }
                 (
                     &mut self.standard_panel,
@@ -269,6 +261,10 @@ impl StyleEditor {
                 PanelKind::Webpage => unreachable!(),
                 PanelKind::Standard { .. } => {
                     let mut contents = |ui: &mut egui::Ui| {
+                        if !is_editing && (target.is_some() || kind == PropertyKind::Actions) {
+                            let popup = target.is_some().then_some(placement);
+                            controls::property_group(ui, 180.0, |ui| actions(ui, session, popup));
+                        }
                         match kind {
                             PropertyKind::Shape => controls::shape(ui, style, shortcuts, placement),
                             PropertyKind::Fill => controls::color_row_with_placement(
@@ -296,6 +292,7 @@ impl StyleEditor {
                             PropertyKind::Stroke => {
                                 brush_controls::pen(ui, style, shortcuts, false, Some(placement))
                             }
+                            PropertyKind::Actions => {}
                             PropertyKind::Eraser => unreachable!(),
                         }
                         if rounded && !is_editing {

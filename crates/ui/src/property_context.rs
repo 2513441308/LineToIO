@@ -11,6 +11,7 @@ pub(super) enum PropertyKind {
     Stroke,
     Eraser,
     Fill,
+    Actions,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum PropertyContext {
@@ -22,6 +23,8 @@ pub(super) enum PropertyContext {
     NewStroke,
     NewFill,
     Eraser,
+    Selection,
+    Vertices,
     Object(ElementId, PropertyKind),
 }
 impl PropertyContext {
@@ -32,31 +35,31 @@ impl PropertyContext {
             Tool::Text => Self::NewText,
             Tool::Pen => Self::NewStroke,
             Tool::Fill => Self::NewFill,
-            Tool::SmartPen | Tool::Frame | Tool::Vertices => Self::None,
+            Tool::SmartPen | Tool::Frame => Self::None,
+            Tool::Vertices => Self::Vertices,
             Tool::Eraser => Self::Eraser,
-            Tool::Select => session
-                .selection()
-                .ids()
-                .first()
-                .and_then(|id| session.doc().elements().get(*id))
-                .filter(|e| !e.locked)
-                .map_or(Self::None, |e| {
-                    Self::Object(
-                        e.id,
-                        match e.kind {
-                            ElementKind::Shape { .. } => PropertyKind::Shape,
-                            ElementKind::Arrow { .. } => PropertyKind::Arrow,
-                            ElementKind::Text { .. } => PropertyKind::Text,
-                            ElementKind::Stroke { .. } => PropertyKind::Stroke,
-                            ElementKind::Image { .. }
-                            | ElementKind::Frame { .. }
-                            | ElementKind::Webpage { .. } => {
-                                return Self::None;
-                            }
-                        },
-                    )
-                }),
+            Tool::Select => Self::selection(session),
         }
+    }
+
+    fn selection(session: &Session) -> Self {
+        let id = match session.selection().ids() {
+            [] => return Self::None,
+            [id] => *id,
+            _ => return Self::Selection,
+        };
+        let Some(element) = session.doc().elements().get(id).filter(|e| !e.locked) else {
+            return Self::None;
+        };
+        let kind = match element.kind {
+            ElementKind::Shape { .. } => PropertyKind::Shape,
+            ElementKind::Arrow { .. } => PropertyKind::Arrow,
+            ElementKind::Text { .. } => PropertyKind::Text,
+            ElementKind::Stroke { .. } => PropertyKind::Stroke,
+            ElementKind::Image { .. } | ElementKind::Frame { .. } => return Self::Selection,
+            ElementKind::Webpage { .. } => return Self::None,
+        };
+        Self::Object(id, kind)
     }
     pub fn target(self) -> Option<ElementId> {
         if let Self::Object(id, _) = self {
@@ -74,6 +77,7 @@ impl PropertyContext {
             Self::NewStroke => Some(PropertyKind::Stroke),
             Self::NewFill => Some(PropertyKind::Fill),
             Self::Eraser => Some(PropertyKind::Eraser),
+            Self::Selection | Self::Vertices => Some(PropertyKind::Actions),
             Self::Object(_, kind) => Some(kind),
         }
     }
@@ -86,6 +90,8 @@ impl PropertyContext {
             Self::NewStroke => "画笔".into(),
             Self::NewFill => "区域填色".into(),
             Self::Eraser => "橡皮擦".into(),
+            Self::Selection => "选区".into(),
+            Self::Vertices => "编辑顶点".into(),
             Self::Object(id, kind) => format!(
                 "{} #{}",
                 match kind {
@@ -95,6 +101,7 @@ impl PropertyContext {
                     PropertyKind::Stroke => "笔迹",
                     PropertyKind::Eraser => "橡皮擦",
                     PropertyKind::Fill => "填色",
+                    PropertyKind::Actions => "选区",
                 },
                 id.0
             ),
