@@ -16,7 +16,8 @@ use webview2_com::{
         COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
         COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
         COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, ICoreWebView2_4, ICoreWebView2_18,
-        ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings4,
+        ICoreWebView2Frame2, ICoreWebView2NavigationCompletedEventArgs,
+        ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Settings4,
     },
     NavigationCompletedEventHandler,
 };
@@ -37,6 +38,7 @@ enum State {
     Loaded,
     Exit,
     Failed(&'static str),
+    HttpError(i32),
 }
 
 struct Active {
@@ -111,8 +113,9 @@ impl NativeWebPreview {
             State::Loaded => WebPreviewEvent::Loaded,
             State::Exit => WebPreviewEvent::Exit,
             State::Failed(message) => WebPreviewEvent::Failed(message.into()),
+            State::HttpError(status) => WebPreviewEvent::Failed(format!("HTTP {status}")),
         };
-        if matches!(state, State::Exit | State::Failed(_)) {
+        if matches!(state, State::Exit | State::Failed(_) | State::HttpError(_)) {
             if state == State::Exit {
                 let _ = active.view.focus_parent();
             }
@@ -270,6 +273,24 @@ fn pixels(rect: egui::Rect, scale: f32) -> [i32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|value| (value * scale).round() as i32)
 }
 
+fn completed_navigation(
+    args: &ICoreWebView2NavigationCompletedEventArgs,
+) -> windows::core::Result<Option<State>> {
+    // SAFETY: args is borrowed from the active WebView2 completion callback.
+    unsafe {
+        let mut status = 0;
+        if let Ok(http) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+            http.HttpStatusCode(&mut status)?;
+        }
+        if status >= 400 {
+            return Ok(Some(State::HttpError(status)));
+        }
+        let mut success = BOOL::default();
+        args.IsSuccess(&mut success)?;
+        Ok(success.as_bool().then_some(State::Loaded))
+    }
+}
+
 fn attach_native_events(
     view: &WebView,
     state: &Rc<Cell<State>>,
@@ -329,18 +350,11 @@ fn attach_native_events(
                     if let Some(args) = args
                         && page.get() != State::Exit
                     {
-                        let mut success = BOOL::default();
-                        args.IsSuccess(&mut success)?;
-                        let mut status = 0;
-                        if let Ok(http) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
-                        {
-                            http.HttpStatusCode(&mut status)?;
-                        }
-                        if success.as_bool() && status < 400 {
-                            page.set(State::Loaded);
-                        } else {
-                            page.set(State::Failed("页面加载失败，请检查地址或在浏览器中打开"));
-                        }
+                        page.set(
+                            completed_navigation(&args)?.unwrap_or(State::Failed(
+                                "页面加载失败，请检查地址或在浏览器中打开",
+                            )),
+                        );
                         page_ctx.request_repaint();
                     }
                     Ok(())
@@ -395,15 +409,8 @@ fn attach_native_events(
                         if navigation.get() != Some(id) || page.get() == State::Exit {
                             return Ok(());
                         }
-                        let mut success = BOOL::default();
-                        args.IsSuccess(&mut success)?;
-                        let mut http_status = 0;
-                        if let Ok(http) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
-                        {
-                            http.HttpStatusCode(&mut http_status)?;
-                        }
-                        if success.as_bool() && http_status < 400 {
-                            page.set(State::Loaded);
+                        if let Some(result) = completed_navigation(&args)? {
+                            page.set(result);
                         } else {
                             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                             args.WebErrorStatus(&mut status)?;

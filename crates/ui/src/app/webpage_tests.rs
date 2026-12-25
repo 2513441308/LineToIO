@@ -102,6 +102,102 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
+#[test]
+fn webpage_properties_stays_visible_when_dragged_into_the_top_left_corner() -> TestResult {
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (id, _) = place_url_card(&ctx, &mut app)?;
+    app.session.selection_mut().set(vec![id]);
+    let screen = egui::vec2(640.0, 400.0);
+    let mut frame = |events| workspace_frame_at_size(&ctx, &mut app, screen, events);
+    for _ in 0..3 {
+        frame(vec![]).drop_without_applying_deltas();
+    }
+    let title = egui::Id::new("webpage_properties").with("move");
+    let initial = ctx.read_response(title).ok_or("找不到面板标题栏")?.rect;
+    let start = initial.center();
+    let edge = egui::pos2(2.0, 2.0);
+    frame(vec![
+        egui::Event::PointerMoved(start),
+        app_pointer_button(start, true),
+    ])
+    .drop_without_applying_deltas();
+    for events in [
+        vec![egui::Event::PointerMoved(edge)],
+        vec![app_pointer_button(edge, false)],
+        vec![],
+    ] {
+        let output = frame(events);
+        for label in ["网页卡片", "细长"] {
+            let visible = output.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => shape
+                    .clip_rect
+                    .expand(0.5)
+                    .contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
+                _ => false,
+            });
+            assert!(visible, "拖到左上角后应能完整显示 {label}");
+        }
+        output.drop_without_applying_deltas();
+    }
+    let gap = app.theme.spacing.md;
+    let space = app.canvas.controls.property_space(ctx.content_rect(), gap);
+    let margin = 12.0 + crate::ui_style::frame().stroke.width;
+    assert!((initial.left() - space.left() - margin).abs() < 1.0);
+    assert!((initial.top() - space.top() - margin).abs() < 1.0);
+    Ok(())
+}
+
+#[test]
+fn webpage_card_paints_centered_power_and_signal_noise_for_failed_loads() -> TestResult {
+    use crate::webpage::CardStatus;
+
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let (id, center) = place_url_card(&ctx, &mut app)?;
+    app.session.selection_mut().set(vec![id]);
+    let output = workspace_frame(&ctx, &mut app, vec![]);
+    assert!(output.shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::LineSegment { points, .. } => {
+            points[1].distance(center) < 0.5 && points[0].distance(center) > 10.0
+        }
+        _ => false,
+    }));
+    output.drop_without_applying_deltas();
+
+    for error in ["HTTP 404", "HTTP 502", "连接失败，请检查网络"] {
+        app.canvas
+            .webpage
+            .cards
+            .insert(id, CardStatus::Error(error.into()));
+        let output = workspace_frame(&ctx, &mut app, vec![]);
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill_texture_id() != egui::TextureId::default()
+                    && rect.rect.center().distance(center) < 0.5
+                    && rect.rect.width() > 300.0
+            }
+            _ => false,
+        }));
+        assert!(output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => {
+                text.galley.text() == error
+                    && (text.pos + text.galley.size() / 2.0).distance(center) < 0.5
+            }
+            _ => false,
+        }));
+        output.drop_without_applying_deltas();
+        assert!(app.canvas.webpage_previews(&app.session, &ctx).is_empty());
+    }
+    click_label(&ctx, &mut app, "开启预览");
+    assert_eq!(
+        app.canvas.webpage.cards.get(&id),
+        Some(&CardStatus::Loading)
+    );
+    assert_eq!(app.canvas.webpage_previews(&app.session, &ctx).len(), 1);
+    Ok(())
+}
+
 fn paste(ctx: &egui::Context, app: &mut LineToIoApp, value: &str) {
     workspace_frame(
         ctx,

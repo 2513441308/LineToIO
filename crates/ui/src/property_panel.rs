@@ -215,17 +215,11 @@ impl PropertyPanel {
         }
 
         let free = self.drag.is_some() || self.floating.is_some();
-        let bounds = if let Some(drag) = &self.drag {
-            // 保留按下时的抓取位置，避免卡片碰到工作区边缘时先于鼠标停下。
-            let origin = drag
-                .origin
-                .max(screen.min - drag.offset)
-                .min(screen.max - drag.offset);
-            Rect::from_min_size(origin, size)
-        } else {
-            self.resting_bounds(available, size, kind)
-        };
-        if self.drag.is_none() {
+        let bounds = self.drag.as_ref().map_or_else(
+            || self.resting_bounds(available, size, kind),
+            |drag| moving_bounds(drag, screen, available, size, kind),
+        );
+        if self.drag.is_none() || matches!(kind, PanelKind::Webpage) {
             inner.y = (size.y - margin).max(0.0);
         }
         let position = if free && !bottom {
@@ -387,7 +381,7 @@ impl PropertyPanel {
             return free_bounds(available, origin, size);
         }
         let bounds = dock_bounds(available, self.dock, size);
-        if self.dock_centered || !matches!(kind, PanelKind::Standard { .. }) {
+        if self.dock_centered || !matches!(kind, PanelKind::Webpage | PanelKind::Standard { .. }) {
             bounds
         } else {
             bounds.translate(vec2(0.0, available.top() - bounds.top()))
@@ -612,6 +606,24 @@ fn dock_bounds(available: Rect, dock: BrushPanelPosition, size: Vec2) -> Rect {
 
 fn free_bounds(available: Rect, origin: Pos2, size: Vec2) -> Rect {
     Rect::from_min_size(origin.max(available.min).min(available.max - size), size)
+}
+
+fn moving_bounds(
+    drag: &PanelDrag,
+    screen: Rect,
+    available: Rect,
+    size: Vec2,
+    kind: PanelKind,
+) -> Rect {
+    if matches!(kind, PanelKind::Webpage) {
+        return free_bounds(available, drag.origin, size);
+    }
+    // 保留其他工具面板按下时的抓取位置。
+    let origin = drag
+        .origin
+        .max(screen.min - drag.offset)
+        .min(screen.max - drag.offset);
+    Rect::from_min_size(origin, size)
 }
 
 fn snap_edge(

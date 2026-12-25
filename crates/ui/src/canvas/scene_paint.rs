@@ -320,6 +320,10 @@ impl CanvasView {
             Stroke::new(1.0, Color32::from_rgb(46, 49, 58)),
             StrokeKind::Inside,
         );
+        if let Some(CardStatus::Error(message)) = id.and_then(|id| self.webpage.cards.get(&id)) {
+            paint_webpage_error(painter, body.shrink(1.0), message);
+            return;
+        }
         if body.width() >= 20.0 && body.height() >= 16.0 {
             let mut reflection = egui::Mesh::default();
             let top = body.top() + 2.0;
@@ -355,6 +359,8 @@ impl CanvasView {
                 3.0,
                 glow,
             );
+        } else if !active {
+            paint_webpage_power(&display, body);
         }
         if matches!(self.webpage.cards.get(&id), Some(CardStatus::Loading)) {
             display.text(
@@ -460,4 +466,72 @@ impl CanvasView {
         };
         brush::paint(painter, points, screen, style, self.zoom as f32, opacity);
     }
+}
+
+fn paint_webpage_power(painter: &egui::Painter, body: ERect) {
+    let radius = (body.width().min(body.height()) * 0.14).min(15.0);
+    if radius < 4.0 {
+        return;
+    }
+    let center = body.center();
+    let stroke = Stroke::new(
+        (radius * 0.15).clamp(1.0, 2.2),
+        Color32::from_rgb(156, 172, 194),
+    );
+    painter.circle_filled(center, radius * 1.65, Color32::from_rgb(22, 26, 34));
+    let arc = (0..=24)
+        .map(|step| {
+            let angle = std::f32::consts::PI * (-0.25 + 1.5 * step as f32 / 24.0);
+            center + radius * Vec2::angled(angle)
+        })
+        .collect();
+    painter.line(arc, stroke);
+    painter.line_segment([center - Vec2::Y * radius, center], stroke);
+}
+
+fn paint_webpage_error(painter: &egui::Painter, screen: ERect, message: &str) {
+    if !screen.is_positive() || !painter.clip_rect().intersects(screen) {
+        return;
+    }
+    let ctx = painter.ctx();
+    let key = egui::Id::new("webpage_signal_noise");
+    let cached = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key));
+    let noise = cached.unwrap_or_else(|| {
+        let size = [160, 96];
+        let mut seed = 31_u32;
+        let pixels = (0..size[0] * size[1])
+            .map(|index| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = (seed >> 25) as u8;
+                let line = if (index / size[0]) % 3 == 0 { 12 } else { 29 };
+                Color32::from_gray(line + grain)
+            })
+            .collect();
+        let texture = ctx.load_texture(
+            "webpage signal noise",
+            egui::ColorImage::new(size, pixels),
+            egui::TextureOptions::NEAREST_REPEAT,
+        );
+        ctx.data_mut(|data| data.insert_temp(key, texture.clone()));
+        texture
+    });
+    let uv = ERect::from_min_size(Pos2::ZERO, screen.size() / (noise.size_vec2() * 2.0));
+    painter.add(
+        egui::epaint::RectShape::filled(screen, 8.0, Color32::WHITE).with_texture(noise.id(), uv),
+    );
+
+    let font = crate::ui_style::font(ctx, Theme::light().typography.ui_size);
+    let color = Color32::from_rgb(240, 242, 248);
+    let padding = Vec2::new(10.0, 5.0);
+    let available = screen.size() - 2.0 * (padding + Vec2::splat(3.0));
+    let mut label = painter.layout_no_wrap(message.to_owned(), font.clone(), color);
+    if label.size().x > available.x {
+        label = painter.layout_no_wrap("加载失败".into(), font, color);
+    }
+    if label.size().x > available.x || label.size().y > available.y {
+        return;
+    }
+    let rect = ERect::from_center_size(screen.center(), label.size());
+    painter.rect_filled(rect.expand2(padding), 5.0, Color32::from_rgb(18, 21, 27));
+    painter.galley(rect.min, label, color);
 }
