@@ -240,6 +240,7 @@ python -I scripts/run-desktop.py
 
 - 默认成品、编辑、字体加载和旧字体标识不变。`lineto-ui/independent-text` 提供显式测试接线，不提供用户开关。该入口仍复用现有 `TextEditor` 草稿、确认和取消；在非组字阶段用独立布局绘制字形与光标、映射鼠标、计算选区和溢出范围。字形扫描网格仅用于验证，不是 B5 产品渲染器。键盘输入和本地历史仍由原生 `TextEdit` 持有；原生上下行等键盘导航仍用其 galley，组字阶段回到原生绘制。
 - `independent_finished_and_editing_share_glyphs_and_pointer_selection_and_cancel` 单独核对有溢出的成品与编辑态字形网格、组合字符点选、Shift 选区、IME 光标矩形、草稿写入和 Esc 不改文档版本。`fixed_fonts_match_legacy_scalar_sections` 在模拟 1.0/1.5 像素每点比较默认入口与旧标量分段的行盒、字形位置、网格边界、光标和命中。模拟不证明 Windows 前台组字或系统 DPI 行为。
+- `viewport_dpi_keeps_inline_caret_aligned_with_finished_text` 注入 viewport 原生像素密度 1.0/1.5，覆盖两档画布缩放、三种对齐及四组光标/选区，对照默认成品、原位编辑和 egui 发布的 IME 光标位置。`editor_target_is_stable_and_composition_does_not_confirm` 验证模拟预编辑和提交同帧的 Ctrl+Enter 不写文档，后续确认写入中文，一次撤销回到已保存版本。这两项是应用层回归，不替代 Windows 输入法引擎或真实窗口 DPI 验收。
 - **待验：** Windows 真机中文组字、输入确认/撤销隔离及系统缩放 100%/150%。不以 A8 完成或原生 egui 旧回归代替这部分验收。
 
 ### B4 · 归档边界
