@@ -220,12 +220,13 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
     );
 
     let title = workspace_label(&ctx, &mut app, "画框-1");
-    workspace_click(&ctx, &mut app, title);
-    let mut rename = app_key(egui::Modifiers::COMMAND, egui::Key::A);
-    rename.push(egui::Event::Text("审核流程".into()));
-    workspace_frame(&ctx, &mut app, rename).drop_without_applying_deltas();
-    let save_name = workspace_label(&ctx, &mut app, "保存名称");
-    workspace_click(&ctx, &mut app, save_name);
+    super::top_toolbar::tests::edit_property_title(
+        &ctx,
+        &mut app,
+        title,
+        "审核流程",
+        egui::Key::Enter,
+    );
     assert_eq!(get(&app, frame).map(|e| e.name), Some("审核流程".into()));
     let out = workspace_frame(&ctx, &mut app, vec![]);
     assert!(
@@ -234,7 +235,6 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
             .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "审核流程" && !app.canvas.controls.panel.contains(t.pos)))
     );
     out.drop_without_applying_deltas();
-
     let owner = |app: &LineToIoApp, id| app.session.doc().elements().frame_of(id).map(|(id, _)| id);
     let move_it = |app: &mut LineToIoApp, id, dx, dy| {
         app.session.execute(Command::Translate {
@@ -4599,7 +4599,7 @@ fn open_and_file_context_actions_are_classified_as_cancelling_drag() {
     assert!(action_keeps_shape_drag(&Action::Save));
 }
 
-fn app_temp_save_path(tag: &str) -> std::path::PathBuf {
+pub(super) fn app_temp_save_path(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("lineto-ui-save-tests");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("{tag}-{}.lto", std::process::id()));

@@ -132,7 +132,7 @@ impl Action {
     }
 }
 
-pub(super) fn rename_target(session: &Session) -> Option<&lineto_doc::Element> {
+pub(crate) fn rename_target(session: &Session) -> Option<&lineto_doc::Element> {
     let [id] = session.selection().ids() else {
         return None;
     };

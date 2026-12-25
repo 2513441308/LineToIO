@@ -102,10 +102,8 @@ impl LineToIoApp {
         let mut selection_style = self.canvas.text_editor.selection_style();
         let selection_before = selection_style.clone();
         let property_action = std::cell::Cell::new(None);
-        let rename = std::cell::Cell::new(false);
-        let rename_title = (property_tool == Tool::Select
-            && Action::RenameObject.enabled(&self.session, editing))
-        .then_some(&rename);
+        let rename_title =
+            property_tool == Tool::Select && Action::RenameObject.enabled(&self.session, editing);
         self.style_editor.show(
             ctx,
             panel_width,
@@ -123,10 +121,7 @@ impl LineToIoApp {
                 property_action.set(property_actions(ui, session, property_tool, placement))
             },
         );
-        if let Some(action) = property_action
-            .into_inner()
-            .or_else(|| rename.get().then_some(Action::RenameObject))
-        {
+        if let Some(action) = property_action.into_inner() {
             egui::Popup::close_id(ctx, property_actions_popup_id());
             self.execute_action(ctx, action);
             ctx.request_repaint();
@@ -377,5 +372,19 @@ mod tests {
         close(&mut app);
         click(&mut app, "区域填色");
         assert_eq!(app.toolbar.active, Tool::Fill);
+    }
+}
+
+impl LineToIoApp {
+    pub(super) fn rename_selection(&self, ctx: &egui::Context) {
+        if self.toolbar.active == Tool::Select
+            && let Some(element) = workspace_dialogs::rename_target(&self.session)
+        {
+            crate::style_editor::begin_title_rename(
+                ctx,
+                (self.session.document_generation(), element.id),
+                element.display_name(),
+            );
+        }
     }
 }

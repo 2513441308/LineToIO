@@ -16,6 +16,10 @@ use lineto_engine::{Command, Session};
 use lineto_io::settings::BrushPanelPosition;
 use property_panel::{PanelKind, PropertyPanel};
 
+pub(crate) use property_panel::begin_title_rename;
+#[cfg(test)]
+pub(crate) use property_panel::rename_edit_id;
+
 #[derive(Default)]
 pub(crate) struct StyleEditor {
     target: Option<ElementId>,
@@ -163,7 +167,7 @@ impl StyleEditor {
         loader: Option<&crate::fonts::FontLoader>,
         selection_style: Option<&mut TextStyle>,
         eraser_radius: &mut f32,
-        rename: Option<&std::cell::Cell<bool>>,
+        rename: bool,
         actions: impl Fn(&mut egui::Ui, &Session, Option<crate::ui_style::BrushPopup>),
     ) {
         self.panel_captures_pointer = false;
@@ -182,6 +186,8 @@ impl StyleEditor {
             self.draft = self.original.clone();
         }
         let is_editing = editing.is_some();
+        let rename = rename.then(|| (session.document_generation(), session.selection().ids()[0]));
+        property_panel::cancel_other_title_rename(ctx, rename);
         let rect_id = egui::Id::new("object_properties_rect");
         if !self.open && !is_editing {
             self.cancel_panel_drags();
@@ -211,7 +217,7 @@ impl StyleEditor {
             "文字".to_owned()
         } else {
             target
-                .or_else(|| rename.map(|_| session.selection().ids()[0]))
+                .or_else(|| rename.map(|(_, id)| id))
                 .and_then(|id| session.doc().elements().get(id))
                 .map_or_else(
                     || self.context.title(),
@@ -329,6 +335,10 @@ impl StyleEditor {
                 }
             },
         );
+        if let Some((id, name)) = property_panel::take_title_rename(ctx) {
+            session.execute(Command::RenameObject { id, name });
+            ctx.request_repaint();
+        }
         if let Some((id, to)) = layer_change {
             session.execute(Command::MoveLayer { id, to });
             ctx.request_repaint();

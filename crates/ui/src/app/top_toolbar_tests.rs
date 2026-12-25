@@ -1,4 +1,6 @@
-use super::super::tests::{painted_shapes, workspace_click, workspace_frame, workspace_label};
+use super::super::tests::{
+    app_key, app_temp_save_path, painted_shapes, workspace_click, workspace_frame, workspace_label,
+};
 use super::*;
 
 #[test]
@@ -463,4 +465,78 @@ fn toolbar_new_tools_fit_or_scroll_independently_and_stay_clickable() -> Result<
     assert_eq!(app.toolbar.active, Tool::Frame);
     assert_eq!(frame(&mut app, 1100.0, tools, vec![]).2, wide_icons);
     Ok(())
+}
+
+#[test]
+fn shape_property_titles_rename_each_variant_and_save() -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_doc::ShapeKind;
+    use lineto_engine::Command;
+    let ctx = egui::Context::default();
+    let mut app = LineToIoApp::new();
+    let mut names = Vec::new();
+    for &kind in ShapeKind::ALL {
+        app.session.execute(Command::AddShape {
+            kind,
+            bounds: lineto_geom::Rect::new(440.0, 250.0, 560.0, 360.0),
+            style: lineto_doc::Style::default(),
+        });
+        let id = app.session.selection().ids()[0];
+        let title = format!("{}-1", kind.spec().label);
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        let position = workspace_label(&ctx, &mut app, &title);
+        let name = format!("流程{}", kind.spec().label);
+        if names.is_empty() {
+            edit_property_title(&ctx, &mut app, position, "不会保存", egui::Key::Escape);
+            workspace_label(&ctx, &mut app, &title);
+        }
+        edit_property_title(&ctx, &mut app, position, &name, egui::Key::Enter);
+        assert_eq!(app.session.selection().ids(), [id]);
+        workspace_label(&ctx, &mut app, &name);
+        names.push((id, name));
+    }
+    let (id, name) = names.last().ok_or("没有可重命名的形状")?;
+    app.session.undo();
+    assert_ne!(
+        app.session.doc().elements().get(*id).map(|e| &e.name),
+        Some(name)
+    );
+    app.session.redo();
+    let path = app_temp_save_path("shape-names");
+    lineto_io::save(&path, app.session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    for (id, name) in names {
+        assert_eq!(
+            reopened.elements().get(id).map(|e| e.name.as_str()),
+            Some(name.as_str())
+        );
+    }
+    Ok(())
+}
+
+pub(in crate::app) fn edit_property_title(
+    ctx: &egui::Context,
+    app: &mut LineToIoApp,
+    pos: egui::Pos2,
+    name: &str,
+    finish: egui::Key,
+) {
+    for _ in 0..40 {
+        workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    }
+    let edit = crate::style_editor::rename_edit_id();
+    workspace_click(ctx, app, pos);
+    assert!(!ctx.memory(|m| m.has_focus(edit)) && !app.dialogs.is_open());
+    workspace_click(ctx, app, pos);
+    workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+    assert!(ctx.memory(|m| m.has_focus(edit)) && !app.dialogs.is_open());
+    assert!(
+        ctx.read_response(edit)
+            .is_some_and(|r| app.canvas.controls.panel.contains_rect(r.rect))
+    );
+    let mut input = app_key(egui::Modifiers::COMMAND, egui::Key::A);
+    input.push(egui::Event::Text(name.into()));
+    workspace_frame(ctx, app, input).drop_without_applying_deltas();
+    workspace_frame(ctx, app, app_key(egui::Modifiers::NONE, finish))
+        .drop_without_applying_deltas();
 }

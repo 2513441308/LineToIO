@@ -663,7 +663,7 @@ impl LineToIoApp {
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
-            Action::RenameObject => self.dialogs.open_object_name(ctx, &self.session),
+            Action::RenameObject => self.rename_selection(ctx),
             Action::SaveBlock | Action::BlockLibrary => {
                 self.dialogs
                     .open_blocks(ctx, &self.session, action == Action::SaveBlock);

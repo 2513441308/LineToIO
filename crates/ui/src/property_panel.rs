@@ -1,6 +1,7 @@
 use super::brush_controls;
 use crate::ui_style::{self, BrushPopup};
 use egui::{CursorIcon, Pos2, Rect, Vec2, pos2, vec2};
+use lineto_doc::ElementId;
 use lineto_io::settings::BrushPanelPosition::{self, Bottom, Left, Right};
 use lineto_theme::Theme;
 
@@ -16,6 +17,12 @@ const SNAP_CARD_REACH: f32 = 48.0;
 const SNAP_MOVEMENT: f32 = 8.0;
 const WEBPAGE_DOCK_STRIP: f32 = 24.0;
 const CONTENT_GAP: f32 = 4.0;
+
+#[path = "property_panel/title.rs"]
+mod title;
+#[cfg(test)]
+pub(crate) use title::rename_edit_id;
+pub(crate) use title::{begin_title_rename, cancel_other_title_rename, take_title_rename};
 
 #[derive(Default)]
 pub(super) struct PropertyPanel {
@@ -97,7 +104,7 @@ impl PropertyPanel {
         preference: BrushPanelPosition,
         kind: PanelKind,
         title: &str,
-        rename: Option<&std::cell::Cell<bool>>,
+        rename: Option<(u64, ElementId)>,
         scroll_id: (u64, u64),
         mut content: impl FnMut(&mut egui::Ui, bool, BrushPopup),
     ) -> (Option<Rect>, bool) {
@@ -244,45 +251,8 @@ impl PropertyPanel {
                             vec2(title_width, title_height),
                             egui::Sense::hover(),
                         );
-                        let galley = ui.painter().layout(
-                            title.to_owned(),
-                            ui_style::font(ctx, theme.typography.ui_large),
-                            ui_style::color(theme.palette.on_surface),
-                            f32::INFINITY,
-                        );
-                        let show_handle = rect.width() >= galley.size().x + 24.0;
-                        let title_clipped = rect.width() < galley.size().x;
-                        let title_rect = if show_handle {
-                            rect.with_max_x(rect.right() - 24.0)
-                        } else {
-                            rect
-                        };
-                        ui.painter().with_clip_rect(title_rect).galley(
-                            title_rect.left_center() - vec2(0.0, galley.size().y / 2.0),
-                            galley,
-                            ui_style::color(theme.palette.on_surface),
-                        );
-                        if show_handle {
-                            let handle = rect.right_center() - vec2(8.0, 0.0);
-                            for y in [-2.0, 2.0] {
-                                ui.painter().hline(
-                                    handle.x - 5.0..=handle.x + 5.0,
-                                    handle.y + y,
-                                    egui::Stroke::new(
-                                        1.0,
-                                        ui_style::color(theme.palette.text_muted),
-                                    ),
-                                );
-                            }
-                        }
-                        header_drag = Some(title_interaction(
-                            ui,
-                            rect,
-                            id.with("move"),
-                            title,
-                            title_clipped,
-                            rename,
-                        ));
+                        header_drag =
+                            title::show_title(ui, rect, id.with("move"), title, rename, &theme);
                         toggle = ui_style::button(
                             ui,
                             if compact { "宽版" } else { "细长" },
@@ -674,39 +644,6 @@ fn dock_bounds(
         Bottom => pos2(anchor.x, available.bottom() - size.y),
     };
     free_bounds(available, origin, size)
-}
-
-fn title_interaction(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    id: egui::Id,
-    title: &str,
-    clipped: bool,
-    rename: Option<&std::cell::Cell<bool>>,
-) -> egui::Response {
-    let mut response = ui.interact(
-        rect,
-        id,
-        if rename.is_some() {
-            egui::Sense::click_and_drag()
-        } else {
-            egui::Sense::drag()
-        },
-    );
-    if let Some(rename) = rename {
-        rename.set(response.clicked());
-        response = response.on_hover_text(format!("{title}\n点击重命名，按住可拖动卡片"));
-    } else if clipped {
-        response = response.on_hover_text(title);
-    }
-    let cursor = if response.dragged() {
-        CursorIcon::Grabbing
-    } else if rename.is_some() {
-        CursorIcon::PointingHand
-    } else {
-        CursorIcon::Grab
-    };
-    response.on_hover_and_drag_cursor(cursor)
 }
 
 fn free_bounds(available: Rect, origin: Pos2, size: Vec2) -> Rect {

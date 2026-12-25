@@ -495,4 +495,4 @@ fn scroll_offset(
 
 #[cfg(test)]
 #[path = "top_toolbar_tests.rs"]
-mod tests;
+pub(super) mod tests;
