@@ -155,17 +155,15 @@ pub(super) fn show_help(ui: &mut egui::Ui, tool_keys: &ToolKeys) -> bool {
         });
     });
     ui.separator();
-    let note = ui.painter().layout(
-        "绘图尚未保存到文件，关闭绘图窗口会丢失内容。".into(),
-        egui::TextStyle::Small.resolve(ui.style()),
-        ui.visuals().text_color(),
-        ui.available_width(),
-    );
-    let footer_height = note.size().y + ui.spacing().item_spacing.y * 3.0;
     egui::ScrollArea::vertical()
-        .max_height((ui.available_height() - footer_height).max(0.0))
+        .max_height(ui.available_height())
         .show(ui, |ui| {
             for (icon, label, key) in [
+                (
+                    Icon::Save,
+                    "保存文件",
+                    Action::Save.shortcut_text().unwrap_or(""),
+                ),
                 (
                     Icon::Select,
                     "选择与移动",
@@ -227,7 +225,57 @@ pub(super) fn show_help(ui: &mut egui::Ui, tool_keys: &ToolKeys) -> bool {
                 ui_style::shortcut_row(ui, icon, label, key);
             }
         });
-    ui.separator();
-    ui.label(note);
     close
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{LineToIoApp, tests::workspace_frame};
+
+    #[test]
+    fn help_shows_save_shortcut_without_warning_after_saving()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.session.execute(lineto_engine::Command::AddShape {
+            kind: lineto_doc::ShapeKind::Rect,
+            bounds: lineto_geom::Rect::new(300.0, 200.0, 400.0, 300.0),
+            style: Default::default(),
+        });
+        assert!(app.session.has_unsaved_changes());
+        let path =
+            std::env::temp_dir().join(format!("lineto-saved-help-{}.lto", std::process::id()));
+        assert!(app.save_with_picker(&ctx, false, |_, _| Some(path.clone())));
+        assert!(!app.session.has_unsaved_changes());
+        assert_eq!(lineto_io::open(&path)?.elements().len(), 1);
+
+        app.execute_action(&ctx, Action::Help);
+        for _ in 0..3 {
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        }
+        assert!(app.dialogs.is_open());
+        let output = workspace_frame(&ctx, &mut app, vec![]);
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    Some(text.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(labels.contains(&"操作说明"));
+        assert!(labels.contains(&"保存文件") && labels.contains(&"Ctrl+S"));
+        assert!(
+            !labels
+                .iter()
+                .any(|text| text.contains("绘图尚未保存到文件"))
+        );
+        output.drop_without_applying_deltas();
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
 }
