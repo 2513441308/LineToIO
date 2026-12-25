@@ -358,6 +358,7 @@ impl LineToIoApp {
     }
 
     fn show_recovery(&mut self, ctx: &egui::Context) {
+        use crate::ui_style::{CONTROL_HEIGHT, column_width};
         let Some(point) = self.disk.points.first().cloned() else {
             return;
         };
@@ -369,16 +370,19 @@ impl LineToIoApp {
         let response = egui::Modal::new(egui::Id::new("document_recovery"))
             .frame(crate::ui_style::frame())
             .show(ctx, |ui| {
+                ui.set_width(380.0_f32.min(ctx.content_rect().width() - 48.0).max(1.0));
                 ui.heading("发现本地恢复副本");
                 ui.label(format!(
                     "有 {} 份文档可恢复。预览会打开未命名副本，不覆盖原文件。",
                     self.disk.points.len()
                 ));
+                ui.add_space(self.theme.spacing.sm);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = self.theme.spacing.md;
+                    let size = egui::vec2(column_width(ui, 3), CONTROL_HEIGHT);
                     ui.add_enabled_ui(!busy, |ui| {
                         let button = |ui: &mut egui::Ui, text, primary| {
-                            crate::ui_style::button(ui, text, primary, egui::vec2(85.0, 32.0))
-                                .clicked()
+                            crate::ui_style::button(ui, text, primary, size).clicked()
                         };
                         if ui
                             .add_enabled_ui(can_preview, |ui| button(ui, "预览副本", true))
@@ -826,6 +830,47 @@ mod tests {
         Ok(())
     }
 
+    fn check_recovery_buttons(
+        ctx: &egui::Context,
+        app: &mut LineToIoApp,
+    ) -> Result<(), &'static str> {
+        use crate::app::tests::{painted_shapes, workspace_frame};
+        for _ in 0..3 {
+            workspace_frame(ctx, app, vec![]).drop_without_applying_deltas();
+        }
+        let out = workspace_frame(ctx, app, vec![]);
+        let shapes = painted_shapes(&out);
+        let button = |label: &str| -> Result<_, &'static str> {
+            let text = shapes
+                .iter()
+                .find_map(|s| {
+                    let egui::Shape::Text(t) = s else { return None };
+                    (t.galley.text() == label).then(|| t.galley.rect.translate(t.pos.to_vec2()))
+                })
+                .ok_or("缺少恢复操作文字")?;
+            let height = crate::ui_style::CONTROL_HEIGHT;
+            let rect = shapes
+                .iter()
+                .find_map(|s| {
+                    let egui::Shape::Rect(r) = s else { return None };
+                    (r.rect.contains(text.center()) && (r.rect.height() - height).abs() < 1.0)
+                        .then_some(r.rect)
+                })
+                .ok_or("缺少恢复按钮")?;
+            assert!(rect.shrink(4.0).contains_rect(text), "{label} 文字贴边");
+            Ok(rect)
+        };
+        let [a, b, c] = [
+            button("预览副本")?,
+            button("丢弃最新副本")?,
+            button("稍后")?,
+        ];
+        assert!((a.right() + c.left() - b.left() - b.right()).abs() < 1.0);
+        assert!((a.union(c).center().x - ctx.content_rect().center().x).abs() < 1.0);
+        out.drop_without_applying_deltas();
+        Ok(())
+    }
+
     #[test]
     fn desktop_storage_recovers_untitled_copy_without_replacing_original()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -882,6 +927,7 @@ mod tests {
         after.disk.store = Some(store.clone());
         after.poll_storage(&ctx);
         finish(&mut after, &ctx)?;
+        check_recovery_buttons(&ctx, &mut after)?;
         let point = after
             .disk
             .points
