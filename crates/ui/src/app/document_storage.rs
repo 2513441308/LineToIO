@@ -487,6 +487,9 @@ mod tests {
                         if *target == shape && *direction == lineto_geom::Point::new(1., 0.)
                 ));
             }
+            if version == 3 {
+                style_legacy_text_selection(&mut app, &ctx)?;
+            }
             let expected = app.session.doc().clone();
             let selection = app.session.selection().ids().to_vec();
             let output = root.join(format!("copy-{version}.lto"));
@@ -518,6 +521,76 @@ mod tests {
             assert!(!app.session.has_unsaved_changes());
         }
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn style_legacy_text_selection(app: &mut LineToIoApp, ctx: &egui::Context) -> DiskResult<()> {
+        use crate::canvas::text_editor::TextAction;
+        use lineto_doc::{Element, ElementId, ElementKind, FontWeight, TextStyle};
+        let id = ElementId(1);
+        let read = |app: &LineToIoApp| -> DiskResult<Element> {
+            app.session
+                .doc()
+                .elements()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy shape missing")
+                        .into()
+                })
+        };
+        let original = read(app)?;
+        let ElementKind::Shape {
+            bounds,
+            text,
+            text_runs,
+            ..
+        } = &original.kind
+        else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "legacy shape expected",
+            )
+            .into());
+        };
+        assert_eq!(text, "旧图");
+        assert!(text_runs.is_empty());
+        app.session.selection_mut().set(vec![id]);
+        let editor = &mut app.canvas.text_editor;
+        editor.begin_with_runs(
+            Some(id),
+            *bounds,
+            text.clone(),
+            text_runs.clone(),
+            original.style.clone(),
+        );
+        editor.set_selection_for_test(1..2);
+        let selection_style = TextStyle {
+            font_size: Some(36.),
+            font_weight: Some(FontWeight::Bold),
+            ..Default::default()
+        };
+        assert!(editor.apply_style_to_selection(selection_style.clone()));
+        assert!(!app.session.has_unsaved_changes());
+        editor.request(TextAction::Accept);
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            editor.show(ctx, &mut app.session)
+        })
+        .drop_without_applying_deltas();
+        let edited = read(app)?;
+        assert_eq!(edited.style, original.style);
+        assert!(
+            matches!(&edited.kind, ElementKind::Shape { bounds: b, text: t, text_runs: runs, .. }
+            if b == bounds && t == text && runs.len() == 1 && runs[0].start == 1 && runs[0].end == 2
+                && runs[0].style == selection_style)
+        );
+        assert!(app.session.has_unsaved_changes());
+        app.session.undo();
+        assert_eq!(read(app)?, original);
+        assert!(!app.session.has_unsaved_changes());
+        app.session.redo();
+        assert_eq!(read(app)?, edited);
+        assert!(app.session.has_unsaved_changes());
         Ok(())
     }
 
@@ -572,9 +645,9 @@ mod tests {
             std::env::temp_dir().join(format!("lineto-async-recovery-{}", std::process::id()));
         fs::create_dir_all(&root)?;
         let store = Store::new(root.join("recovery"));
-        let formal = root.join("formal.lto");
-        lineto_io::save(&formal, &Document::new())?;
-        let initial = fs::read(&formal)?;
+        let formal = storage::target_path(&root.join("formal.lto"))?;
+        let corrupt = root.join("corrupt.lto");
+        fs::write(&corrupt, b"PK\x03\x04incomplete")?;
         let ctx = egui::Context::default();
         let mut before = LineToIoApp::new();
         before.disk.store = Some(store.clone());
@@ -585,11 +658,38 @@ mod tests {
             None => lineto_io::json::from_str(include_str!("../../../io/tests/fixtures/v6.lto"))?,
         };
         before.session.load(fixture);
+        edit(&mut before, 6);
+        let saved_a = lineto_io::encode_document(before.session.doc())?;
+        assert!(before.save_with_picker(&ctx, true, |_, _| Some(formal.clone())));
         edit(&mut before, 7);
         let checkpoint = lineto_io::encode_document(before.session.doc())?;
+        finish(&mut before, &ctx)?;
+        assert!(before.session.has_unsaved_changes());
+        assert_eq!(fs::read(&formal)?, saved_a);
+
+        let current = before.session.doc_version();
+        before.apply_document_change(&ctx, lineto_log::next_op(), DocumentChange::Open(corrupt));
+        assert_eq!(before.session.doc_version(), current);
+        assert_eq!(before.file_path.as_ref(), Some(&formal));
+        assert!(before.session.has_unsaved_changes());
+        assert_eq!(
+            lineto_io::encode_document(before.session.doc())?,
+            checkpoint
+        );
+        assert!(
+            before
+                .file_notice
+                .as_ref()
+                .is_some_and(|(message, _)| message.contains("打开失败"))
+        );
+
         before.poll_storage(&ctx);
         finish(&mut before, &ctx)?;
         drop(before);
+        if let Some(exe) = std::env::var_os("LINETO_TEST_CHECKPOINT_EXE") {
+            interrupt_checkpoint(&exe, &root, &checkpoint)?;
+        }
+        assert_eq!(fs::read(&formal)?, saved_a);
         let mut after = LineToIoApp::new();
         after.disk.store = Some(store.clone());
         after.poll_storage(&ctx);
@@ -612,7 +712,7 @@ mod tests {
         );
         assert!(after.save_with_picker(&ctx, true, |_, _| Some(formal.clone())));
         finish(&mut after, &ctx)?;
-        assert_eq!(fs::read(&formal)?, initial);
+        assert_eq!(fs::read(&formal)?, saved_a);
         assert!(after.session.has_unsaved_changes());
         let recovered = root.join("recovered.lto");
         assert!(after.save_with_picker(&ctx, true, |_, _| Some(recovered.clone())));
@@ -626,8 +726,39 @@ mod tests {
                 .iter())
         );
         assert!(!after.session.has_unsaved_changes());
-        assert_eq!(fs::read(&formal)?, initial);
+        assert_eq!(fs::read(&formal)?, saved_a);
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn interrupt_checkpoint(
+        exe: &std::ffi::OsStr,
+        root: &Path,
+        checkpoint: &[u8],
+    ) -> DiskResult<()> {
+        let fixture = root.join("checkpoint-input.lto");
+        fs::write(&fixture, checkpoint)?;
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "recovery::tests::interrupted_recovery_write_keeps_last_complete_checkpoint",
+            ])
+            .env("LINETO_TEST_MIXED_DOCUMENT", fixture)
+            .env("LINETO_TEST_CHECKPOINT_CHILD", root)
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let staged = loop {
+            if root.join("staged").is_file() {
+                break true;
+            }
+            if !matches!(child.try_wait(), Ok(None)) || Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let killed = child.kill();
+        let status = child.wait()?;
+        assert!(staged && killed.is_ok() && !status.success());
         Ok(())
     }
 }

@@ -182,7 +182,7 @@ impl TextEditor {
             .map_or(&[], |draft| draft.text_runs.as_slice())
     }
     #[cfg(test)]
-    fn set_selection_for_test(&mut self, range: std::ops::Range<usize>) {
+    pub(crate) fn set_selection_for_test(&mut self, range: std::ops::Range<usize>) {
         if let Some(draft) = &mut self.draft {
             draft.selection = Some(range);
         }

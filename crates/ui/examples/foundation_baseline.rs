@@ -343,14 +343,9 @@ fn run(size: usize, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn scene_comparison(size: usize) -> Result<(), Box<dyn std::error::Error>> {
-    use lineto_render::Scene;
+fn mixed_fixture(size: usize, image: std::sync::Arc<lineto_doc::RasterImage>) -> Document {
     let mut doc = fixture(size);
     let ids: Vec<_> = doc.elements().iter().map(|element| element.id).collect();
-    let image = std::sync::Arc::new(
-        lineto_doc::RasterImage::new("fixture".into(), 1, 1, vec![40, 64, 92, 144])
-            .ok_or("image fixture")?,
-    );
     for i in 1..size {
         let at = origin(i);
         let kind = match i % 7 {
@@ -391,15 +386,24 @@ fn scene_comparison(size: usize) -> Result<(), Box<dyn std::error::Error>> {
             element.kind = kind;
         }
     }
+    doc
+}
+
+fn scene_comparison(size: usize) -> Result<(), Box<dyn std::error::Error>> {
+    use lineto_render::Scene;
+    let image = std::sync::Arc::new(
+        lineto_doc::RasterImage::new("fixture".into(), 1, 1, vec![40, 64, 92, 144])
+            .ok_or("image fixture")?,
+    );
     let mut session = Session::new();
-    session.load(doc);
+    session.load(mixed_fixture(size, image));
     let mut cached = Scene::from_document(session.doc());
     let mut full = Vec::new();
     let mut incremental = Vec::new();
     for i in 0..25 {
         if !matches!(
             session.execute(Command::Translate {
-                ids: vec![ids[0]],
+                ids: vec![ElementId(1)],
                 dx: if i % 2 == 0 { 1.0 } else { -1.0 },
                 dy: 0.0
             }),
@@ -508,9 +512,83 @@ fn storage_comparison(size: usize, dir: &Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+fn memory_workload(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let size: usize = args[0].to_str().ok_or("invalid size")?.parse()?;
+    if !SIZES.contains(&size) {
+        return Err("size must be 1000, 10000 or 50000".into());
+    }
+    match args[1].to_str() {
+        Some("build" | "history") => {
+            let mut session = Session::new();
+            session.load(fixture(size));
+            if args[1] == "history" {
+                for _ in 0..EDIT_COUNT {
+                    assert!(matches!(
+                        session.execute(Command::Translate {
+                            ids: vec![ElementId(1)],
+                            dx: 1.,
+                            dy: 0.,
+                        }),
+                        CommandOutcome::Applied { .. }
+                    ));
+                }
+                assert_eq!(
+                    session
+                        .doc()
+                        .elements()
+                        .get(ElementId(1))
+                        .ok_or("first shape")?
+                        .bounds()
+                        .min_x,
+                    EDIT_COUNT as f64
+                );
+                for _ in 0..EDIT_COUNT {
+                    session.undo();
+                }
+                assert!(!session.has_unsaved_changes() && !session.history().can_undo());
+                assert_eq!(
+                    session
+                        .doc()
+                        .elements()
+                        .get(ElementId(1))
+                        .ok_or("first shape")?
+                        .bounds()
+                        .min_x,
+                    0.
+                );
+            }
+            println!("{size},{}", session.doc().elements().len());
+        }
+        Some("mixed-build" | "mixed-save") if args.len() == 4 => {
+            let image = lineto_io::raster::open(Path::new(&args[2]))?;
+            let mut doc = mixed_fixture(size, image);
+            let mut settings = doc.settings();
+            settings.background = Some([255, 255, 255, 0]);
+            doc.set_settings(settings)
+                .map_err(|_| "invalid benchmark settings")?;
+            if args[1] == "mixed-save" {
+                let output = Path::new(&args[3]);
+                lineto_io::save(output, &doc)?;
+                println!("{size},{}", std::fs::metadata(output)?.len());
+            } else {
+                println!("{size},{}", doc.elements().len());
+            }
+        }
+        _ => return Err("expected build/history or mixed-build/mixed-save IMAGE OUTPUT".into()),
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("run the baseline with cargo run --release".into());
+    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--memory") {
+        if args.len() < 3 {
+            return Err("expected --memory SIZE WORKLOAD".into());
+        }
+        return memory_workload(&args[1..]);
     }
     if std::env::args_os().any(|arg| arg == "--scene") {
         println!("elements,operation,samples,p50_us,p95_us,scene_owned_heap_bytes");

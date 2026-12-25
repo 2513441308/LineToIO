@@ -329,6 +329,16 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD_DIR) {
             let root = PathBuf::from(root);
             let store = Store::new(root.join("recovery"));
+            let point = store
+                .latest(RecoveryId::new())?
+                .pop()
+                .ok_or("missing prior checkpoint")?;
+            let mut group = point.name.split('-').skip(1);
+            let id = RecoveryId(
+                u128::from_str_radix(group.next().ok_or("checkpoint timestamp")?, 16)?,
+                u32::from_str_radix(group.next().ok_or("checkpoint process")?, 16)?,
+                u64::from_str_radix(group.next().ok_or("checkpoint sequence")?, 16)?,
+            );
             let mut doc = fixture()?;
             let mut settings = doc.settings();
             settings.background = Some([42, 0, 0, 255]);

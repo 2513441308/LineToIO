@@ -535,3 +535,78 @@ fn paint_webpage_error(painter: &egui::Painter, screen: ERect, message: &str) {
     painter.rect_filled(rect.expand2(padding), 5.0, Color32::from_rgb(18, 21, 27));
     painter.galley(rect.min, label, color);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formal_export_ignores_selection_laser_and_unconfirmed_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use lineto_io::export::{self, Format};
+        use lineto_render::export::{ExportScene, Options};
+        let mut session = Session::new();
+        session.load(match std::env::var_os("LINETO_TEST_MIXED_DOCUMENT") {
+            Some(path) => lineto_io::open(std::path::Path::new(&path))?,
+            None => lineto_io::json::from_str(include_str!("../../../io/tests/fixtures/v7.lto"))?,
+        });
+        let first = session
+            .doc()
+            .elements()
+            .iter()
+            .next()
+            .ok_or("empty fixture")?
+            .id;
+        let fonts =
+            lineto_render::text_layout::FontSet::new([lineto_render::text_layout::FontFace {
+                family: lineto_doc::FontFamily::Installed("Noto Sans SC".into()),
+                weight: lineto_doc::FontWeight::Normal,
+                bytes: std::sync::Arc::from(
+                    &include_bytes!("../../../../assets/fonts/NotoSansSC-Regular.otf")[..],
+                ),
+                index: 0,
+            }])
+            .map_err(|error| format!("fixture font: {error:?}"))?;
+        let export = |session: &Session| -> Result<_, Box<dyn std::error::Error>> {
+            let formal = lineto_render::Scene::from_document(session.doc());
+            // The only face in this fixture is bundled Noto Sans SC (OFL).
+            let scene = ExportScene::prepare(&formal, Some(&fonts), |_| true)?;
+            let options = Options {
+                background: [0; 4],
+                ..Default::default()
+            };
+            Ok([
+                export::encode(&scene, options, Format::Png)?
+                    .bytes()
+                    .to_vec(),
+                export::encode(&scene, options, Format::Svg)?
+                    .bytes()
+                    .to_vec(),
+            ])
+        };
+        let baseline = export(&session)?;
+        let version = session.doc_version();
+        let mut canvas = CanvasView::new();
+        session.selection_mut().set(vec![first]);
+        canvas.laser.push_back(LaserTrail {
+            points: vec![Point::new(160.0, 180.0), Point::new(300.0, 180.0)],
+            style: Style {
+                stroke: [240, 53, 71, 255],
+                ..Style::default()
+            },
+            released_at: 1.0,
+        });
+        canvas.text_editor.begin(
+            None,
+            Rect::new(90.0, 100.0, 300.0, 160.0),
+            "unconfirmed drawing draft".into(),
+            Style::default(),
+        );
+        assert!(canvas.text_editor.is_open() && !canvas.laser.is_empty());
+        assert_eq!(session.selection().ids(), &[first]);
+        assert_eq!(export(&session)?, baseline);
+        assert_eq!(session.doc_version(), version);
+        assert!(!session.has_unsaved_changes());
+        Ok(())
+    }
+}
