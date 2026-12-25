@@ -7,8 +7,10 @@ pub const MAX_STROKE_POINTS: usize = 512;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutlineKind {
     Rectangle,
+    RoundedRectangle,
     Ellipse,
     Diamond,
+    Terminator,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +46,7 @@ pub fn recognize_outline(points: &[Point]) -> Vec<OutlineFit> {
     if !diagonal.is_finite()
         || width <= 0.0
         || height <= 0.0
-        || start.distance(end) > diagonal * 0.12
+        || start.distance(end) > diagonal * 0.17
     {
         return Vec::new();
     }
@@ -100,12 +102,14 @@ pub fn recognize_outline(points: &[Point]) -> Vec<OutlineFit> {
     });
     let mut fits: Vec<_> = [
         OutlineKind::Rectangle,
+        OutlineKind::RoundedRectangle,
         OutlineKind::Ellipse,
         OutlineKind::Diamond,
+        OutlineKind::Terminator,
     ]
     .into_iter()
     .filter_map(|kind| {
-        let score = fit(kind, &sampled, &normalized)?;
+        let score = fit(kind, bounds, &sampled, &normalized)?;
         Some(OutlineFit {
             kind,
             bounds,
@@ -151,44 +155,115 @@ fn has_intersection(segments: &[Segment]) -> bool {
     false
 }
 
-fn fit(kind: OutlineKind, samples: &[Point; SAMPLES], stroke: &[Segment]) -> Option<f64> {
-    let vertices = match kind {
-        OutlineKind::Rectangle => [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)],
-        OutlineKind::Diamond => [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)],
-        OutlineKind::Ellipse => [(0.0, 0.0); 4],
-    }
-    .map(|(x, y)| Point::new(x, y));
-    let outline_point = |i: f64| {
-        if kind == OutlineKind::Ellipse {
-            let angle = i / SAMPLES as f64 * std::f64::consts::TAU;
-            return Point::new(angle.cos(), angle.sin());
+fn fit(
+    kind: OutlineKind,
+    bounds: Rect,
+    samples: &[Point; SAMPLES],
+    stroke: &[Segment],
+) -> Option<f64> {
+    let short = bounds.width().min(bounds.height());
+    let long = bounds.width().max(bounds.height());
+    match kind {
+        OutlineKind::Rectangle => fit_template(&box_template(bounds, 0.0), samples, stroke, true),
+        OutlineKind::RoundedRectangle => [0.30, 0.50, 0.70]
+            .into_iter()
+            .filter_map(|r| fit_template(&box_template(bounds, r), samples, stroke, false))
+            .min_by(f64::total_cmp),
+        OutlineKind::Terminator if long / short >= 1.45 => {
+            fit_template(&box_template(bounds, 1.0), samples, stroke, false)
         }
-        let quarter = i / SAMPLES_PER_QUARTER as f64;
-        let side = quarter as usize % 4;
-        interpolate(
-            Segment::new(vertices[side], vertices[(side + 1) % 4]),
-            quarter.fract(),
-        )
+        OutlineKind::Terminator => None,
+        OutlineKind::Ellipse => fit_template(
+            &std::array::from_fn(|i| {
+                let angle = i as f64 / SAMPLES as f64 * std::f64::consts::TAU;
+                Point::new(angle.cos(), angle.sin())
+            }),
+            samples,
+            stroke,
+            false,
+        ),
+        OutlineKind::Diamond => {
+            let vertices = [
+                Point::new(0.0, -1.0),
+                Point::new(1.0, 0.0),
+                Point::new(0.0, 1.0),
+                Point::new(-1.0, 0.0),
+            ];
+            let template = std::array::from_fn(|i| {
+                let side = i / SAMPLES_PER_QUARTER;
+                interpolate(
+                    Segment::new(vertices[side], vertices[(side + 1) % 4]),
+                    (i % SAMPLES_PER_QUARTER) as f64 / SAMPLES_PER_QUARTER as f64,
+                )
+            });
+            fit_template(&template, samples, stroke, true)
+        }
+    }
+}
+
+fn box_template(bounds: Rect, radius_ratio: f64) -> [Point; SAMPLES] {
+    let radius = bounds.width().min(bounds.height()) * radius_ratio;
+    let rx = radius / bounds.width();
+    let ry = radius / bounds.height();
+    let centers = [
+        (1.0 - rx, -1.0 + ry),
+        (1.0 - rx, 1.0 - ry),
+        (-1.0 + rx, 1.0 - ry),
+        (-1.0 + rx, -1.0 + ry),
+    ];
+    let corner = |side: usize, along: f64| {
+        let angle = (side as f64 - 1.0 + along) * std::f64::consts::FRAC_PI_2;
+        let (x, y) = centers[side];
+        Point::new(x + rx * angle.cos(), y + ry * angle.sin())
     };
+    std::array::from_fn(|i| {
+        let side = i / SAMPLES_PER_QUARTER;
+        let along = (i % SAMPLES_PER_QUARTER) as f64 / SAMPLES_PER_QUARTER as f64;
+        if radius_ratio == 0.0 {
+            interpolate(
+                Segment::new(corner(side, 0.0), corner((side + 1) % 4, 0.0)),
+                along,
+            )
+        } else if along < 0.5 {
+            corner(side, along * 2.0)
+        } else {
+            interpolate(
+                Segment::new(corner(side, 1.0), corner((side + 1) % 4, 0.0)),
+                along * 2.0 - 1.0,
+            )
+        }
+    })
+}
+
+fn fit_template(
+    outline: &[Point; SAMPLES],
+    samples: &[Point; SAMPLES],
+    stroke: &[Segment],
+    sharp_corners: bool,
+) -> Option<f64> {
     let closest = |point, lines: &[Segment]| {
         lines
             .iter()
             .map(|line| line.distance_to_point(point))
             .fold(f64::INFINITY, f64::min)
     };
-    if kind != OutlineKind::Ellipse && vertices.iter().any(|&v| closest(v, stroke) > 0.25) {
+    if sharp_corners
+        && outline
+            .iter()
+            .step_by(SAMPLES_PER_QUARTER)
+            .any(|&v| closest(v, stroke) > 0.25)
+    {
         return None;
     }
-    let template: [Segment; SAMPLES] = std::array::from_fn(|i| {
-        Segment::new(outline_point(i as f64), outline_point((i + 1) as f64))
-    });
+    let template: [Segment; SAMPLES] =
+        std::array::from_fn(|i| Segment::new(outline[i], outline[(i + 1) % SAMPLES]));
     let mut distances = [0.0; SAMPLES * 2];
     let (forward, reverse) = distances.split_at_mut(SAMPLES);
     for (distance, &sample) in forward.iter_mut().zip(samples) {
         *distance = closest(sample, &template);
     }
-    for (index, distance) in reverse.iter_mut().enumerate() {
-        *distance = closest(outline_point(index as f64 + 0.5), stroke);
+    for (line, distance) in template.iter().zip(reverse.iter_mut()) {
+        *distance = closest(interpolate(*line, 0.5), stroke);
     }
     if reverse
         .chunks_exact(SAMPLES_PER_QUARTER)

@@ -196,6 +196,10 @@ pub(crate) struct ToolStyles {
     pen: lineto_doc::Style,
 }
 impl ToolStyles {
+    pub fn shape_styles(&self) -> &lineto_engine::SmartPenStyles {
+        &self.shapes
+    }
+
     pub fn from_preferences(prefs: &lineto_io::settings::Preferences) -> Self {
         Self {
             shapes: std::array::from_fn(|_| prefs.shape_style()),

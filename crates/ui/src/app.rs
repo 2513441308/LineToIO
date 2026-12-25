@@ -1334,12 +1334,7 @@ impl LineToIoApp {
         let panel_space = controls.property_space(screen, self.theme.spacing.md);
         let property_tool = self.toolbar.active;
         if property_tool == Tool::SmartPen {
-            self.canvas.smart_pen_styles = [
-                lineto_doc::ShapeKind::Rect,
-                lineto_doc::ShapeKind::Ellipse,
-                lineto_doc::ShapeKind::Diamond,
-            ]
-            .map(|kind| self.tool_styles.get(Tool::Place(kind)));
+            self.canvas.smart_pen_styles = self.tool_styles.shape_styles().clone();
         }
         self.canvas.new_style = self.tool_styles.get(property_tool);
         self.style_editor
