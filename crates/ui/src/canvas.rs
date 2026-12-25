@@ -1273,7 +1273,7 @@ impl CanvasView {
             );
         }
         if let Some(draft) = &self.frame_creation {
-            self.paint_frame(&painter, origin, draft.bounds(), "画框", true);
+            self.paint_frame(&painter, origin, draft.bounds(), true);
         }
         if let Some(draft) = &self.webpage.placement_drag {
             self.paint_webpage(&painter, origin, draft.bounds(), None, true);

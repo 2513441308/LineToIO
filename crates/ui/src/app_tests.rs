@@ -182,16 +182,13 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
     });
     let arrow = app.session.selection().ids()[0];
     let drag = |app: &mut LineToIoApp, start, end| {
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            pressed,
-            button: egui::PointerButton::Primary,
-            modifiers: egui::Modifiers::NONE,
-        };
         for events in [
-            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![
+                egui::Event::PointerMoved(start),
+                app_pointer_button(start, true),
+            ],
             vec![egui::Event::PointerMoved(end)],
-            vec![button(end, false)],
+            vec![app_pointer_button(end, false)],
         ] {
             workspace_frame(&ctx, app, events).drop_without_applying_deltas();
         }
@@ -223,28 +220,19 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
 
     app.execute_action(&ctx, Action::RenameFrame);
     workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-    let name_key = |key, modifiers| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
-    workspace_frame(
-        &ctx,
-        &mut app,
-        vec![
-            name_key(egui::Key::A, egui::Modifiers::COMMAND),
-            egui::Event::Text("审核流程".into()),
-        ],
-    )
-    .drop_without_applying_deltas();
+    let mut rename = app_key(egui::Modifiers::COMMAND, egui::Key::A);
+    rename.push(egui::Event::Text("审核流程".into()));
+    workspace_frame(&ctx, &mut app, rename).drop_without_applying_deltas();
     let save_name = workspace_label(&ctx, &mut app, "保存名称");
     workspace_click(&ctx, &mut app, save_name);
     assert_eq!(get(&app, frame).map(|e| e.name), Some("审核流程".into()));
-    for _ in 0..2 {
-        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
-    }
+    let out = workspace_frame(&ctx, &mut app, vec![]);
+    assert!(
+        !painted_shapes(&out)
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "审核流程"))
+    );
+    out.drop_without_applying_deltas();
 
     let owner = |app: &LineToIoApp, id| app.session.doc().elements().frame_of(id).map(|(id, _)| id);
     let move_it = |app: &mut LineToIoApp, id, dx, dy| {

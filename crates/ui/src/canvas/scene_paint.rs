@@ -187,11 +187,9 @@ impl CanvasView {
                     self.paint_webpage(painter, origin, *bounds, Some(*id), is_selected(*selected));
                 }
                 DisplayItem::Frame {
-                    bounds,
-                    name,
-                    selected,
+                    bounds, selected, ..
                 } => {
-                    self.paint_frame(painter, origin, *bounds, name, is_selected(*selected));
+                    self.paint_frame(painter, origin, *bounds, is_selected(*selected));
                 }
                 DisplayItem::Image {
                     bounds,
@@ -431,7 +429,6 @@ impl CanvasView {
         painter: &egui::Painter,
         origin: Pos2,
         bounds: Rect,
-        name: &str,
         selected: bool,
     ) {
         let rect = self.screen_rect(origin, bounds);
@@ -441,17 +438,6 @@ impl CanvasView {
             self.theme.palette.on_surface
         });
         painter.rect_stroke(rect, 2.0, Stroke::new(1.0, color), StrokeKind::Inside);
-        let title = ERect::from_min_max(
-            Pos2::new(rect.min.x, rect.min.y - 22.0),
-            Pos2::new(rect.max.x, rect.min.y),
-        );
-        painter.with_clip_rect(title).text(
-            title.left_center() + Vec2::new(3.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            name,
-            crate::ui_style::font(painter.ctx(), self.theme.typography.ui_size),
-            color,
-        );
     }
 
     pub(super) fn paint_image(
