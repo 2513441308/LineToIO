@@ -7,6 +7,7 @@ impl eframe::App for LineToIoApp {
         if !self.close_confirmed && ctx.input(|i| i.viewport().close_requested()) {
             let op = lineto_log::next_op();
             if self.disk.writing()
+                || self.disk.needs_cleanup()
                 || self.session.has_unsaved_changes()
                 || self.canvas.text_editor.is_open()
             {

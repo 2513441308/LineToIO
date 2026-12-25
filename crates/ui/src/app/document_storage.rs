@@ -15,6 +15,9 @@ use lineto_log::DocVersion;
 
 use super::{DocumentChange, LineToIoApp};
 
+#[path = "recovery_cleanup.rs"]
+mod cleanup;
+
 const INTERVAL: Duration = Duration::from_secs(60);
 type DiskResult<T> = Result<T, storage::Error>;
 
@@ -58,6 +61,7 @@ enum RecoveryResult {
     Found(Vec<RecoveryPoint>),
     Saved(RecoveryId, DocVersion),
     Preview(Document, RecoveryPoint),
+    Cleared(RecoveryId),
 }
 
 pub(super) struct DesktopStorage {
@@ -71,6 +75,9 @@ pub(super) struct DesktopStorage {
     group: RecoveryId,
     checkpointed: Option<DocVersion>,
     deadline: Instant,
+    retired: Vec<(RecoveryId, Option<RecoveryPoint>)>,
+    closing: Option<u64>,
+    cleanup_after: Instant,
 }
 
 impl Default for DesktopStorage {
@@ -86,6 +93,9 @@ impl Default for DesktopStorage {
             group: RecoveryId::new(),
             checkpointed: None,
             deadline: Instant::now() + INTERVAL,
+            retired: Vec::new(),
+            closing: None,
+            cleanup_after: Instant::now(),
         }
     }
 }
@@ -119,6 +129,7 @@ impl DesktopStorage {
     }
 
     pub(super) fn switched(&mut self, source: Option<FileVersion>) {
+        self.retire_recovery();
         self.source = source;
         self.group = RecoveryId::new();
         self.checkpointed = None;
@@ -129,7 +140,7 @@ impl DesktopStorage {
 
 impl LineToIoApp {
     pub(super) fn document_modal_open(&self) -> bool {
-        self.pending_document_change.is_some() || self.disk.modal()
+        self.pending_document_change.is_some() || self.disk.modal() || self.disk.closing()
     }
 
     pub(super) fn queue_save(&mut self, ctx: &egui::Context, op: u64, path: PathBuf) -> bool {
@@ -249,7 +260,13 @@ impl LineToIoApp {
             self.disk.recovery_task = None;
             self.apply_recovery(ctx, result);
         }
+        if !self.session.has_unsaved_changes() {
+            self.disk.retire_recovery();
+        }
         if self.disk.recovery_task.is_some() || self.disk.writing() {
+            return;
+        }
+        if self.poll_recovery_cleanup(ctx, &store) {
             return;
         }
         let group = self.disk.group;
@@ -293,6 +310,12 @@ impl LineToIoApp {
             Ok(RecoveryResult::Saved(group, version)) if group == self.disk.group => {
                 self.disk.checkpointed = Some(version)
             }
+            Ok(RecoveryResult::Cleared(group)) => {
+                self.disk.retired.retain(|(id, _)| *id != group);
+                if group == self.disk.group {
+                    self.disk.checkpointed = None;
+                }
+            }
             Ok(RecoveryResult::Preview(doc, point))
                 if !self.session.has_unsaved_changes()
                     && !self.disk.writing()
@@ -314,7 +337,15 @@ impl LineToIoApp {
                 self.notify(ctx.input(|i| i.time), "请先处理当前文档的未保存修改")
             }
             Ok(_) => {}
-            Err(error) => self.notify(ctx.input(|i| i.time), format!("本地恢复：{error}")),
+            Err(error) => {
+                self.disk.cleanup_after = Instant::now() + Duration::from_secs(5);
+                let message = if self.disk.closing.take().is_some() {
+                    format!("恢复副本处理失败，已取消关闭：{error}")
+                } else {
+                    format!("本地恢复：{error}")
+                };
+                self.notify(ctx.input(|i| i.time), message);
+            }
         }
     }
 
@@ -413,9 +444,166 @@ mod tests {
             }));
     }
 
+    #[test]
+    fn abandoned_recovery_is_removed_even_when_checkpoint_finishes_late()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::UnsavedChoice;
+        for inflight in [false, true] {
+            for action in 0..4 {
+                let root = std::env::temp_dir().join(format!(
+                    "lineto-discard-{}-{inflight}-{action}",
+                    std::process::id()
+                ));
+                fs::create_dir_all(&root)?;
+                let store = Store::new(root.join("recovery"));
+                let ctx = egui::Context::default();
+                let mut app = LineToIoApp::new();
+                app.disk.store = Some(store.clone());
+                app.disk.scan_startup = false;
+                edit(&mut app, 10);
+                let group = app.disk.group;
+                let version = app.session.doc_version();
+                let doc = app.session.doc().clone();
+                let (release, wait) = mpsc::sync_channel(1);
+                if inflight {
+                    // Hold the first real writer until after discard/undo.
+                    let writer = store.clone();
+                    app.launch_recovery(&ctx, move || {
+                        wait.recv().map_err(std::io::Error::other)?;
+                        writer.checkpoint(group, &doc)?;
+                        Ok(RecoveryResult::Saved(group, version))
+                    });
+                } else {
+                    store.checkpoint(group, &doc)?;
+                    app.disk.checkpointed = Some(version);
+                }
+                let unrelated = RecoveryId::new();
+                store.checkpoint(unrelated, &Document::new())?;
+                match action {
+                    0 => app.new_document(&ctx),
+                    1 => {
+                        let path = root.join("other.lto");
+                        lineto_io::save(&path, &Document::new())?;
+                        app.open_with_picker(&ctx, || Some(path));
+                    }
+                    2 => app.request_document_change(
+                        &ctx,
+                        lineto_log::next_op(),
+                        DocumentChange::Close,
+                    ),
+                    _ => app.session.undo(),
+                }
+                if action < 3 {
+                    app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+                }
+                if inflight && action == 2 {
+                    assert!(
+                        !app.close_confirmed,
+                        "close waits for the writer and cleanup"
+                    );
+                    assert!(app.document_modal_open());
+                }
+                app.poll_storage(&ctx);
+                if inflight {
+                    release.send(())?;
+                }
+                finish(&mut app, &ctx)?;
+                app.poll_storage(&ctx);
+                finish(&mut app, &ctx)?;
+                if action == 2 {
+                    assert!(app.close_confirmed);
+                }
+                drop(app);
+                let mut restart = LineToIoApp::new();
+                restart.disk.store = Some(store.clone());
+                restart.poll_storage(&ctx);
+                finish(&mut restart, &ctx)?;
+                assert_eq!(
+                    restart.disk.points.len(),
+                    1,
+                    "only unrelated recovery survives: {inflight}/{action}"
+                );
+                assert_eq!(store.latest(unrelated)?.len(), 0);
+                fs::remove_dir_all(root)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_or_failed_switch_keeps_recovery_copy() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::UnsavedChoice;
+        let root =
+            std::env::temp_dir().join(format!("lineto-keep-recovery-{}", std::process::id()));
+        let store = Store::new(root.join("recovery"));
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.disk.store = Some(store.clone());
+        app.disk.scan_startup = false;
+        edit(&mut app, 10);
+        let before = app.session.doc_version();
+        store.checkpoint(app.disk.group, app.session.doc())?;
+        app.disk.checkpointed = Some(before);
+        app.new_document(&ctx);
+        app.resolve_document_change(&ctx, UnsavedChoice::Cancel);
+        app.open_with_picker(&ctx, || Some(root.join("missing.lto")));
+        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+        app.poll_storage(&ctx);
+        finish(&mut app, &ctx)?;
+        assert_eq!(app.session.doc_version(), before);
+        assert!(app.session.has_unsaved_changes());
+        assert_eq!(store.latest(RecoveryId::new())?.len(), 1);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn discarded_recovered_preview_clears_original_recovery_group()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::UnsavedChoice;
+        let root =
+            std::env::temp_dir().join(format!("lineto-preview-discard-{}", std::process::id()));
+        let store = Store::new(root.join("recovery"));
+        store.checkpoint(RecoveryId::new(), &Document::new())?;
+        let point = store.latest(RecoveryId::new())?.remove(0);
+        let ctx = egui::Context::default();
+        let mut app = LineToIoApp::new();
+        app.disk.store = Some(store.clone());
+        app.disk.scan_startup = false;
+        app.apply_recovery(
+            &ctx,
+            Ok(RecoveryResult::Preview(store.preview(&point)?, point)),
+        );
+        app.new_document(&ctx);
+        app.resolve_document_change(&ctx, UnsavedChoice::Discard);
+        app.poll_storage(&ctx);
+        finish(&mut app, &ctx)?;
+        assert!(store.latest(RecoveryId::new())?.is_empty());
+        edit(&mut app, 20);
+        app.disk.deadline = Instant::now();
+        app.poll_storage(&ctx);
+        finish(&mut app, &ctx)?;
+        assert_eq!(store.latest(RecoveryId::new())?.len(), 1);
+        app.session.undo();
+        app.poll_storage(&ctx);
+        finish(&mut app, &ctx)?;
+        assert!(store.latest(RecoveryId::new())?.is_empty());
+        app.session.redo();
+        app.disk.deadline = Instant::now();
+        app.poll_storage(&ctx);
+        finish(&mut app, &ctx)?;
+        assert_eq!(store.latest(RecoveryId::new())?.len(), 1);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     fn finish(app: &mut LineToIoApp, ctx: &egui::Context) -> Result<(), &'static str> {
         let end = Instant::now() + Duration::from_secs(5);
-        while app.disk.writing() || app.disk.recovery_task.is_some() {
+        while app.disk.writing()
+            || app.disk.recovery_task.is_some()
+            || !app.disk.retired.is_empty()
+            || app.disk.closing.is_some()
+        {
             if Instant::now() > end {
                 return Err("storage worker timed out");
             }

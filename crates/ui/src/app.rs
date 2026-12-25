@@ -339,8 +339,8 @@ impl LineToIoApp {
     }
 
     fn request_document_change(&mut self, ctx: &egui::Context, op: u64, change: DocumentChange) {
-        if self.disk.writing() {
-            self.notify(ctx.input(|i| i.time), "请等保存完成再切换文档");
+        if self.disk.writing() || self.disk.closing() {
+            self.notify(ctx.input(|i| i.time), "请等文件任务完成再切换文档");
             return;
         }
         if self.pending_document_change.is_some() {
@@ -377,9 +377,7 @@ impl LineToIoApp {
         let event = change.event();
         let (doc, path, stamp, notice) = match change {
             DocumentChange::Close => {
-                self.close_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                self.log_document_change(event, op, "requested", "close_requested");
+                self.close_document(ctx, op);
                 return;
             }
             DocumentChange::New => (
