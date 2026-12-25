@@ -163,6 +163,7 @@ impl StyleEditor {
         loader: Option<&crate::fonts::FontLoader>,
         selection_style: Option<&mut TextStyle>,
         eraser_radius: &mut f32,
+        rename: Option<&std::cell::Cell<bool>>,
         actions: impl Fn(&mut egui::Ui, &Session, Option<crate::ui_style::BrushPopup>),
     ) {
         self.panel_captures_pointer = false;
@@ -210,6 +211,7 @@ impl StyleEditor {
             "文字".to_owned()
         } else {
             target
+                .or_else(|| rename.map(|_| session.selection().ids()[0]))
                 .and_then(|id| session.doc().elements().get(id))
                 .map_or_else(
                     || self.context.title(),
@@ -263,6 +265,7 @@ impl StyleEditor {
             panel_position,
             panel_kind,
             &title,
+            rename,
             controls_id,
             |ui, bottom, placement| match panel_kind {
                 PanelKind::Eraser => brush_controls::eraser(ui, eraser_radius, bottom),

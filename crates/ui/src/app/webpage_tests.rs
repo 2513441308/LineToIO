@@ -6,6 +6,52 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const URL: &str = "http://example.com/";
 
+#[test]
+fn shape_property_titles_rename_each_variant_and_save() -> TestResult {
+    let ctx = egui::Context::default();
+    let mut app = setup(&ctx);
+    let mut names = Vec::new();
+    for &kind in ShapeKind::ALL {
+        app.session.execute(Command::AddShape {
+            kind,
+            bounds: lineto_geom::Rect::new(440.0, 250.0, 560.0, 360.0),
+            style: lineto_doc::Style::default(),
+        });
+        let id = app.session.selection().ids()[0];
+        let title = format!("{}-1", kind.spec().label);
+        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+        let position = workspace_label(&ctx, &mut app, &title);
+        workspace_click(&ctx, &mut app, position);
+        let name = format!("流程{}", kind.spec().label);
+        let mut input = app_key(egui::Modifiers::COMMAND, egui::Key::A);
+        input.push(egui::Event::Text(name.clone()));
+        workspace_frame(&ctx, &mut app, input).drop_without_applying_deltas();
+        let save = workspace_label(&ctx, &mut app, "保存名称");
+        workspace_click(&ctx, &mut app, save);
+        assert_eq!(app.session.selection().ids(), [id]);
+        workspace_label(&ctx, &mut app, &name);
+        names.push((id, name));
+    }
+    let (id, name) = names.last().ok_or("没有可重命名的形状")?;
+    app.session.undo();
+    assert_ne!(
+        app.session.doc().elements().get(*id).map(|e| &e.name),
+        Some(name)
+    );
+    app.session.redo();
+    let path = app_temp_save_path("shape-names");
+    lineto_io::save(&path, app.session.doc())?;
+    let reopened = lineto_io::open(&path)?;
+    std::fs::remove_file(path)?;
+    for (id, name) in names {
+        assert_eq!(
+            reopened.elements().get(id).map(|e| e.name.as_str()),
+            Some(name.as_str())
+        );
+    }
+    Ok(())
+}
+
 const DROP_PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 2, 0,
     0, 0, 18, 22, 241, 77, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 192, 4, 0, 0, 20, 0, 1,
@@ -193,7 +239,7 @@ fn whole_property_cards_stay_visible_through_drag_and_docking() -> TestResult {
     use egui::{pos2, vec2};
     for size in [vec2(1100.0, 720.0), vec2(640.0, 400.0)] {
         for (tool, panel, title) in [
-            (Tool::Select, "object_properties", "选区"),
+            (Tool::Select, "object_properties", "画框-1"),
             (Tool::Select, "webpage_properties", "网页卡片"),
             (
                 Tool::Place(ShapeKind::Rect),

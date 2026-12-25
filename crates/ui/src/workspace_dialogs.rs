@@ -31,13 +31,13 @@ pub(super) enum Action {
     BlockLibrary,
     Export,
     InsertImage,
-    RenameFrame,
+    RenameObject,
     ImportMermaid,
     EmbedWebpage,
 }
 #[path = "workspace_dialogs/action_shortcuts.rs"]
 mod action_shortcuts;
-use action_shortcuts::{Shortcut, selected_frame};
+use action_shortcuts::{Shortcut, rename_target};
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -280,11 +280,11 @@ const OTHER_ENTRIES: &[Entry] = &[
         keywords: "frame 框 分组",
     },
     Entry {
-        action: Action::RenameFrame,
-        label: "重命名画框",
+        action: Action::RenameObject,
+        label: "重命名图形",
         icon: Icon::Frame,
         group: "编辑",
-        keywords: "frame rename 改名",
+        keywords: "shape frame rename 画框 改名",
     },
     Entry {
         action: Action::ImportMermaid,
@@ -349,7 +349,7 @@ pub(super) enum Dialog {
     Commands,
     Help,
     Settings,
-    RenameFrame(lineto_doc::ElementId),
+    RenameObject(lineto_doc::ElementId),
     ImportMermaid,
     Export,
 }
@@ -361,7 +361,7 @@ pub(super) struct WorkspaceDialogs {
     focus: bool,
     restore: Option<egui::Id>,
     composing: bool,
-    frame_rename: Option<(lineto_doc::ElementId, String)>,
+    object_rename: Option<(lineto_doc::ElementId, String)>,
     mermaid_preview: Option<Result<(lineto_doc::Document, lineto_render::Display), String>>,
     mermaid_import: Option<lineto_doc::Document>,
     export: ExportDialog,
@@ -400,15 +400,15 @@ impl WorkspaceDialogs {
         }
     }
 
-    pub fn open_frame_name(&mut self, ctx: &egui::Context, session: &Session) {
-        if let Some(frame) = selected_frame(session) {
-            self.open(ctx, Dialog::RenameFrame(frame.id), None);
-            self.query = frame.display_name().into();
+    pub fn open_object_name(&mut self, ctx: &egui::Context, session: &Session) {
+        if let Some(element) = rename_target(session) {
+            self.open(ctx, Dialog::RenameObject(element.id), None);
+            self.query = element.display_name().into();
         }
     }
 
-    pub fn take_frame_rename(&mut self) -> Option<(lineto_doc::ElementId, String)> {
-        self.frame_rename.take()
+    pub fn take_object_rename(&mut self) -> Option<(lineto_doc::ElementId, String)> {
+        self.object_rename.take()
     }
 
     pub fn take_mermaid_import(&mut self) -> Option<lineto_doc::Document> {
@@ -435,7 +435,7 @@ impl WorkspaceDialogs {
         self.active = None;
         ctx.memory_mut(|m| {
             m.surrender_focus(egui::Id::new("workspace_command_query"));
-            m.surrender_focus(egui::Id::new("workspace_frame_name"));
+            m.surrender_focus(egui::Id::new("workspace_object_name"));
             m.surrender_focus(egui::Id::new("workspace_mermaid_input"));
         });
     }
@@ -496,7 +496,7 @@ impl WorkspaceDialogs {
             Dialog::Settings => (screen.height() - 64.0).clamp(220.0, 460.0),
             Dialog::Help => (screen.height() * 0.75).clamp(180.0, 408.0),
             Dialog::Commands => (screen.height() * 0.60).clamp(180.0, 448.0),
-            Dialog::RenameFrame(_) => 112.0,
+            Dialog::RenameObject(_) => 112.0,
             Dialog::Export => (screen.height() - 64.0).clamp(264.0, 540.0),
             Dialog::ImportMermaid => (screen.height() - 64.0).clamp(242.0, 425.0),
         }
@@ -530,8 +530,8 @@ impl WorkspaceDialogs {
                 Dialog::ImportMermaid => {
                     close = self.show_mermaid(ui, width, height);
                 }
-                Dialog::RenameFrame(id) => {
-                    close = self.show_frame_name(ui, width, id, composing_this_frame)
+                Dialog::RenameObject(id) => {
+                    close = self.show_object_name(ui, width, id, composing_this_frame)
                 }
                 Dialog::Settings => {
                     close = settings.show(ui, height);
@@ -647,7 +647,7 @@ impl WorkspaceDialogs {
         action
     }
 
-    fn show_frame_name(
+    fn show_object_name(
         &mut self,
         ui: &mut egui::Ui,
         width: f32,
@@ -656,14 +656,14 @@ impl WorkspaceDialogs {
     ) -> bool {
         let mut close = false;
 
-        ui.heading("重命名画框");
+        ui.heading("重命名图形");
         let edit = ui.add_sized(
             [width, ui_style::CONTROL_HEIGHT],
             egui::TextEdit::singleline(&mut self.query)
-                .id(egui::Id::new("workspace_frame_name"))
+                .id(egui::Id::new("workspace_object_name"))
                 .char_limit(120)
                 .return_key(None)
-                .hint_text("画框名称"),
+                .hint_text("图形名称"),
         );
         if self.focus {
             edit.request_focus();
@@ -679,7 +679,7 @@ impl WorkspaceDialogs {
                 && edit.has_focus()
                 && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if !self.query.trim().is_empty() && (accept.clicked() || enter) {
-                self.frame_rename = Some((id, self.query.trim().to_owned()));
+                self.object_rename = Some((id, self.query.trim().to_owned()));
                 close = true;
             }
             close |= ui_style::button(ui, "取消", false, egui::vec2(64.0, 32.0)).clicked();
@@ -788,9 +788,9 @@ fn truncate_utf8(value: &mut String, limit: usize) {
 
 impl super::LineToIoApp {
     pub(super) fn apply_dialog_results(&mut self, ctx: &egui::Context) {
-        if let Some((id, name)) = self.dialogs.take_frame_rename() {
+        if let Some((id, name)) = self.dialogs.take_object_rename() {
             self.session
-                .execute(lineto_engine::Command::RenameFrame { id, name });
+                .execute(lineto_engine::Command::RenameObject { id, name });
             ctx.request_repaint();
         }
         if let Some(event) = self.dialogs.blocks.take_event() {

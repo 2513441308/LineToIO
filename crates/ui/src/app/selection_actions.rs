@@ -102,6 +102,10 @@ impl LineToIoApp {
         let mut selection_style = self.canvas.text_editor.selection_style();
         let selection_before = selection_style.clone();
         let property_action = std::cell::Cell::new(None);
+        let rename = std::cell::Cell::new(false);
+        let rename_title = (property_tool == Tool::Select
+            && Action::RenameObject.enabled(&self.session, editing))
+        .then_some(&rename);
         self.style_editor.show(
             ctx,
             panel_width,
@@ -114,11 +118,15 @@ impl LineToIoApp {
             self.font_loader.as_ref(),
             selection_style.as_mut(),
             &mut self.canvas.eraser_radius,
+            rename_title,
             |ui, session, placement| {
                 property_action.set(property_actions(ui, session, property_tool, placement))
             },
         );
-        if let Some(action) = property_action.into_inner() {
+        if let Some(action) = property_action
+            .into_inner()
+            .or_else(|| rename.get().then_some(Action::RenameObject))
+        {
             egui::Popup::close_id(ctx, property_actions_popup_id());
             self.execute_action(ctx, action);
             ctx.request_repaint();

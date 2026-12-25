@@ -58,7 +58,7 @@ pub enum Command {
     AddFrame {
         bounds: Rect,
     },
-    RenameFrame {
+    RenameObject {
         id: ElementId,
         name: String,
     },
@@ -188,7 +188,7 @@ impl Command {
             Command::AddWebpage { .. } => "add_webpage",
             Command::SetWebpageSource { .. } => "set_webpage_source",
             Command::AddFrame { .. } => "add_frame",
-            Command::RenameFrame { .. } => "rename_frame",
+            Command::RenameObject { .. } => "rename_object",
             Command::AddImage { .. } => "add_image",
             Command::AddStroke { .. } => "add_stroke",
             Command::SetLocked { .. } => "set_locked",

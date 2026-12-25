@@ -635,13 +635,14 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
             *current = source;
             Ok(planned(next, SelectionChange::Keep, vec![*id]))
         }
-        Command::RenameFrame { id, name } => {
+        Command::RenameObject { id, name } => {
             ensure_unlocked(doc, *id)?;
-            let Some(element) = doc
-                .elements()
-                .get(*id)
-                .filter(|e| matches!(e.kind, ElementKind::Frame { .. }))
-            else {
+            let Some(element) = doc.elements().get(*id).filter(|e| {
+                matches!(
+                    e.kind,
+                    ElementKind::Frame { .. } | ElementKind::Shape { .. }
+                )
+            }) else {
                 return Err("wrong_kind");
             };
             let trimmed = name.trim();
@@ -653,9 +654,8 @@ fn plan_command(doc: &Document, command: &Command) -> Result<PlannedCommand, &'s
                 return Err("unchanged");
             }
             let mut next = doc.clone();
-            if let Some(element) = next.elements_mut().get_mut(*id) {
-                element.name = trimmed.to_owned();
-            }
+            let element = next.elements_mut().get_mut(*id).ok_or("missing_target")?;
+            element.name = trimmed.to_owned();
             Ok(planned(next, SelectionChange::Keep, vec![*id]))
         }
         Command::AddStroke { points, style } => stroke::plan(doc, points, style),

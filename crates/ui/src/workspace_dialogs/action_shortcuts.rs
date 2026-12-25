@@ -116,7 +116,7 @@ impl Action {
             Self::ToggleLock => !editing && Self::lock_targets(session).next().is_some(),
             Self::SaveBlock => !editing && !session.selection().ids().is_empty(),
             Self::InsertImage | Self::Export => cfg!(windows) && !editing,
-            Self::RenameFrame => !editing && selected_frame(session).is_some(),
+            Self::RenameObject => !editing && rename_target(session).is_some(),
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }
@@ -132,13 +132,18 @@ impl Action {
     }
 }
 
-pub(super) fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> {
+pub(super) fn rename_target(session: &Session) -> Option<&lineto_doc::Element> {
     let [id] = session.selection().ids() else {
         return None;
     };
     let elements = session.doc().elements();
     elements.get(*id).filter(|e| {
-        !elements.is_locked(*id) && matches!(e.kind, lineto_doc::ElementKind::Frame { .. })
+        elements.is_visible(e)
+            && !elements.is_locked(*id)
+            && matches!(
+                e.kind,
+                lineto_doc::ElementKind::Frame { .. } | lineto_doc::ElementKind::Shape { .. }
+            )
     })
 }
 

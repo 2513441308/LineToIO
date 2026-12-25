@@ -69,6 +69,7 @@ impl WebpageProperties {
             position,
             PanelKind::Webpage,
             "网页卡片",
+            None,
             (key.0, key.1.0),
             |ui, _, _| {
                 ui.vertical(|ui| {

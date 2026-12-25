@@ -218,8 +218,8 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
         Some(Bounds::new(590.0, 395.0, 654.0, 459.0))
     );
 
-    app.execute_action(&ctx, Action::RenameFrame);
-    workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
+    let title = workspace_label(&ctx, &mut app, "画框-1");
+    workspace_click(&ctx, &mut app, title);
     let mut rename = app_key(egui::Modifiers::COMMAND, egui::Key::A);
     rename.push(egui::Event::Text("审核流程".into()));
     workspace_frame(&ctx, &mut app, rename).drop_without_applying_deltas();
@@ -230,7 +230,7 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
     assert!(
         !painted_shapes(&out)
             .iter()
-            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "审核流程"))
+            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "审核流程" && !app.canvas.controls.panel.contains(t.pos)))
     );
     out.drop_without_applying_deltas();
 

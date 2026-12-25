@@ -663,7 +663,7 @@ impl LineToIoApp {
             Action::Help => self.dialogs.open(ctx, Dialog::Help, return_focus),
             Action::New => self.new_document(ctx),
             Action::Open => self.open(ctx),
-            Action::RenameFrame => self.dialogs.open_frame_name(ctx, &self.session),
+            Action::RenameObject => self.dialogs.open_object_name(ctx, &self.session),
             Action::SaveBlock | Action::BlockLibrary => {
                 self.dialogs
                     .open_blocks(ctx, &self.session, action == Action::SaveBlock);
@@ -1364,7 +1364,7 @@ impl LineToIoApp {
             .show(ui, |ui| self.show_canvas(ui));
 
         if std::mem::take(&mut self.canvas.rename_frame_requested) {
-            self.execute_action(&ctx, Action::RenameFrame);
+            self.execute_action(&ctx, Action::RenameObject);
         }
         if editing != self.canvas.text_editor.is_open() {
             ctx.request_repaint();
