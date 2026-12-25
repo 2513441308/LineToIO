@@ -1,17 +1,20 @@
-use super::{CanvasView, Command, PlacementGesture, Point, Session, Tool, commit_gesture};
+use super::{
+    CanvasView, Command, CommandOutcome, PlacementGesture, Point, Session, Tool, Toolbar,
+    commit_gesture,
+};
 use lineto_doc::ElementKind;
 
 impl CanvasView {
     pub(super) fn handle_primary_click(
         &mut self,
         session: &mut Session,
-        tool: Tool,
+        toolbar: &mut Toolbar,
         point: Point,
     ) -> bool {
         let (doc_x, doc_y) = (point.x, point.y);
         let hit = self.hit_test(session, doc_x, doc_y);
         self.blank_clicked = hit.is_none();
-        match tool {
+        match toolbar.active {
             Tool::Select => {
                 match hit {
                     Some(id) => session.select(vec![id]),
@@ -21,13 +24,14 @@ impl CanvasView {
             }
             Tool::Place(_) if self.blank_clicked && self.confirm_tool_style_on_blank => {}
             Tool::Place(kind) => {
-                PlacementGesture::place_centered(
+                let outcome = PlacementGesture::place_centered(
                     session,
                     kind,
                     point,
                     self.shape_sizes.size(kind),
                     self.new_style.clone(),
                 );
+                return self.complete_placement(toolbar, outcome);
             }
             Tool::Text => {
                 self.begin_text(session, doc_x, doc_y);
@@ -47,6 +51,19 @@ impl CanvasView {
             | Tool::Eraser
             | Tool::Frame
             | Tool::Vertices => {}
+        }
+        false
+    }
+
+    pub(super) fn complete_placement(
+        &mut self,
+        toolbar: &mut Toolbar,
+        outcome: CommandOutcome,
+    ) -> bool {
+        if matches!(outcome, CommandOutcome::Applied { .. }) {
+            toolbar.active = Tool::Select;
+            self.suppress_click = true;
+            return true;
         }
         false
     }

@@ -205,6 +205,7 @@ fn frame_tool_keeps_members_bindings_and_clipping_through_edits()
     drag(&mut app, frame_start, frame_end);
 
     let frame = app.session.selection().ids()[0];
+    assert_eq!(app.toolbar.active, Tool::Select);
     let get = |app: &LineToIoApp, id| app.session.doc().elements().get(id).cloned();
     assert!(
         matches!(get(&app, frame).map(|e| e.kind), Some(ElementKind::Frame { members, .. }) if members == vec![a, b, arrow])
@@ -759,12 +760,11 @@ fn real_toolbar_to_drag_create_select_and_resize_workflow() {
             .drop_without_applying_deltas();
         run(&mut app, vec![egui::Event::PointerMoved(b)]).drop_without_applying_deltas();
         run(&mut app, vec![btn(b, false)]).drop_without_applying_deltas();
-        assert_eq!(app.toolbar.active, Tool::Place(kind));
+        assert_eq!(app.toolbar.active, Tool::Select);
         let id = app.session.selection().ids()[0];
         assert!(
             matches!(app.session.doc().elements().get(id).map(|e|&e.kind),Some(lineto_doc::ElementKind::Shape{kind:k,bounds,..}) if *k==kind && *bounds==lineto_geom::Rect::new(300.0,220.0,540.0,380.0))
         );
-        app.execute_action(&ctx, Action::Tool(Tool::Select));
         run(&mut app, vec![]).drop_without_applying_deltas();
         let end = egui::pos2(600.0, 420.0);
         run(&mut app, vec![egui::Event::PointerMoved(b), btn(b, true)])
@@ -6067,7 +6067,7 @@ colors = [[22, 34, 56, 255]]
 }
 
 #[test]
-fn drawing_tools_stay_active_between_workspace_creations() {
+fn shape_clicks_return_to_selection_while_text_stays_active() {
     let ctx = egui::Context::default();
     let mut app = LineToIoApp::new();
     for _ in 0..3 {
@@ -6077,14 +6077,14 @@ fn drawing_tools_stay_active_between_workspace_creations() {
         .into_iter()
         .enumerate()
     {
-        app.execute_action(&ctx, Action::Tool(Tool::Place(kind)));
-        workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
         for (col, x) in [450.0, 750.0].into_iter().enumerate() {
+            app.execute_action(&ctx, Action::Tool(Tool::Place(kind)));
+            workspace_frame(&ctx, &mut app, vec![]).drop_without_applying_deltas();
             workspace_click(&ctx, &mut app, egui::pos2(x, 160.0 + row as f32 * 145.0));
-            assert_eq!(app.toolbar.active, Tool::Place(kind));
+            assert_eq!(app.toolbar.active, Tool::Select);
             assert_eq!(app.session.doc().elements().len(), row * 2 + col + 1);
             assert!(matches!(
-                app.session.doc().elements().iter().last().map(|e| &e.kind),
+                app.session.selection().ids().first().and_then(|id| app.session.doc().elements().get(*id)).map(|e| &e.kind),
                 Some(lineto_doc::ElementKind::Shape { kind: actual, .. }) if *actual == kind
             ));
         }

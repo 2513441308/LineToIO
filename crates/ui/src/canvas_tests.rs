@@ -3067,15 +3067,9 @@ fn escape_connection_drops_preview_and_keeps_redo() {
 }
 
 #[test]
-fn drag_creation_stays_active_and_manual_selection_shows_eight_handles() {
+fn drag_creation_returns_to_selection_and_shows_eight_handles() {
     for zoom in [0.5, 1.0, 2.0] {
-        for kind in [
-            ShapeKind::Rect,
-            ShapeKind::RoundedRect,
-            ShapeKind::Terminator,
-            ShapeKind::Diamond,
-            ShapeKind::Ellipse,
-        ] {
+        for &kind in ShapeKind::ALL {
             for reverse in [false, true] {
                 let ctx = egui::Context::default();
                 let mut v = CanvasView::new();
@@ -3103,20 +3097,13 @@ fn drag_creation_stays_active_and_manual_selection_shows_eight_handles() {
                     vec![egui::Event::PointerMoved(b)],
                 );
                 assert!(s.doc().is_empty(), "拖动预览不得写文档");
-                let mut preview = ctx.run_ui(raw_input(vec![]), |ui| {
-                    egui::CentralPanel::no_frame().show(ui, |ui| {
-                        v.show(
-                            ui,
-                            &mut s,
-                            &mut Toolbar {
-                                active: Tool::Place(kind),
-                                ..Default::default()
-                            },
-                        )
-                    });
-                });
-                preview.textures_delta.clear();
-                let rect = ERect::from_min_max(egui::pos2(160.0, 160.0), egui::pos2(360.0, 280.0));
+                let preview = frame_output(&ctx, &mut v, &mut s, Tool::Place(kind), vec![]);
+                let corner = if kind == ShapeKind::Circle {
+                    egui::pos2(b.x, a.y + (b.y - a.y).signum() * 200.0)
+                } else {
+                    b
+                };
+                let rect = ERect::from_two_pos(a, corner);
                 assert!(
                     preview.shapes.iter().any(|c| match &c.shape {
                         egui::Shape::Rect(r) => r.rect == rect,
@@ -3134,20 +3121,19 @@ fn drag_creation_stays_active_and_manual_selection_shows_eight_handles() {
                     active: Tool::Place(kind),
                     ..Default::default()
                 };
-                ctx.run_ui(raw_input(vec![button(b, false)]), |ui| {
-                    egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
-                })
-                .drop_without_applying_deltas();
-                assert_eq!(toolbar.active, Tool::Place(kind), "释放后保留绘图工具");
-                let expected = Rect::new(160.0 / zoom, 160.0 / zoom, 360.0 / zoom, 280.0 / zoom);
+                frame_with_toolbar(&ctx, &mut v, &mut s, &mut toolbar, vec![button(b, false)])
+                    .drop_without_applying_deltas();
+                assert_eq!(toolbar.active, Tool::Select, "创建后回到选择");
+                let expected = Rect::new(
+                    rect.min.x as f64 / zoom,
+                    rect.min.y as f64 / zoom,
+                    rect.max.x as f64 / zoom,
+                    rect.max.y as f64 / zoom,
+                );
                 assert_eq!(s.doc().elements().bounds(), Some(expected));
-                toolbar.active = Tool::Select;
-                let mut out = ctx.run_ui(raw_input(vec![]), |ui| {
-                    egui::CentralPanel::no_frame().show(ui, |ui| v.show(ui, &mut s, &mut toolbar));
-                });
-                out.textures_delta.clear();
+                let out = frame_with_toolbar(&ctx, &mut v, &mut s, &mut toolbar, vec![]);
                 let handles=out.shapes.iter().filter(|c|matches!(&c.shape,egui::Shape::Rect(r) if r.rect.size()==egui::Vec2::splat(8.0) && r.stroke.width>0.0)).count();
-                assert_eq!(handles, 8, "手动切回选择后显示八个手柄");
+                assert_eq!(handles, 8, "自动切回选择后显示八个手柄");
                 out.drop_without_applying_deltas();
                 s.undo();
                 assert!(s.doc().is_empty());
@@ -3272,7 +3258,7 @@ fn long_creation_is_one_history_step_and_small_drag_has_minimum_size() {
             s.doc().elements().bounds(),
             Some(Rect::new(250.0, 250.0, 282.0, 282.0))
         );
-        assert_eq!(tool.active, Tool::Place(ShapeKind::Ellipse));
+        assert_eq!(tool.active, Tool::Select);
         s.undo();
         assert!(s.doc().is_empty());
     }
@@ -3638,20 +3624,27 @@ fn creation_and_ink_drafts_do_not_commit_after_escape_modal_loss_or_replacement(
             };
             let before = session.doc().clone();
             let version = session.doc_version();
-            frame(&ctx, &mut view, &mut session, tool, events);
+            let mut toolbar = Toolbar {
+                active: tool,
+                ..Default::default()
+            };
+            frame_with_toolbar(&ctx, &mut view, &mut session, &mut toolbar, events);
             view.overlay_input_blocked = false;
             let release = if tool == Tool::SmartPen { start } else { end };
-            frame(
+            frame_with_toolbar(
                 &ctx,
                 &mut view,
                 &mut session,
-                tool,
+                &mut toolbar,
                 vec![button(release, false)],
             );
             assert!(
                 session.doc().elements().iter().eq(before.elements().iter()),
                 "{tool:?} interruption={interruption}"
             );
+            if matches!(tool, Tool::Place(_) | Tool::Frame) {
+                assert_eq!(toolbar.active, tool);
+            }
             assert_eq!(session.doc_version(), version);
             assert!(!session.history().can_undo());
         }

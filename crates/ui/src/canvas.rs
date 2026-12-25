@@ -1120,21 +1120,19 @@ impl CanvasView {
                 if let Some(draft) = self.shape_drag.take() {
                     draft.finish(session, Point::new(doc_x, doc_y));
                 }
-                if !self.placement_moved {
-                    self.placement = None;
-                }
-                if let Some(draft) = self.placement.take() {
-                    draft.finish(session, Point::new(doc_x, doc_y), self.new_style.clone());
-                }
-                self.placement_moved = false;
-                if let Some(draft) = self.frame_creation.take()
-                    && viewport.contains(pos)
-                    && matches!(
-                        draft.finish(session, Point::new(doc_x, doc_y), Style::default()),
-                        CommandOutcome::Applied { .. }
-                    )
-                {
-                    toolbar.active = Tool::Select;
+                let moved = std::mem::take(&mut self.placement_moved);
+                let shape = self.placement.take().filter(|_| moved);
+                let frame = self
+                    .frame_creation
+                    .take()
+                    .filter(|_| viewport.contains(pos));
+                if let Some(draft) = shape.or(frame) {
+                    let style = match draft.kind() {
+                        PlacementKind::Frame => Style::default(),
+                        PlacementKind::Shape(_) => self.new_style.clone(),
+                    };
+                    let outcome = draft.finish(session, Point::new(doc_x, doc_y), style);
+                    repaint |= self.complete_placement(toolbar, outcome);
                 }
                 self.dragging = None;
                 if let Some((op, before)) = self.live_drag.take() {
@@ -1181,8 +1179,7 @@ impl CanvasView {
                 && !self.suppress_click
                 && !self.cancel_placement_until_release
             {
-                repaint |=
-                    self.handle_primary_click(session, toolbar.active, Point::new(doc_x, doc_y));
+                repaint |= self.handle_primary_click(session, toolbar, Point::new(doc_x, doc_y));
             }
         }
         if !interrupted && toolbar.active == Tool::Vertices {
