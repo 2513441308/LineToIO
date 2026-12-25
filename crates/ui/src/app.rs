@@ -606,15 +606,10 @@ impl LineToIoApp {
     }
 
     fn selection_is_locked(&self) -> bool {
-        let ids = self.session.selection().ids();
-        !ids.is_empty()
-            && ids.iter().all(|id| {
-                self.session
-                    .doc()
-                    .elements()
-                    .get(*id)
-                    .is_some_and(|e| e.locked)
-            })
+        let mut targets = Action::lock_targets(&self.session);
+        targets
+            .next()
+            .is_some_and(|first| first.locked && targets.all(|element| element.locked))
     }
 
     fn execute_action(&mut self, ctx: &egui::Context, action: Action) {

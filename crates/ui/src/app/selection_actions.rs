@@ -227,6 +227,97 @@ mod tests {
     };
     use super::*;
     use lineto_doc::ShapeKind;
+    use lineto_engine::{Command, CommandOutcome};
+
+    #[test]
+    fn inherited_and_object_locks_discard_style_drafts_and_block_edits() {
+        for lock_source in ["对象", "图层", "容器"] {
+            let ctx = egui::Context::default();
+            let mut app = LineToIoApp::new();
+            let add_shape = |app: &mut LineToIoApp, x| {
+                assert!(matches!(
+                    app.session.execute(Command::AddShape {
+                        kind: ShapeKind::Rect,
+                        bounds: lineto_geom::Rect::new(x, 250.0, x + 70.0, 330.0),
+                        style: Default::default(),
+                    }),
+                    CommandOutcome::Applied { .. }
+                ));
+                app.session.selection().ids()[0]
+            };
+            let parent = add_shape(&mut app, 420.0);
+            let id = add_shape(&mut app, 540.0);
+            if lock_source == "容器" {
+                assert!(matches!(
+                    app.session.execute(Command::SetContainer {
+                        child: id,
+                        parent: Some(parent),
+                    }),
+                    CommandOutcome::Applied { .. }
+                ));
+            }
+            let object_lock = lock_source == "对象";
+            let set_lock = |app: &mut LineToIoApp, locked| {
+                let command = if lock_source == "图层" {
+                    let mut layer = app.session.doc().elements().layers()[0].clone();
+                    layer.locked = locked;
+                    Command::UpdateDocumentLayer(layer)
+                } else {
+                    Command::SetLocked {
+                        ids: vec![if object_lock { id } else { parent }],
+                        locked,
+                    }
+                };
+                assert!(matches!(
+                    app.session.execute(command),
+                    CommandOutcome::Applied { .. }
+                ));
+                app.session.selection_mut().set(vec![id]);
+            };
+            let ready = |app: &mut LineToIoApp| {
+                for _ in 0..3 {
+                    workspace_frame(&ctx, app, vec![]).drop_without_applying_deltas();
+                }
+            };
+            ready(&mut app);
+            let coarse = workspace_label(&ctx, &mut app, "粗");
+            workspace_click(&ctx, &mut app, coarse);
+            assert_eq!(
+                app.style_editor.preview().map(|(_, s)| s.stroke_width),
+                Some(3.0)
+            );
+
+            set_lock(&mut app, true);
+            ready(&mut app);
+            assert!(app.session.doc().elements().is_locked(id), "{lock_source}");
+            assert!(!app.canvas.controls.panel.is_positive(), "{lock_source}");
+            assert!(app.style_editor.preview().is_none(), "{lock_source}");
+            assert_eq!(Action::ToggleLock.enabled(&app.session, false), object_lock);
+            let before = app.session.doc_version();
+            workspace_click(&ctx, &mut app, coarse);
+            assert_eq!(app.session.doc_version(), before);
+            app.session.selection_mut().set(vec![id]);
+            app.execute_action(&ctx, Action::ToggleLock);
+            if !object_lock {
+                assert_eq!(app.session.doc_version(), before);
+                set_lock(&mut app, false);
+            }
+            ready(&mut app);
+            assert!(!app.session.doc().elements().is_locked(id));
+            assert!(app.style_editor.preview().is_none());
+            let coarse = workspace_label(&ctx, &mut app, "粗");
+            workspace_click(&ctx, &mut app, coarse);
+            workspace_click(&ctx, &mut app, egui::pos2(900.0, 600.0));
+            assert_eq!(
+                app.session
+                    .doc()
+                    .elements()
+                    .get(id)
+                    .map(|e| e.style.stroke_width),
+                Some(3.0)
+            );
+        }
+    }
 
     #[test]
     fn property_panel_exposes_new_selection_and_drawing_actions() {

@@ -48,7 +48,8 @@ impl PropertyContext {
             [id] => *id,
             _ => return Self::Selection,
         };
-        let Some(element) = session.doc().elements().get(id).filter(|e| !e.locked) else {
+        let elements = session.doc().elements();
+        let Some(element) = elements.get(id).filter(|_| !elements.is_locked(id)) else {
             return Self::None;
         };
         let kind = match element.kind {

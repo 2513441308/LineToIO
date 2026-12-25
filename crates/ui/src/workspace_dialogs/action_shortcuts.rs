@@ -113,12 +113,22 @@ impl Action {
                         .elements()
                         .can_ungroup(session.selection().ids())
             }
-            Self::ToggleLock | Self::SaveBlock => !editing && !session.selection().ids().is_empty(),
+            Self::ToggleLock => !editing && Self::lock_targets(session).next().is_some(),
+            Self::SaveBlock => !editing && !session.selection().ids().is_empty(),
             Self::InsertImage | Self::Export => cfg!(windows) && !editing,
             Self::RenameFrame => !editing && selected_frame(session).is_some(),
             // 文件操作可随时执行；原位编辑器打开时先完成/取消更符合预期。
             _ => !editing,
         }
+    }
+
+    pub fn lock_targets(session: &Session) -> impl Iterator<Item = &lineto_doc::Element> {
+        let elements = session.doc().elements();
+        session.selection().ids().iter().filter_map(|&id| {
+            elements
+                .get(id)
+                .filter(|element| elements.is_visible(element) && !elements.has_inherited_lock(id))
+        })
     }
 }
 
@@ -126,11 +136,10 @@ pub(super) fn selected_frame(session: &Session) -> Option<&lineto_doc::Element> 
     let [id] = session.selection().ids() else {
         return None;
     };
-    session
-        .doc()
-        .elements()
-        .get(*id)
-        .filter(|e| !e.locked && matches!(e.kind, lineto_doc::ElementKind::Frame { .. }))
+    let elements = session.doc().elements();
+    elements.get(*id).filter(|e| {
+        !elements.is_locked(*id) && matches!(e.kind, lineto_doc::ElementKind::Frame { .. })
+    })
 }
 
 pub(super) fn show_help(ui: &mut egui::Ui, tool_keys: &ToolKeys) -> bool {
