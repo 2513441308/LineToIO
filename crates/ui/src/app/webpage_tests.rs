@@ -149,6 +149,114 @@ fn webpage_properties_stays_visible_when_dragged_into_the_top_left_corner() -> T
 }
 
 #[test]
+fn webpage_properties_snap_only_after_crossing_the_edge_and_keep_the_drop_position() -> TestResult {
+    use egui::{Event, pos2, vec2};
+    use lineto_io::settings::BrushPanelPosition::{Bottom, Left, Right};
+
+    for dock in [Left, Right, Bottom] {
+        let ctx = egui::Context::default();
+        let mut app = setup(&ctx);
+        let (id, _) = place_url_card(&ctx, &mut app)?;
+        app.session.selection_mut().set(vec![id]);
+        let header = || {
+            ctx.read_response(egui::Id::new("webpage_properties").with("move"))
+                .map(|response| response.rect.left_center() + vec2(4.0, 0.0))
+                .ok_or("找不到网页属性卡片的标题栏")
+        };
+        let preview = |output: egui::FullOutput| {
+            let brand = crate::ui_style::color(lineto_theme::Theme::light().palette.brand);
+            let target = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == brand.gamma_multiply(0.09) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            target
+        };
+        assert!(preview(workspace_frame(&ctx, &mut app, vec![])).is_none());
+        let start = header()?;
+        drag(&ctx, &mut app, start, pos2(390.0, 160.0));
+        assert!(preview(workspace_frame(&ctx, &mut app, vec![])).is_none());
+        let panel = app.canvas.controls.panel;
+        let space = app
+            .canvas
+            .controls
+            .property_space(ctx.content_rect(), app.theme.spacing.md);
+        let start = header()?;
+        let offset = start - panel.min;
+        let (edge_origin, outside) = match dock {
+            Left => (pos2(space.left(), space.top() + 58.0), vec2(-1.0, 0.0)),
+            Right => (
+                pos2(space.right() - panel.width(), space.top() + 61.0),
+                vec2(1.0, 0.0),
+            ),
+            Bottom => (
+                pos2(space.left() + 310.0, space.bottom() - panel.height()),
+                vec2(0.0, 1.0),
+            ),
+        };
+        let along = vec2(outside.y, outside.x) * 27.0;
+        let near = edge_origin - outside * 9.0 + offset;
+        let crossed = edge_origin + outside * 24.0 + offset;
+        let mut frame = |pos, pressed| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(app_pointer_button(pos, pressed));
+            }
+            let target = preview(workspace_frame(&ctx, &mut app, events));
+            (target, app.canvas.controls.panel)
+        };
+        assert!(frame(start, Some(true)).0.is_none());
+        assert!(frame(near, None).0.is_none(), "{dock:?}：卡片还在边缘内侧");
+        assert!(
+            frame(crossed, None).0.is_some(),
+            "{dock:?}：卡片已经越过边缘"
+        );
+        assert!(
+            frame(near, None).0.is_none(),
+            "{dock:?}：拖离边缘后应隐藏预览"
+        );
+        let (target, moving) = frame(crossed + along, None);
+        let target = target.ok_or("再次越过边缘应有落点")?;
+        let expected = edge_origin + along;
+        assert!(
+            match dock {
+                Left =>
+                    (target.left() - space.left()).abs() < 1.0
+                        && (target.top() - expected.y).abs() < 1.0,
+                Right =>
+                    (target.right() - space.right()).abs() < 1.0
+                        && (target.top() - expected.y).abs() < 1.0,
+                Bottom =>
+                    (target.bottom() - space.bottom()).abs() < 1.0
+                        && (target.left() - expected.x).abs() < 1.0,
+            },
+            "{dock:?}：落点 {target:?} 应沿边对齐 {expected:?}"
+        );
+        assert!(space.expand(0.5).contains_rect(moving));
+        let (released_preview, landed) = frame(crossed + along, Some(false));
+        assert!(released_preview.is_none());
+        let (_, settled) = frame(crossed + along, None);
+        for rect in [landed, settled] {
+            assert!(
+                (rect.min - target.min).length() < 1.0 && (rect.max - target.max).length() < 1.0,
+                "{dock:?}：落点 {rect:?} 应和预览 {target:?} 一致"
+            );
+        }
+        let start = header()?;
+        assert!(frame(start, Some(true)).0.is_none());
+        assert!(frame(start + along, None).0.is_none(), "{dock:?}：沿边平移");
+        let away = start + along - outside * 44.0;
+        assert!(frame(away, None).0.is_none());
+        let (released_preview, floating) = frame(away, Some(false));
+        assert!(released_preview.is_none());
+        assert!((floating.min - (settled.min + (away - start))).length() < 1.0);
+    }
+    Ok(())
+}
+
+#[test]
 fn webpage_card_paints_centered_power_and_signal_noise_for_failed_loads() -> TestResult {
     use crate::webpage::CardStatus;
 
