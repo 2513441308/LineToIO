@@ -115,3 +115,141 @@ fn finish_items(
         tracing::info!(target: "engine", event = "item.finished", item = index as u64 + 1, result);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use lineto_doc::Style;
+    use lineto_geom::Rect;
+
+    fn canvas() -> (Session, Vec<ElementId>) {
+        let mut session = Session::new();
+        let mut ids = Vec::new();
+        for x in [0.0, 100.0, 200.0] {
+            session.execute(Command::AddShape {
+                kind: ShapeKind::Rect,
+                bounds: Rect::new(x, 0.0, x + 40.0, 40.0),
+                style: Style::default(),
+            });
+            ids.push(session.selection().ids()[0]);
+        }
+        session.mark_saved();
+        (session, ids)
+    }
+
+    #[test]
+    fn group_changes_are_reported_for_single_and_batch_with_history() {
+        for batch in [false, true] {
+            let (mut session, ids) = canvas();
+            let members = &ids[..2];
+            for grouped in [true, false] {
+                let command = if grouped {
+                    Command::Group {
+                        ids: members.to_vec(),
+                    }
+                } else {
+                    Command::Ungroup { ids: vec![ids[0]] }
+                };
+                let outcome = if batch {
+                    session.execute_batch(vec![command])
+                } else {
+                    session.execute(command)
+                };
+                assert!(matches!(outcome, CommandOutcome::Applied { .. }));
+                let change = session.last_change().unwrap();
+                assert_eq!(change.relations_changed, members);
+                assert_eq!(change.invalidated, members);
+                assert!(change.modified.is_empty());
+                assert_eq!(
+                    session.doc().elements().group_of(ids[0]),
+                    grouped.then_some(members)
+                );
+                assert!(session.doc().elements().group_of(ids[2]).is_none());
+                assert!(session.has_unsaved_changes());
+                session.undo();
+                assert!(!session.has_unsaved_changes());
+                assert_eq!(
+                    session.doc().elements().group_of(ids[0]),
+                    (!grouped).then_some(members)
+                );
+                assert_eq!(session.last_change().unwrap().relations_changed, members);
+                session.redo();
+                assert_eq!(
+                    session.doc().elements().group_of(ids[0]),
+                    grouped.then_some(members)
+                );
+                assert_eq!(session.last_change().unwrap().relations_changed, members);
+                session.mark_saved();
+            }
+        }
+    }
+
+    #[test]
+    fn group_and_ungroup_dry_runs_preserve_saved_document_and_redo() {
+        let (mut session, ids) = canvas();
+        for grouped in [false, true] {
+            if grouped {
+                session.execute(Command::Group {
+                    ids: ids[..2].to_vec(),
+                });
+                session.mark_saved();
+            }
+            session.execute(Command::Translate {
+                ids: vec![ids[2]],
+                dx: 1.0,
+                dy: 0.0,
+            });
+            session.undo();
+            let before = session.doc_version();
+            let command = if grouped {
+                Command::Ungroup { ids: vec![ids[0]] }
+            } else {
+                Command::Group {
+                    ids: ids[..2].to_vec(),
+                }
+            };
+            let (outcome, failure) =
+                session.execute_resolved_batch(1, false, |_, _, _| Ok(command.clone()));
+            assert!(matches!(outcome, CommandOutcome::Applied { .. }));
+            assert_eq!(failure, None);
+            assert_eq!(session.doc_version(), before);
+            assert!(!session.has_unsaved_changes());
+            assert!(session.history().can_redo());
+            assert_eq!(
+                session.doc().elements().group_of(ids[0]),
+                grouped.then_some(&ids[..2])
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_or_rejecting_group_batch_preserves_document() {
+        let (mut session, ids) = canvas();
+        let before = session.doc_version();
+        assert!(matches!(
+            session.execute_batch(vec![
+                Command::Group {
+                    ids: ids[..2].to_vec()
+                },
+                Command::Ungroup { ids: vec![ids[0]] },
+            ]),
+            CommandOutcome::Unchanged
+        ));
+        assert_eq!(session.doc_version(), before);
+        assert!(matches!(
+            session.execute_batch(vec![
+                Command::Group {
+                    ids: ids[..2].to_vec()
+                },
+                Command::Delete {
+                    ids: vec![ElementId(99999)]
+                },
+            ]),
+            CommandOutcome::Rejected { .. }
+        ));
+        assert_eq!(session.doc_version(), before);
+        assert!(!session.has_unsaved_changes());
+        assert!(session.doc().elements().group_of(ids[0]).is_none());
+    }
+}

@@ -267,6 +267,17 @@ impl ChangeSet {
                 invalidated.extend(new.with_descendants(&[child]));
             }
         }
+        let grouped: BTreeSet<_> = old
+            .groups()
+            .chain(new.groups())
+            .flat_map(|members| members.iter().copied())
+            .collect();
+        for id in grouped {
+            if old.group_of(id) != new.group_of(id) {
+                relations.insert(id);
+                invalidated.insert(id);
+            }
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
